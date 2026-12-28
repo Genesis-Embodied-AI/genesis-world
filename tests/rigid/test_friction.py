@@ -74,6 +74,8 @@ def test_frictionloss_advanced(show_viewer, tol):
     robot = scene.add_entity(
         gs.morphs.MJCF(
             file="urdf/SO101/so101_new_calib.xml",
+            # The spot where the box lands depends on which of the equally accurate simplifications decimation picks
+            decimate=False,
         ),
     )
     box = scene.add_entity(

@@ -23,6 +23,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
+from genesis.utils.assets import get_asset_path
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
@@ -667,6 +668,21 @@ def test_mesh_inertial_properties():
     sphere_far = sphere.copy()
     sphere_far.apply_translation((1000.0, 1000.0, 1000.0))
     assert_allclose(gs.Mesh.from_trimesh(sphere_far).volume, gs.Mesh.from_trimesh(sphere).volume, tol=TOL)
+
+
+@pytest.mark.required
+def test_mesh_convexify_nearly_coplanar():
+    mesh_path = get_asset_path("urdf/unitree_g1/assets/left_hand_thumb_1_link.STL")
+    mesh = gs.Mesh.from_trimesh(trimesh.load_mesh(mesh_path))
+    verts = mesh.verts
+    mesh.convexify()
+    hull = mesh.trimesh
+    assert hull.is_watertight
+
+    # Every point of the mesh lies on the inner side of every face of its convex hull
+    corners = hull.triangles[:, 0]
+    dist = verts @ hull.face_normals.T - np.sum(corners * hull.face_normals, axis=-1)
+    assert_allclose(dist.max(axis=0), 0.0, atol=5e-12, rtol=0.0)
 
 
 @pytest.mark.required

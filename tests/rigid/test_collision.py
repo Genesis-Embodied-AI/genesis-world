@@ -2132,9 +2132,10 @@ def test_contact_pruning_degenerated_hull(model_name, xml_path, show_viewer):
         pytest.param(
             "bowls", 150, 1_000, "max number of contact points before pruning", None, marks=pytest.mark.debug(True)
         ),
-        # Broad pair overflow on the step taken by the build, the bowls starting fully overlapping.
+        # Broad pair overflow on the step taken by the build, the bowls starting fully overlapping. The buffer is kept
+        # far below the number of pairs, which depends on how the platform decomposes a bowl into convex pieces.
         pytest.param(
-            "bowls", 20, None, "max number of geom pairs whose bounding boxes overlap", True, marks=pytest.mark.required
+            "bowls", 10, None, "max number of geom pairs whose bounding boxes overlap", True, marks=pytest.mark.required
         ),
         # Buffers large enough for the whole pile: no overflow at all. Both values keep a 2x margin over the peaks
         # reached within the stepped window (about 500 colliding geom pairs and 1040 post-pruning contact points).

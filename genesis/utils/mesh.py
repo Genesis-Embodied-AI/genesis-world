@@ -52,11 +52,14 @@ MESH_CACHE_MATCH_RTOL = 1e-6
 # Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
 WT_CACHE_VERSION = 11
 # Bumped when the closed surface of a non-convex collision mesh changes for a fixed mesh: forces a cache miss.
-FUSE_CACHE_VERSION = 3
+FUSE_CACHE_VERSION = 4
 # Widest gap bridged between the parts of a non-convex collision mesh, relative to its bounding box diagonal and at
 # most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
 FUSE_MAX_GAP_RTOL = 0.01
 FUSE_MAX_GAP_ATOL = 1e-3
+# Distance under which a point counts as lying on a convex hull, relative to the largest coordinate of the points about
+# their mean. Far above the rounding of double precision, and far below that of single precision.
+HULL_RTOL = 1e-10
 # Bumped when the wall-thickness estimate changes for a fixed mesh and parameters: forces a cache miss on stale entries.
 WTH_CACHE_VERSION = 3
 # Bumped when the particles sampled for a fixed key change or when the layout of an entry does: forces a cache miss on
@@ -331,11 +334,147 @@ def get_solid_surface_defect(verts: np.ndarray, faces: np.ndarray) -> str | None
 
 
 @nb.jit(nopython=True, cache=True)
+def _exact_product(a: float, b: float) -> tuple[float, float]:
+    """Return the exact product of two numbers, as the sum of its rounded value and its rounding error."""
+    # Each factor is split in two halves of 26 bits, whose products are exact
+    a_scaled, b_scaled = (2.0**27 + 1.0) * a, (2.0**27 + 1.0) * b
+    a_high, b_high = a_scaled - (a_scaled - a), b_scaled - (b_scaled - b)
+    a_low, b_low = a - a_high, b - b_high
+    prod = a * b
+    return prod, a_low * b_low - (((prod - a_high * b_high) - a_low * b_high) - a_high * b_low)
+
+
+@nb.jit(nopython=True, cache=True)
+def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: int) -> float:
+    """Return the determinant of a triangle and a point, positive if the point is outside its plane, with an exact sign.
+
+    It is the distance of the point to the plane times twice the area of the triangle, up to rounding. The coordinates
+    must be multiples of 2^-50 within [-1, 1], so that their differences are exact.
+    """
+    # Tuples, to allocate no array unless the exact sum is needed
+    x, y, z = points[i_v1, 0], points[i_v1, 1], points[i_v1, 2]
+    u = (points[i_v2, 0] - x, points[i_v2, 1] - y, points[i_v2, 2] - z)
+    v = (points[i_v3, 0] - x, points[i_v3, 1] - y, points[i_v3, 2] - z)
+    w = (points[i_p, 0] - x, points[i_p, 1] - y, points[i_p, 2] - z)
+    det, magnitude = 0.0, 0.0
+    for k in range(3):
+        k_1, k_2 = (k + 1) % 3, (k + 2) % 3
+        prod_1, prod_2 = u[k_1] * v[k_2], u[k_2] * v[k_1]
+        det += (prod_1 - prod_2) * w[k]
+        magnitude += (abs(prod_1) + abs(prod_2)) * abs(w[k])
+    # The rounding errors of 'det' add up to less than 8 * 2^-53 * magnitude
+    if abs(det) > 8.0 * 2.0**-53 * magnitude:
+        return det
+
+    # Exact sum of the six triple products, as terms of increasing magnitude that do not overlap, so that the last
+    # nonzero one carries the sign. Every product and sum is split in its rounded value and its rounding error.
+    terms = np.zeros(24)
+    n_terms = 0
+    for k in range(3):
+        k_1, k_2 = (k + 1) % 3, (k + 2) % 3
+        for a, b in ((u[k_1], v[k_2]), (-u[k_2], v[k_1])):
+            prod, prod_err = _exact_product(a, b)
+            for c in (prod_err, prod):
+                value, value_err = _exact_product(c, w[k])
+                for term in (value_err, value):
+                    for i in range(n_terms):
+                        total = term + terms[i]
+                        term_rounded = total - terms[i]
+                        terms[i] = (term - term_rounded) + (terms[i] - (total - term_rounded))
+                        term = total
+                    terms[n_terms] = term
+                    n_terms += 1
+    for i in range(n_terms - 1, -1, -1):
+        if abs(terms[i]) > 0.0:
+            return terms[i]
+    return 0.0
+
+
+@nb.jit(nopython=True, cache=True)
+def point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+    """Return the squared distance between a point and a triangle, which may be degenerate.
+
+    Parameters
+    ----------
+    p : np.ndarray
+        Position of the point.
+    a : np.ndarray
+        Position of the first vertex of the triangle.
+    b : np.ndarray
+        Position of the second vertex of the triangle.
+    c : np.ndarray
+        Position of the third vertex of the triangle.
+
+    Returns
+    -------
+    dist2 : float
+        Squared distance from the point to the closest point of the triangle.
+    """
+    # The distance to every edge is evaluated, rather than selecting the closest feature from barycentric coordinates.
+    # These coordinates are lost to rounding on a thin triangle, which may then select a feature far from the point.
+    # Vectors are spelled out by component, since small arrays are allocated on the heap.
+    ab_x, ab_y, ab_z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    ac_x, ac_y, ac_z = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+    normal_x, normal_y, normal_z = ab_y * ac_z - ab_z * ac_y, ab_z * ac_x - ab_x * ac_z, ab_x * ac_y - ab_y * ac_x
+    dist2_min, offset_x, offset_y, offset_z = np.inf, 0.0, 0.0, 0.0
+    is_above = True
+    for start, end in ((a, b), (b, c), (c, a)):
+        edge_x, edge_y, edge_z = end[0] - start[0], end[1] - start[1], end[2] - start[2]
+        x, y, z = p[0] - start[0], p[1] - start[1], p[2] - start[2]
+        is_above &= (
+            (edge_y * z - edge_z * y) * normal_x
+            + (edge_z * x - edge_x * z) * normal_y
+            + (edge_x * y - edge_y * x) * normal_z
+        ) >= 0.0
+        edge_len2 = edge_x**2 + edge_y**2 + edge_z**2
+        if edge_len2 > 0.0:
+            t = min(max((x * edge_x + y * edge_y + z * edge_z) / edge_len2, 0.0), 1.0)
+            x, y, z = x - t * edge_x, y - t * edge_y, z - t * edge_z
+        dist2 = x**2 + y**2 + z**2
+        if dist2 < dist2_min:
+            dist2_min, offset_x, offset_y, offset_z = dist2, x, y, z
+    normal_len2 = normal_x**2 + normal_y**2 + normal_z**2
+    if is_above and normal_len2 > 0.0:
+        # The distance to the plane is measured from the closest point of the edges rather than from a vertex, since the
+        # rounding error of the normal, large on a thin triangle, scales with the distance to the reference point.
+        side = offset_x * normal_x + offset_y * normal_y + offset_z * normal_z
+        dist2_min = min(dist2_min, side**2 / normal_len2)
+    return dist2_min
+
+
+@nb.jit(nopython=True, cache=True)
+def _get_farthest_face(
+    points: np.ndarray, faces: np.ndarray, faces_area2: np.ndarray, faces_idx: np.ndarray, i_p: int, eps: float
+) -> tuple[int, float]:
+    """Return the face whose plane a point lies farthest outside of among candidates, and its distance to this plane.
+
+    The face is -1 if the point is outside of no plane, or within 'eps' of a face whose plane it is outside of.
+    """
+    i_best, dist_best = -1, 0.0
+    for i_f in faces_idx:
+        side = _get_plane_side(points, faces[i_f, 0], faces[i_f, 1], faces[i_f, 2], i_p)
+        if side > dist_best * faces_area2[i_f]:
+            i_best, dist_best = i_f, side / max(faces_area2[i_f], 1e-300)
+    if i_best < 0 or dist_best > eps:
+        return i_best, dist_best
+
+    # The distance to the faces is judged rather than the distance to their planes, since a point beyond a sharp edge
+    # can be far from the hull while nearly in the plane of both faces of this edge.
+    for i_f in faces_idx:
+        i_v0, i_v1, i_v2 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
+        if _get_plane_side(points, i_v0, i_v1, i_v2, i_p) <= 0.0:
+            continue
+        if point_triangle_dist2(points[i_p], points[i_v0], points[i_v1], points[i_v2]) <= eps**2:
+            return -1, 0.0
+    return i_best, dist_best
+
+
+@nb.jit(nopython=True, cache=True)
 def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
-    Points within 'eps' of the plane of a face count as lying on it, so the hull keeps no vertex that only bulges out of
-    a face by rounding. Return no face if the points span no volume within 'eps'.
+    A point within 'eps' of the hull may be left out of its vertices. Return no face if the points are coplanar up to
+    about 'eps'. See '_get_plane_side' for the coordinates expected.
     """
     n_points = len(points)
     faces_empty = np.empty((0, 3), dtype=np.int64)
@@ -355,22 +494,22 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     axis /= np.sqrt(axis @ axis)
     i_2, dist_max = -1, eps
     for i in range(n_points):
-        rel = points[i] - points[i_0]
-        dist = np.sqrt(max(rel @ rel - (rel @ axis) ** 2, 0.0))
+        # Cross product, since subtracting the squared distance along the axis would round off the width of a needle
+        rel = np.cross(points[i] - points[i_0], axis)
+        dist = np.sqrt(rel @ rel)
         if dist > dist_max:
             i_2, dist_max = i, dist
     if i_2 < 0:
         return faces_empty
     normal = np.cross(points[i_1] - points[i_0], points[i_2] - points[i_0])
-    normal /= np.sqrt(normal @ normal)
-    i_3, dist_max = -1, eps
+    i_3, side_max = -1, eps * np.sqrt(normal @ normal)
     for i in range(n_points):
-        dist = abs((points[i] - points[i_0]) @ normal)
-        if dist > dist_max:
-            i_3, dist_max = i, dist
+        side = abs(_get_plane_side(points, i_0, i_1, i_2, i))
+        if side > side_max:
+            i_3, side_max = i, side
     if i_3 < 0:
         return faces_empty
-    if (points[i_3] - points[i_0]) @ normal > 0.0:
+    if _get_plane_side(points, i_0, i_1, i_2, i_3) > 0.0:
         i_1, i_2 = i_2, i_1
 
     # A hull of h vertices has 2h - 4 faces and a fan of new faces is at most as large, and the slots of the faces a fan
@@ -378,8 +517,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     capacity = 4 * n_points + 8
     faces = np.empty((capacity, 3), dtype=np.int64)
     faces_adjacent = np.empty((capacity, 3), dtype=np.int64)
-    faces_normal = np.empty((capacity, 3))
-    faces_offset = np.empty(capacity)
+    faces_area2 = np.empty(capacity)
     faces_is_alive = np.zeros(capacity, dtype=np.bool_)
     # Points outside a face, as a linked list per face, with the farthest one
     faces_head = np.full(capacity, -1, dtype=np.int64)
@@ -392,8 +530,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         a, b, c = tetra[i_f]
         faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = a, b, c
         normal = np.cross(points[b] - points[a], points[c] - points[a])
-        faces_normal[i_f] = normal / np.sqrt(normal @ normal)
-        faces_offset[i_f] = faces_normal[i_f] @ points[a]
+        faces_area2[i_f] = np.sqrt(normal @ normal)
         faces_is_alive[i_f] = True
     # Edge k of a face runs from its vertex k to its vertex k + 1, and borders the face across it
     for i_f in range(4):
@@ -405,25 +542,22 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
                         faces_adjacent[i_f, k] = j_f
     n_faces = 4
 
+    tetra_faces = np.arange(4)
     for i in range(n_points):
-        i_best, dist_best = -1, eps
-        for i_f in range(4):
-            dist = faces_normal[i_f] @ points[i] - faces_offset[i_f]
-            if dist > dist_best:
-                i_best, dist_best = i_f, dist
+        i_best, dist_best = _get_farthest_face(points, faces, faces_area2, tetra_faces, i, eps)
         if i_best >= 0:
             points_next[i] = faces_head[i_best]
             faces_head[i_best] = i
             if dist_best > faces_far_dist[i_best]:
                 faces_far[i_best], faces_far_dist[i_best] = i, dist_best
 
-    # Faces with points outside them, the last pushed processed first. A face is pushed when it gets its first point.
+    # Faces with points outside them, the last pushed processed first. A face is pushed when it gets its first point,
+    # unless its slot is still pending from a face it replaced.
     pending = np.empty(capacity, dtype=np.int64)
-    n_pending = 0
-    for i_f in range(4):
-        if faces_head[i_f] >= 0:
-            pending[n_pending] = i_f
-            n_pending += 1
+    faces_is_pending = faces_head >= 0
+    pending_init = np.flatnonzero(faces_is_pending)
+    n_pending = len(pending_init)
+    pending[:n_pending] = pending_init
     faces_is_visible = np.zeros(capacity, dtype=np.bool_)
     stack = np.empty(capacity, dtype=np.int64)
     visible = np.empty(capacity, dtype=np.int64)
@@ -436,6 +570,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         # Grow the hull to the farthest point outside a pending face
         n_pending -= 1
         i_face = pending[n_pending]
+        faces_is_pending[i_face] = False
         # A pending face may have died, and its slot been reused by a face without points
         if not faces_is_alive[i_face] or faces_far[i_face] < 0:
             continue
@@ -456,7 +591,9 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
                 j_f = faces_adjacent[i_f, k]
                 if faces_is_visible[j_f]:
                     continue
-                if faces_normal[j_f] @ points[eye] - faces_offset[j_f] > eps:
+                # Exact sign and no tolerance, so that the visible faces form one patch bordered by a single loop. A
+                # misjudged face among nearly coplanar ones can split the loop, which leaves the hull open.
+                if _get_plane_side(points, faces[j_f, 0], faces[j_f, 1], faces[j_f, 2], eye) > 0.0:
                     faces_is_visible[j_f] = True
                     stack[n_stack] = j_f
                     n_stack += 1
@@ -478,15 +615,14 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             new_faces[i_h] = i_f
             faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = a, b, eye
             normal = np.cross(points[b] - points[a], points[eye] - points[a])
-            normal_len = np.sqrt(normal @ normal)
-            faces_normal[i_f] = normal / max(normal_len, 1e-300)
-            faces_offset[i_f] = faces_normal[i_f] @ points[a]
+            faces_area2[i_f] = np.sqrt(normal @ normal)
             faces_is_alive[i_f] = True
             faces_head[i_f], faces_far[i_f], faces_far_dist[i_f] = -1, -1, 0.0
             faces_adjacent[i_f, 0] = j_f
             for l in range(3):
                 if faces_adjacent[j_f, l] >= 0 and faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
                     faces_adjacent[j_f, l] = i_f
+            assert new_by_start[a] < 0, "Two edges of the horizon start at the same vertex."
             new_by_start[a] = i_f
         for i_h in range(n_horizon):
             i_f = new_faces[i_h]
@@ -498,6 +634,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             new_by_start[horizon[i_h, 0]] = -1
 
         # The points outside the visible faces move to the new face they lie farthest outside of
+        fan_faces = new_faces[:n_horizon]
         for i_v in range(n_visible):
             i_f = visible[i_v]
             faces_is_alive[i_f] = False
@@ -506,22 +643,10 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             while i >= 0:
                 i_next = points_next[i]
                 if i != eye:
-                    i_best, dist_best = -1, eps
-                    for i_h in range(n_horizon):
-                        j_f = new_faces[i_h]
-                        dist = faces_normal[j_f] @ points[i] - faces_offset[j_f]
-                        if dist > dist_best:
-                            i_best, dist_best = j_f, dist
+                    i_best, dist_best = _get_farthest_face(points, faces, faces_area2, fan_faces, i, eps)
                     if i_best >= 0:
-                        if faces_head[i_best] < 0:
-                            if n_pending == capacity:
-                                # Faces that died while pending are dropped to make room
-                                n_kept = 0
-                                for i_p in range(n_pending):
-                                    if faces_is_alive[pending[i_p]]:
-                                        pending[n_kept] = pending[i_p]
-                                        n_kept += 1
-                                n_pending = n_kept
+                        if not faces_is_pending[i_best]:
+                            faces_is_pending[i_best] = True
                             pending[n_pending] = i_best
                             n_pending += 1
                         points_next[i] = faces_head[i_best]
@@ -574,20 +699,40 @@ def _convex_hull_2d(points: np.ndarray, order: np.ndarray, eps: float) -> np.nda
 def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
-    A point within 1e-10 times the extent of the points of the plane of a face counts as lying on it. Return no face if
-    the points span no volume.
+    No face is thinner than 1e-10 times the largest coordinate of the points about their mean. To this end, points
+    outside of the hull by about this distance may be left out of its vertices. Return no face if the points are
+    coplanar up to about this distance.
     """
+    # Double precision whatever the input, since the sign of '_get_plane_side' is exact only in it
+    verts = np.asarray(verts, dtype=np.float64)
     verts_centered = verts - verts.mean(axis=0)
     scale = np.abs(verts_centered).max(initial=0.0)
     if scale <= 0.0:
         return np.empty((0, 3), dtype=np.int64)
-    return _quickhull(np.ascontiguousarray(verts_centered / scale), 1e-10)
+    # Rounded to multiples of 2^-50 (see '_get_plane_side')
+    points = np.ascontiguousarray(np.round(verts_centered / scale * 2.0**50) / 2.0**50)
+
+    # The normal of a face thinner than the tolerance is unreliable. The vertex opposite to its longest edge is redundant
+    # within the tolerance, so the hull is built again without it.
+    verts_idx = np.arange(len(points))
+    while True:
+        faces = verts_idx[_quickhull(points[verts_idx], eps=HULL_RTOL)]
+        slivers = faces[get_tris_height(points[faces]) < HULL_RTOL]
+        if not len(slivers):
+            return faces
+        lengths = np.linalg.norm(points[np.roll(slivers, -1, axis=1)] - points[slivers], axis=-1)
+        redundant = set()
+        for face, k in zip(slivers, lengths.argmax(axis=1)):
+            # Skipped if an end of the edge is already left out, otherwise two nearly equal vertices would both go
+            if redundant.isdisjoint((face[k], face[(k + 1) % 3])):
+                redundant.add(face[(k + 2) % 3])
+        verts_idx = np.setdiff1d(faces, tuple(redundant))
 
 
 def get_convex_polygon(points: np.ndarray) -> np.ndarray:
     """Return the vertices of the convex hull of points in a plane, counterclockwise, as indices into the points."""
     scale = np.abs(points - points.mean(axis=0)).max(initial=0.0)
-    return _convex_hull_2d(np.ascontiguousarray(points), np.lexsort(points.T[::-1]), 1e-10 * scale)
+    return _convex_hull_2d(np.ascontiguousarray(points), np.lexsort(points.T[::-1]), HULL_RTOL * scale)
 
 
 def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
