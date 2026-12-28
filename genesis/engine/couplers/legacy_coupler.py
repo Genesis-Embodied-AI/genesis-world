@@ -1,20 +1,19 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 import math
 from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 
-import igl
-
 import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.mesh as mu
 import genesis.utils.sdf as sdf
 from genesis.engine.boundaries import func_impose_cube_boundary
 from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin, SimulatorState
-from genesis.engine.solvers.fem_solver import SURFACES, VERTICES, FEMInfo, FEMState
+from genesis.engine.solvers.fem_solver import SURFACES, FEMInfo, FEMState
 from genesis.engine.solvers.mpm_solver import (
     MPMInfo,
     MPMState,
@@ -43,14 +42,11 @@ from genesis.engine.solvers.rigid.data import (
 from genesis.engine.solvers.sph_solver import (
     SPHInfo,
     SPHState,
-    func_cubic_kernel,
-    func_cubic_kernel_derivative,
     func_liquid_thickness,
     func_segment_dist,
     func_segment_volume,
     kernel_copy_from_reordered,
 )
-from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.grad.bridge import reversed_with
 from genesis.options.solvers import LegacyCouplerOptions
 from genesis.repr_base import RBC
@@ -88,7 +84,6 @@ from genesis.utils.misc import (
     get_gpu_core_count,
     qd_from_torch,
     qd_to_numpy,
-    qd_to_torch,
     tensor_to_array,
 )
 from genesis.utils.raycast_qd import (
@@ -447,8 +442,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         self.legacy_coupler_config: LegacyCouplerConfig | None = None
         self.sph_boundaries: SPHBoundaries | None = None
         self._has_world_grid = False
-        # Whether an MPM particle was ever attached to a rigid link, which gates the launch of the springs
-        self._was_mpm_attached = False
 
         # The MPM and PBD particles and the FEM vertices collide with the rigid geoms through their SDF
         opt_in(SDFInfo, cond=lambda: any([self.rigid_couplings[i] for i in (0, 2, 3)]))
@@ -614,16 +607,18 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
         # FIXME: SIM-767 - The reaction of the springs on the links is explicit, so a skin much heavier than its links
         # can diverge.
-
         # Attach the particles of the MPM entities to their rigid links, the same way in every environment.
         rigid_entities = {entity.name: entity for entity in self.rigid_solver.entities}
         for entity in self.mpm_solver.entities:
             desc = entity.desc
             if desc.attached_particles_idx.size == 0:
                 continue
-            links_start = np.array([rigid_entities[name].link_start for name in desc.attached_entities_name])
+            entities_name, particles_entity = np.unique(desc.attached_entities_name, return_inverse=True)
+            entities_link_start = np.array([rigid_entities[name].link_start for name in entities_name])
             particles_link_idx = np.full((1, entity.n_particles), -1, dtype=gs.np_int)
-            particles_link_idx[0, desc.attached_particles_idx] = links_start + desc.attached_links_idx_local
+            particles_link_idx[0, desc.attached_particles_idx] = (
+                entities_link_start[particles_entity] + desc.attached_links_idx_local
+            )
             particles_stiffness = np.zeros((1, entity.n_particles), dtype=gs.np_float)
             particles_stiffness[0, desc.attached_particles_idx] = desc.attached_stiffness
             self.attach_mpm_particles_to_link(
@@ -636,21 +631,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def destroy(self) -> None:
         self._is_built = False
-
-    def load_checkpoint(
-        self,
-        checkpoint: SystemCheckpoint,
-        *,
-        boundary_only: bool = False,
-        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
-    ) -> list[DataItem]:
-        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
-        # A record made after some particle was attached brings its springs back (see '_was_mpm_attached'). A boundary
-        # record is made by this build, which attached them itself.
-        if not boundary_only and not self._was_mpm_attached and self.has_rigid_mpm_attachment:
-            particles_link_idx = qd_to_torch(self.legacy_coupler_state.mpm_particles_attach_link_idx, transpose=True)
-            self._was_mpm_attached = bool((particles_link_idx >= 0).any())
-        return items
 
     def _build_sph_boundaries(
         self,
@@ -1216,16 +1196,12 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             )
             if len(closed_tris_verts_pos) == 0:
                 continue
-            signed_dist, _, closest, _ = igl.signed_distance(
+            particles_dist = mu.compute_signed_distance(
                 particles_pos.astype(np.float64),
                 closed_tris_verts_pos.reshape((-1, 3)).astype(np.float64),
                 np.arange(closed_tris_verts_pos.size // 3, dtype=np.int64).reshape((-1, 3)),
-                sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER,
             )
-            # Fast winding numbers approximate the sign with a continuous value. Its magnitude scales the signed
-            # distance, so use the closest point for the distance itself.
-            particles_dist = np.linalg.norm(particles_pos - closest, axis=1)
-            is_displaced = (signed_dist < 0.0) | (particles_dist + distance_tol < offset)
+            is_displaced = (particles_dist < 0.0) | (particles_dist + distance_tol < offset)
             is_inside[:, envs_tris_group.reshape(-1) == i_group] = is_displaced[:, None]
         for entity in self.sph_solver.entities:
             n_inside = np.count_nonzero(
@@ -1294,7 +1270,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         stiffness = particles_stiffness.expand(particles_link_idx.shape)[is_attached_mask]
         if not ((stiffness > 0.0) & stiffness.isfinite()).all():
             gs.raise_exception("The stiffness of the springs must be positive and finite.")
-        self._was_mpm_attached = True
         kernel_attach_mpm_to_rigid_link(
             particles_start,
             particles_link_idx,
@@ -1307,7 +1282,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def detach_mpm_particles(self, particles_mask: torch.Tensor, *, particles_start: int) -> None:
         """Detach some MPM particles from the rigid links they are attached to (see 'attach_mpm_particles_to_link')."""
-        if self._was_mpm_attached:
+        if self.has_rigid_mpm_attachment:
             kernel_detach_mpm_from_rigid_link(particles_start, particles_mask, self.legacy_coupler_state)
 
     # ------------------------------------------------------------------------------------
@@ -1513,7 +1488,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def postprocess(self) -> None:
         # MPM <-> Rigid, through the springs of the particles attached to links, once the solvers stepped
-        if self._was_mpm_attached:
+        if self.has_rigid_mpm_attachment:
             kernel_apply_mpm_link_attachment_reactions(
                 self.mpm_solver.mpm_state,
                 self.rigid_solver.dyn_state.links,

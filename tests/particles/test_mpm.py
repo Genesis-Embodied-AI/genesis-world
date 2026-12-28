@@ -213,6 +213,7 @@ def unnamed_links_slider():
 @pytest.mark.required
 def test_link_shell():
     THICKNESS = 3e-3
+    BOX_SIZE = 0.05
 
     scene = gs.Scene()
     robot = scene.add_entity(
@@ -226,7 +227,7 @@ def test_link_shell():
     far_box = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(3.0, 0.45, 0.2),
-            size=(0.05, 0.05, 0.05),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             fixed=True,
         ),
     )
@@ -234,7 +235,16 @@ def test_link_shell():
     shell_verts = link_shell([robot.get_link("arm1"), far_box.links[0]], thickness=THICKNESS).files[0].vertices
     far_shell_verts_x = shell_verts[shell_verts[:, 0] > 2.0, 0]
     assert (shell_verts[:, 0] < 1.0).any()
-    assert_allclose((far_shell_verts_x.min(), far_shell_verts_x.max()), (3.0 - 0.028, 3.0 + 0.028), tol=gs.EPS)
+    far_shell_half_size = 0.5 * BOX_SIZE + THICKNESS
+    assert_allclose(
+        (far_shell_verts_x.min(), far_shell_verts_x.max()),
+        (3.0 - far_shell_half_size, 3.0 + far_shell_half_size),
+        tol=gs.EPS,
+    )
+    # The inner surface of the shell stays outside the geoms
+    far_shell_verts_pos = shell_verts[shell_verts[:, 0] > 2.0]
+    far_box_dist = np.abs(far_shell_verts_pos - (3.0, 0.45, 0.2)).max(axis=-1) - 0.5 * BOX_SIZE
+    assert (far_box_dist > 0.0).all()
     with pytest.raises(gs.GenesisException, match="thickness"):
         link_shell(far_box.links, thickness=0.0)
     with pytest.raises(gs.GenesisException, match="non-empty"):
@@ -316,7 +326,8 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
         )
         block.attach(anchor_box, stiffness=stiffness)
         blocks.append(block)
-    # The springs of one side of this block are softer, each stiffness going with the particle selected at its rank
+    # The springs of one side of this block are softer, each stiffness going with the particle selected at its rank. A
+    # particle selected twice takes the stiffness of its last rank.
     tilted_block = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.85, 0.4, 0.6),
@@ -327,8 +338,10 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
     tilted_soft_mask = tilted_block.init_particles[:, 0] < 0.85
     tilted_block.attach(
         anchor_box,
-        particles_idx_local=tuple(range(tilted_block.n_particles))[::-1],
-        stiffness=np.where(tilted_soft_mask, *blocks_stiffness)[::-1],
+        particles_idx_local=(*range(tilted_block.n_particles), *range(tilted_block.n_particles)[::-1]),
+        stiffness=np.concatenate(
+            (np.full(tilted_block.n_particles, 1e3), np.where(tilted_soft_mask, *blocks_stiffness)[::-1])
+        ),
     )
     # Both links of the slider have the same name, and the block is nearer to the second one
     slider = scene.add_entity(

@@ -347,7 +347,7 @@ class InteractiveScene:
                         if isinstance(desc_prev, MPMEntityDescription) and desc_prev.coupled_entities:
                             gs.logger.warning(
                                 f"The particles of entity '{name}' are detached from their rigid links, since the "
-                                "rebuilt scene samples them again. Attach them with 'MPMEntity.attach' before building."
+                                "rebuilt scene samples them again. Attach them with 'set_particle_constraints'."
                             )
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}

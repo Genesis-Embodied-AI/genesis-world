@@ -12,7 +12,7 @@ import genesis as gs
 import genesis.utils.mesh as mu
 from genesis.constants import STRUCTURE
 from genesis.engine.state_change import mutates
-from genesis.utils.misc import broadcast_tensor
+from genesis.utils.misc import broadcast_tensor, sanitize_index, tensor_to_array
 from genesis.utils.morph_generator import get_links_neutral_geometry
 
 from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
@@ -40,7 +40,7 @@ class MPMEntityDescription(ParticleEntityDescription):
     The attachments of particles to rigid links are listed one per attached particle (see 'MPMEntity.attach').
     """
 
-    # FIXME: SIM-767 - Explicit springs apply the attachments (see 'LegacyCoupler.build').
+    # FIXME: SIM-767 - The springs of the attachments react explicitly on the links (see 'LegacyCoupler.build').
     attached_particles_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
     """The index of each attached particle among the particles of the entity."""
     attached_entities_name: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.str_))
@@ -115,8 +115,9 @@ class MPMEntity(ParticleEntity):
         method, 'RigidEntity.attach' included, since the nearest link is the one at the time of the call.
 
         The scene must use the legacy coupler. After the scene is built, 'set_particle_constraints' and
-        'remove_particle_constraints' change the attachment of some particles until the scene is reset. The link no longer
-        carries the weight of the particles that 'set_particle_constraints' selects.
+        'remove_particle_constraints' change the attachment of some particles. Resetting the scene restores the
+        attachments of the state it resets to, by default those the scene was built with. The link no longer carries the
+        weight of the particles that 'set_particle_constraints' selects.
 
         Parameters
         ----------
@@ -126,7 +127,8 @@ class MPMEntity(ParticleEntity):
             The names of the links the particles are attached to, each holding a collision geom. Defaults to every link
             of the parent entity holding one.
         particles_idx_local : int | array_like, optional
-            The indices of the particles to attach, relative to this entity. Defaults to every particle.
+            The indices of the particles to attach, relative to this entity, or a boolean mask over them. Defaults to
+            every particle.
         stiffness : float | array_like, optional
             The stiffness (N/m) of the spring holding each particle to its link, one value for all of them or one per
             selected particle. A stiffer spring keeps the skin closer to the link, a softer one lets it sway. Lower it
@@ -146,16 +148,18 @@ class MPMEntity(ParticleEntity):
             links_name = (parent_links_name,) if isinstance(parent_links_name, str) else parent_links_name
             links = [parent_entity.get_link(name) for name in links_name]
         if not links:
-            gs.raise_exception(f"Entity '{parent_entity.name}' holds no link with a collision geom to attach to.")
-        particles_idx = np.arange(self._n_particles)
-        if isinstance(particles_idx_local, slice):
-            particles_idx = particles_idx[particles_idx_local]
-        elif particles_idx_local is not None and np.size(particles_idx_local) > 0:
-            particles_idx = np.atleast_1d(particles_idx[np.asarray(particles_idx_local)])
-        elif particles_idx_local is not None:
-            particles_idx = particles_idx[:0]
+            gs.raise_exception(
+                f"Particles attach to at least one link of '{parent_entity.name}' with a collision geom."
+            )
+        particles_idx = tensor_to_array(
+            sanitize_index(
+                particles_idx_local, expected_size=-1, max_size=self._n_particles, dim=0, name="particles_idx_local"
+            )
+        )
         if particles_idx.size == 0:
             gs.raise_exception("The selection of particles to attach is empty.")
+        if ((particles_idx < 0) | (particles_idx >= self._n_particles)).any():
+            gs.raise_exception(f"The particles to attach are out of range [0, {self._n_particles}).")
         if np.ndim(stiffness) > 0 and np.shape(stiffness) != particles_idx.shape:
             gs.raise_exception(
                 f"Expecting one stiffness per selected particle, got {np.shape(stiffness)} for {particles_idx.shape}."
@@ -171,13 +175,14 @@ class MPMEntity(ParticleEntity):
         # Each particle goes to the link of the nearest collision geom, at the neutral configuration
         particles_pos = self._particles[particles_idx]
         particles_dist = np.full(len(particles_idx), np.inf)
-        particles_link_idx_local = np.empty(len(particles_idx), dtype=gs.np_int)
+        particles_link_idx_local = np.full(len(particles_idx), -1, dtype=gs.np_int)
         for link, geoms_mesh in zip(links, get_links_neutral_geometry(links)):
             for verts, faces in geoms_mesh:
                 geom_dist = mu.compute_signed_distance(particles_pos, verts, faces)
                 is_nearer = geom_dist < particles_dist
                 particles_dist[is_nearer] = geom_dist[is_nearer]
                 particles_link_idx_local[is_nearer] = link.idx_local
+        assert (particles_link_idx_local >= 0).all()
 
         # The description refers to a link by its entity and its index in it, which a scene exported from it keeps. The
         # global index of a link shifts as entities are added, and several links may share a name.

@@ -699,8 +699,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
         below its target, dt being the substep and c the damping.
 
         The link takes no reaction of these springs, which replace those that 'MPMEntity.attach' set on the same
-        particles, reaction included. Resetting the scene restores the attachments it was built with. The scene must use
-        the legacy coupler, which holds the springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
+        particles, reaction included. Resetting the scene restores the attachments of the state it resets to, by default
+        those the scene was built with. The scene must use the legacy coupler, which holds the springs (see
+        'LegacyCoupler.attach_mpm_particles_to_link').
 
         Parameters
         ----------

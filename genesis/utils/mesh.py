@@ -254,7 +254,8 @@ def get_faces_inner(
 def compute_signed_distance(points: np.ndarray, verts: np.ndarray, faces: np.ndarray) -> np.ndarray:
     """Return the distance of points to the surface of a mesh, negative inside the volume it encloses.
 
-    A mesh that is not watertight has no definite inside, and a point near one of its open sheets counts as outside.
+    The sign is the one of the winding number of the mesh around each point, so it is meaningful for a watertight mesh
+    alone.
 
     Parameters
     ----------
@@ -268,7 +269,8 @@ def compute_signed_distance(points: np.ndarray, verts: np.ndarray, faces: np.nda
     signed_dist, _, closest, _ = igl.signed_distance(
         points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
     )
-    # The fast winding number is continuous and scales the magnitude of the signed distance, so only its sign is used
+    # The magnitude that igl returns is scaled by the winding number, which the fast algorithm approximates, so the
+    # distance comes from the closest point
     dist = np.linalg.norm(points - closest, axis=1)
     return np.where(signed_dist < 0.0, -dist, dist)
 

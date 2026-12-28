@@ -63,9 +63,9 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
 
     The shell holds the points whose distance to the nearest collision geom of the links lies between a third of
     'thickness' and 'thickness', up to the spacing of the grid it is computed on, a third of 'thickness'. Every vertex
-    of its inner surface lies outside the geoms. It stands where the links stand at the neutral configuration of their
-    entities. Add the entity of the particles after the rigid entities, and attach each particle to the link nearest to
-    it with ``MPMEntity.attach``.
+    of its inner surface lies outside the geoms, whose meshes must be watertight. The shell stands where the links stand
+    at the neutral configuration of their entities. Add the entity of the particles after the rigid entities, and attach
+    each particle to the link nearest to it with ``MPMEntity.attach``.
 
     The time and the memory grow with the volume of the boxes spanning the geoms over the cube of 'thickness'. A shell
     too thin for the size of the links is refused, with a thickness that is accepted.
@@ -97,28 +97,36 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     # cluster, so the shells of two clusters are disjoint, and the space between clusters costs no node. Within a
     # cluster, the distance is computed on the nodes near each geom alone, the others lying farther than the padding.
     N_NODES_MAX = 1 << 25
-    spacing = thickness / 3.0
-    padding = thickness + 2.0 * spacing
-    clusters = [
-        (verts.min(axis=0) - padding, verts.max(axis=0) + padding, [(verts, faces)]) for verts, faces in geoms_mesh
-    ]
-    is_merged = True
-    while is_merged:
-        is_merged = False
-        for i, j in itertools.combinations(range(len(clusters)), 2):
-            (lower_i, upper_i, geoms_i), (lower_j, upper_j, geoms_j) = clusters[i], clusters[j]
-            if (lower_i <= upper_j).all() and (lower_j <= upper_i).all():
-                clusters[i] = (np.minimum(lower_i, lower_j), np.maximum(upper_i, upper_j), geoms_i + geoms_j)
-                del clusters[j]
-                is_merged = True
-                break
+    N_NODES_SLAB = 1 << 20
+    thickness_min = thickness
+    n_nodes = np.inf
+    while n_nodes > N_NODES_MAX:
+        spacing = thickness_min / 3.0
+        padding = thickness_min + 2.0 * spacing
+        clusters = [
+            (verts.min(axis=0) - padding, verts.max(axis=0) + padding, [(verts, faces)]) for verts, faces in geoms_mesh
+        ]
+        is_merged = True
+        while is_merged:
+            is_merged = False
+            for i, j in itertools.combinations(range(len(clusters)), 2):
+                (lower_i, upper_i, geoms_i), (lower_j, upper_j, geoms_j) = clusters[i], clusters[j]
+                if (lower_i <= upper_j).all() and (lower_j <= upper_i).all():
+                    clusters[i] = (np.minimum(lower_i, lower_j), np.maximum(upper_i, upper_j), geoms_i + geoms_j)
+                    del clusters[j]
+                    is_merged = True
+                    break
 
-    # The count is a floating-point number, which a box spanning many nodes along each axis cannot overflow
-    n_nodes = sum(((upper - lower) / spacing + 1.0).prod() for lower, upper, _ in clusters)
-    if n_nodes > N_NODES_MAX:
+        # The count is a floating-point number, which a box spanning many nodes along each axis cannot overflow
+        n_nodes = sum((np.floor((upper - lower) / spacing) + 1.0).prod() for lower, upper, _ in clusters)
+        if n_nodes > N_NODES_MAX:
+            # The nodes padding the boxes and the merges of clusters make the count fall slower than the cube of the
+            # thickness, so several increases may be needed. Each thickness tried is rounded as the error prints it.
+            thickness_min = float(f"{thickness_min * max(1.1, (n_nodes / N_NODES_MAX) ** (1.0 / 3.0)):.2g}")
+    if thickness_min > thickness:
         gs.raise_exception(
             f"A shell of thickness {thickness} m is too thin for the size of the links. Pass a thickness of at least "
-            f"{1.1 * thickness * (n_nodes / N_NODES_MAX) ** (1.0 / 3.0):.2g} m, or wrap fewer links at once."
+            f"{thickness_min:.2g} m, or wrap fewer links at once."
         )
 
     meshes = []
@@ -131,11 +139,17 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
             nodes_start = np.floor((verts.min(axis=0) - padding - lower) / spacing).astype(np.int64).clip(0)
             nodes_end = np.ceil((verts.max(axis=0) + padding - lower) / spacing).astype(np.int64) + 1
             nodes_end = np.minimum(nodes_end, n_nodes_axis)
-            nodes_idx = np.stack(np.meshgrid(*map(np.arange, nodes_start, nodes_end), indexing="ij"), axis=-1)
-            region = tuple(map(slice, nodes_start, nodes_end))
-            nodes_pos = (lower + spacing * nodes_idx).reshape((-1, 3))
-            geom_dist = mu.compute_signed_distance(nodes_pos, verts, faces)
-            nodes_dist[region] = np.minimum(nodes_dist[region], geom_dist.reshape(nodes_idx.shape[:-1]))
+            # The nodes go slab by slab along the first axis, which bounds the memory that their positions take
+            slab_size = max(1, N_NODES_SLAB // (nodes_end - nodes_start)[1:].prod())
+            for slab_start in range(nodes_start[0], nodes_end[0], slab_size):
+                region = (
+                    slice(slab_start, min(slab_start + slab_size, nodes_end[0])),
+                    *map(slice, nodes_start[1:], nodes_end[1:]),
+                )
+                nodes_idx = np.stack(np.mgrid[region], axis=-1)
+                nodes_pos = (lower + spacing * nodes_idx).reshape((-1, 3))
+                geom_dist = mu.compute_signed_distance(nodes_pos, verts, faces)
+                nodes_dist[region] = np.minimum(nodes_dist[region], geom_dist.reshape(nodes_idx.shape[:-1]))
         nodes_level = np.maximum(nodes_dist - thickness, spacing - nodes_dist)
         verts, faces, *_ = marching_cubes(nodes_level, level=0.0, spacing=(spacing,) * 3)
         meshes.append(trimesh.Trimesh(vertices=lower + verts, faces=faces, process=False))
