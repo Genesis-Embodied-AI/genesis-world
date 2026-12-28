@@ -11,6 +11,7 @@ import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.solvers.rigid.data import DynState
+from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import Raycaster as RaycasterOptions
 from genesis.typing import IndexType
@@ -312,19 +313,19 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
 
         # The ray casts against each target, among the meshes of the links each sensor does not exclude. Only the meshes
         # of the rigid solver belong to the links that exclude_link_idx selects.
-        rigid_solver = self._sim.rigid_solver
-        sensors_excluded_links_idx = [
-            _resolve_link_selectors(
-                rigid_solver,
-                sensor.entity if isinstance(sensor.entity, RigidEntity) else None,
-                sensor.options.exclude_link_idx,
-            )
-            for sensor in self._sensors
-        ]
         self.ray_queries: list[RayQuery] = []
         for target in self._raycast_context.targets:
             rays = target.rays
-            if any(sensors_excluded_links_idx) and target.scoped_context.owner is rigid_solver:
+            solver = target.scoped_context.owner
+            if isinstance(solver, RigidSolver) and any(sensor.options.exclude_link_idx for sensor in self._sensors):
+                sensors_excluded_links_idx = [
+                    _resolve_link_selectors(
+                        solver,
+                        sensor.entity if isinstance(sensor.entity, RigidEntity) else None,
+                        sensor.options.exclude_link_idx,
+                    )
+                    for sensor in self._sensors
+                ]
                 meshes_link_idx = [-1 if keys is None else keys.link.link for keys in target.meshes_seg_keys]
                 is_candidate = np.stack(
                     [~np.isin(meshes_link_idx, links_idx) for links_idx in sensors_excluded_links_idx]
