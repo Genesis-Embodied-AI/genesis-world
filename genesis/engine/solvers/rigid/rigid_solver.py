@@ -1632,6 +1632,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     else:
                         envs_idx = self._envs_idx if record.envs is None else self._envs_idx[record.envs]
                         kernel_clear_hibernated_mass_mat_updated(envs_idx, self.rigid_info)
+                if self._rest_tracker.pull() is not None:
+                    self._n_substeps_since_write = 0
+                    self._n_rest_checks_passed = 0
         if self._enable_mujoco_compatibility:
             substep_status &= ~FORWARD_UPDATED
         enable_constraint = not self._disable_constraint
@@ -1736,19 +1739,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # to the next. This leaves a scene that keeps moving with next to no check. A second check confirms the first at
         # the next substep, which can still wake a link that its actuator pushes, or bring the pose of a link to the
         # last integrated configuration under MuJoCo compatibility.
-        is_state_written = True
-        if self._rest_tracker is not None and not is_coupled:
-            if self._rest_tracker.is_modified():
-                self._rest_tracker.pull()
-                self._n_substeps_since_write = 0
-                self._n_rest_checks_passed = 0
-            is_state_written = self._n_rest_checks_passed < 2
-            if is_state_written:
-                n_substeps = self._n_substeps_since_write = self._n_substeps_since_write + 1
-                is_check_due = n_substeps > self.rigid_config.hibernation_min_steps and n_substeps.bit_count() == 1
-                if is_check_due or self._n_rest_checks_passed == 1:
-                    has_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, copy=None).any()
-                    self._n_rest_checks_passed = 0 if has_awake_dofs else self._n_rest_checks_passed + 1
+        is_state_written = self._n_rest_checks_passed < 2
+        if self._use_hibernation and not is_coupled and is_state_written:
+            n_substeps = self._n_substeps_since_write = self._n_substeps_since_write + 1
+            is_check_due = n_substeps > self.rigid_config.hibernation_min_steps and n_substeps.bit_count() == 1
+            if is_check_due or self._n_rest_checks_passed == 1:
+                has_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, copy=None).any()
+                self._n_rest_checks_passed = 0 if has_awake_dofs else self._n_rest_checks_passed + 1
         self.changelog.commit((StateChange.GEOMETRY, StateChange.DYNAMICS) if is_state_written else ())
 
     def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
