@@ -974,7 +974,9 @@ def func_factor_mass_tree_tiled(
                     M_ii = gs.qd_float(1.0)
                     if i_d < k_blk_hi:
                         M_ii = rigid_info.mass_mat_tiled_scratch[i_b, i_d, i_d]
-                    L_kk.cholesky_(EPS * qd.max(M_ii, EPS))
+                    su.qd_tile_cholesky(
+                        L_kk, n_cols=k_blk_hi - k_blk_lo, eps=EPS * qd.max(M_ii, EPS), tile_dim=TILE_DIM
+                    )
 
                     for i_blk in range(k_blk + 1, n_blocks):
                         i_blk_lo = i_d_start + i_blk * TILE_DIM

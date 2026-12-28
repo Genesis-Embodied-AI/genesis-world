@@ -468,7 +468,7 @@ def _func_above_cap_potrf(
                                 L_kc = constraint_state.nt_H[i_b, k_d, j_d]
                                 H_ii += L_kc**2
                     pivot_tol = EPS * qd.max(H_ii, EPS)
-                    L_kk.cholesky_(gs.qd_float(0.0))
+                    su.qd_tile_cholesky(L_kk, n_k, eps=0.0, tile_dim=TILE_DIM)
                     is_lane_indefinite = False
                     if tid < n_k:
                         for c in qd.static(range(TILE_DIM)):

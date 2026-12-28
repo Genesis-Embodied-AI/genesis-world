@@ -146,6 +146,39 @@ def qd_warps_sync(n_warps: int):
 
 
 @qd.func
+def qd_tile_cholesky(A: qd.template(), n_cols: int, eps: float, tile_dim: qd.template()):
+    """Factor in place the leading block of a register tile of tile_dim lanes, A = L @ L^T with L its lower triangle.
+
+    The rest of the tile, past the n_cols first rows and columns, must hold the identity and is left as is. A pivot is at
+    least the square root of eps, read by the lane holding its row.
+    """
+    # FIXME: belongs in quadrants - this is 'cholesky_' of the tile with a runtime column count, which spares a system
+    # narrower than the tile the columns past its size, the longest ones to compute.
+    tid = qd.i32(qd.simt.subgroup.invocation_id())
+    norm_sq = gs.qd_float(0.0)
+    for k in qd.static(range(tile_dim)):
+        if k < n_cols:
+            L_kk = gs.qd_float(0.0)
+            if tid == k:
+                L_kk = qd.sqrt(qd.max(A.r[k] - norm_sq, eps))
+                A.r[k] = L_kk
+            L_kk = qd.simt.subgroup.shuffle(L_kk, qd.u32(k))
+            # Two partial sums, which halves the chain of dependent additions
+            dot_0 = gs.qd_float(0.0)
+            dot_1 = gs.qd_float(0.0)
+            for j in qd.static(range(k)):
+                L_kj = qd.simt.subgroup.shuffle(A.r[j], qd.u32(k))
+                if qd.static(j % 2 == 0):
+                    dot_0 = dot_0 + L_kj * A.r[j]
+                else:
+                    dot_1 = dot_1 + L_kj * A.r[j]
+            if tid > k:
+                L_ik = (A.r[k] - (dot_0 + dot_1)) / L_kk
+                A.r[k] = L_ik
+                norm_sq = norm_sq + L_ik**2
+
+
+@qd.func
 def qd_lane_vector_get(v, i, block_dim: qd.template()):
     """Read entry i of a vector spread over the lanes of a block, every lane receiving it.
 

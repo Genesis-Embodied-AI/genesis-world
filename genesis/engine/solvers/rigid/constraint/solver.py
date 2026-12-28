@@ -3062,7 +3062,7 @@ def func_assemble_factor_solve_tiled_per_island(
             for j_d_ in range(TILE_DIM):
                 col_k = sh_L[i_tile_row_kj : i_tile_row_kj + n_dofs_k_blk, j_d_]
                 L_kk -= qd.outer(col_k, col_k)
-        L_kk.cholesky_(gs.qd_float(0.0))
+        su.qd_tile_cholesky(L_kk, n_dofs_k_blk, eps=0.0, tile_dim=TILE_DIM)
         for i_blk in range(k_blk + 1, n_blocks):
             i_blk_lo = i_blk * TILE_DIM
             n_dofs_i_blk = qd.min(i_blk_lo + TILE_DIM, n_dofs) - i_blk_lo
@@ -3224,7 +3224,7 @@ def func_factor_solve_above_cap_per_island(
         if tid < n_dofs_k_blk:
             H_ii = constraint_state.nt_H[i_b, k_d, k_d]
         pivot_tol = EPS * qd.max(H_ii, EPS)
-        L_kk.cholesky_(gs.qd_float(0.0))
+        su.qd_tile_cholesky(L_kk, n_dofs_k_blk, eps=0.0, tile_dim=TILE_DIM)
         is_lane_indefinite = False
         if tid < n_dofs_k_blk:
             for i in qd.static(range(TILE_DIM)):
