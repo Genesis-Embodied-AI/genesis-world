@@ -106,21 +106,21 @@ def _func_update_constraint_forces(
 def _func_update_constraint_forces_per_env(
     i_b: int, tid: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
-    """Compute the active flags and efc_force of the rows of one env that moved, by the BLOCK_DIM lanes of its block.
+    """Compute the active flags and efc_force of the rows of one env that moved, by the lanes of its warp.
 
-    The lanes stride over the rows of the env, which fills a small share of the row capacity. The block waits
-    for the step applied to every row first, and under the elliptic cone the previous active flags are all captured
-    before any is recomputed, see _func_update_constraint_forces.
+    The lanes stride over the rows of the env, which fills a small share of the row capacity. They wait for the step
+    applied to every row first, and under the elliptic cone the previous active flags are all captured before any is
+    recomputed, see _func_update_constraint_forces.
     """
     BLOCK_DIM = qd.static(32)
     n_rows = constraint_state.n_rows[i_b]
-    qd.simt.block.sync()
+    su.qd_warp_sync(rigid_config.backend)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and rigid_config.enable_elliptic_friction):
         for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
             i_row = i_chunk_ * BLOCK_DIM + tid
             if i_row < n_rows:
                 constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
-        qd.simt.block.sync()
+        su.qd_warp_sync(rigid_config.backend)
     for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
         i_row = i_chunk_ * BLOCK_DIM + tid
         if i_row < n_rows:
@@ -216,7 +216,7 @@ def _func_islands_linesearch_and_apply(
     rigid_config: qd.template(),
 ):
     """Steps 1 to 4: the lockstep line search of every island of an env and the step applied, by the lanes of the env's
-    block (see linesearch.py).
+    warp (see linesearch.py).
 
     A single-island scene runs the search of its one island by the lanes with the state in registers
     (func_search_single_island_per_env). Without the cooperative kernels (a GPU where they are disabled, the arm pinned
@@ -228,23 +228,30 @@ def _func_islands_linesearch_and_apply(
     The first lane opens the iteration of the graph loop: it counts the iteration and ends the loop, which the search
     direction of any env that iterates on resumes (see _func_islands_update_search_direction).
     """
-    BLOCK_DIM = qd.static(32)
+    N_LANES = qd.static(32)
     B = constraint_state.grad.shape[1]
-    qd.loop_config(name="islands_linesearch", block_dim=BLOCK_DIM)
-    for i_b, tid in qd.ndrange(B, BLOCK_DIM):
-        if i_b == 0 and tid == 0:
+    # The warps of a block take an env each when the lanes of an env share registers and global memory alone, which lets
+    # more envs run at once than the few blocks a core holds.
+    N_WARPS = qd.static(
+        2 if rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island else 1
+    )
+    qd.loop_config(name="islands_linesearch", block_dim=N_LANES * N_WARPS)
+    for i_env_block, tid in qd.ndrange((B + N_WARPS - 1) // N_WARPS, N_LANES * N_WARPS):
+        i_b = i_env_block * N_WARPS + tid // N_LANES
+        i_lane = tid % N_LANES
+        if i_b == 0 and i_lane == 0:
             constraint_state.n_solver_iters[()] = constraint_state.n_solver_iters[()] + 1
             constraint_state.n_iters_left_next[()] = n_iters_left[()] - 1
             n_iters_left[()] = 0
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
+        if i_b < B and constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 linesearch.func_mv_jv_coop_per_env(
-                    i_b, tid, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+                    i_b, i_lane, dyn_state, island_state, constraint_state, rigid_info, rigid_config
                 )
                 is_moved = linesearch.func_search_single_island_per_env(
                     i_b,
-                    tid,
-                    BLOCK_DIM,
+                    i_lane,
+                    N_LANES,
                     dyn_state,
                     island_state,
                     constraint_state,
@@ -253,20 +260,20 @@ def _func_islands_linesearch_and_apply(
                     rigid_config,
                     is_coop=True,
                 )
-                if tid == 0:
+                if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_per_env(i_b, tid, island_state, constraint_state, rigid_config)
+                    _func_update_constraint_forces_per_env(i_b, i_lane, island_state, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 is_moved = linesearch.func_linesearch_islands_coop_per_env(
-                    i_b, tid, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                    i_b, i_lane, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
-                if tid == 0:
+                if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_per_env(i_b, tid, island_state, constraint_state, rigid_config)
+                    _func_update_constraint_forces_per_env(i_b, i_lane, island_state, constraint_state, rigid_config)
             else:
-                if tid == 0:
+                if i_lane == 0:
                     constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
                         i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                     )
@@ -285,16 +292,22 @@ def _func_islands_update_search_direction(
 
     An env that iterates on resumes the graph loop with the iterations left, every such env writing the same count.
     """
-    BLOCK_DIM = qd.static(32)
+    N_LANES = qd.static(32)
     B = constraint_state.grad.shape[1]
-    qd.loop_config(name="islands_update_search_direction", block_dim=BLOCK_DIM)
-    for i_b, tid in qd.ndrange(B, BLOCK_DIM):
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
+    # Several envs per block, see _func_islands_linesearch_and_apply
+    N_WARPS = qd.static(
+        2 if rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island else 1
+    )
+    qd.loop_config(name="islands_update_search_direction", block_dim=N_LANES * N_WARPS)
+    for i_env_block, tid in qd.ndrange((B + N_WARPS - 1) // N_WARPS, N_LANES * N_WARPS):
+        i_b = i_env_block * N_WARPS + tid // N_LANES
+        i_lane = tid % N_LANES
+        if i_b < B and constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 is_improved = linesearch.func_exit_single_island_per_env(
                     i_b,
-                    tid,
-                    BLOCK_DIM,
+                    i_lane,
+                    N_LANES,
                     island_state,
                     constraint_state,
                     rigid_info,
@@ -302,20 +315,20 @@ def _func_islands_update_search_direction(
                     is_coop=True,
                     certify=False,
                 )
-                if tid == 0:
+                if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_improved
                     if is_improved:
                         n_iters_left[()] = constraint_state.n_iters_left_next[()]
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 is_improved = linesearch.func_exit_islands_coop_per_env(
-                    i_b, tid, island_state, constraint_state, rigid_info, rigid_config, certify=False
+                    i_b, i_lane, island_state, constraint_state, rigid_info, rigid_config, certify=False
                 )
-                if tid == 0:
+                if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_improved
                     if is_improved:
                         n_iters_left[()] = constraint_state.n_iters_left_next[()]
             else:
-                if tid == 0:
+                if i_lane == 0:
                     is_improved = linesearch.func_exit_islands_serial_per_env(
                         i_b, island_state, constraint_state, rigid_info, rigid_config, certify=False
                     )
@@ -455,7 +468,7 @@ def _func_above_cap_potrf(
                                 L_kc = constraint_state.nt_H[i_b, k_d, j_d]
                                 H_ii += L_kc**2
                     pivot_tol = EPS * qd.max(H_ii, EPS)
-                    L_kk.cholesky_(gs.qd_float(0.0))
+                    su.qd_tile_cholesky(L_kk, n_k, eps=0.0, tile_dim=TILE_DIM)
                     is_lane_indefinite = False
                     if tid < n_k:
                         for c in qd.static(range(TILE_DIM)):

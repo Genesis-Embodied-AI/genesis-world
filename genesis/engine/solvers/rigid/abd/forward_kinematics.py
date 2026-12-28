@@ -264,7 +264,6 @@ def func_COM_link(i_l, i_b, dyn_state: DynState, dyn_info: DynInfo, rigid_info: 
     (
         dyn_state.links.cinr_inertial[i_l, i_b],
         dyn_state.links.cinr_pos[i_l, i_b],
-        dyn_state.links.cinr_quat[i_l, i_b],
         dyn_state.links.cinr_mass[i_l, i_b],
     ) = gu.qd_transform_inertia_by_trans_quat(
         dyn_info.links.inertial_i[I_l],
@@ -996,6 +995,32 @@ def func_update_cartesian_space_root(
 
 
 @qd.func
+def func_link_force(i_l: int, i_b: int, dyn_state: DynState):
+    """Return the angular and linear force of one link alone, from its inertia, velocity and bias acceleration plus the
+    forces applied, about the center of mass of its root."""
+    f1_ang, f1_vel = gu.inertial_mul(
+        dyn_state.links.cinr_pos[i_l, i_b],
+        dyn_state.links.cinr_inertial[i_l, i_b],
+        dyn_state.links.cinr_mass[i_l, i_b],
+        dyn_state.links.cdd_vel[i_l, i_b],
+        dyn_state.links.cdd_ang[i_l, i_b],
+    )
+    f2_ang, f2_vel = gu.inertial_mul(
+        dyn_state.links.cinr_pos[i_l, i_b],
+        dyn_state.links.cinr_inertial[i_l, i_b],
+        dyn_state.links.cinr_mass[i_l, i_b],
+        dyn_state.links.cd_vel[i_l, i_b],
+        dyn_state.links.cd_ang[i_l, i_b],
+    )
+    f3_ang, f3_vel = gu.motion_cross_force(
+        dyn_state.links.cd_ang[i_l, i_b], dyn_state.links.cd_vel[i_l, i_b], f2_ang, f2_vel
+    )
+    f_ang = f1_ang + f3_ang + dyn_state.links.cfrc_input_ang[i_l, i_b] + dyn_state.links.cfrc_external_ang[i_l, i_b]
+    f_vel = f1_vel + f3_vel + dyn_state.links.cfrc_input_vel[i_l, i_b] + dyn_state.links.cfrc_external_vel[i_l, i_b]
+    return f_ang, f_vel
+
+
+@qd.func
 def func_sweep_links_by_level(
     dyn_state: DynState,
     dyn_info: DynInfo,
@@ -1097,27 +1122,23 @@ def func_sweep_links_by_level(
                                     i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, update_cacc
                                 )
                         else:
+                            crb_inertial = dyn_state.links.cinr_inertial[i_l, i_b]
+                            crb_mass = dyn_state.links.cinr_mass[i_l, i_b]
+                            crb_pos = dyn_state.links.cinr_pos[i_l, i_b]
+                            f_ang, f_vel = func_link_force(i_l, i_b, dyn_state)
                             j_l_start = rigid_info.links_child_start[i_l]
                             for j_l_ in range(rigid_info.links_child_start[i_l + 1] - j_l_start):
                                 j_l = rigid_info.links_child_idx[j_l_start + j_l_]
-                                dyn_state.links.crb_inertial[i_l, i_b] = (
-                                    dyn_state.links.crb_inertial[i_l, i_b] + dyn_state.links.crb_inertial[j_l, i_b]
-                                )
-                                dyn_state.links.crb_mass[i_l, i_b] = (
-                                    dyn_state.links.crb_mass[i_l, i_b] + dyn_state.links.crb_mass[j_l, i_b]
-                                )
-                                dyn_state.links.crb_pos[i_l, i_b] = (
-                                    dyn_state.links.crb_pos[i_l, i_b] + dyn_state.links.crb_pos[j_l, i_b]
-                                )
-                                dyn_state.links.crb_quat[i_l, i_b] = (
-                                    dyn_state.links.crb_quat[i_l, i_b] + dyn_state.links.crb_quat[j_l, i_b]
-                                )
-                                dyn_state.links.cfrc_vel[i_l, i_b] = (
-                                    dyn_state.links.cfrc_vel[i_l, i_b] + dyn_state.links.cfrc_vel[j_l, i_b]
-                                )
-                                dyn_state.links.cfrc_ang[i_l, i_b] = (
-                                    dyn_state.links.cfrc_ang[i_l, i_b] + dyn_state.links.cfrc_ang[j_l, i_b]
-                                )
+                                crb_inertial = crb_inertial + dyn_state.links.crb_inertial[j_l, i_b]
+                                crb_mass = crb_mass + dyn_state.links.crb_mass[j_l, i_b]
+                                crb_pos = crb_pos + dyn_state.links.crb_pos[j_l, i_b]
+                                f_vel = f_vel + dyn_state.links.cfrc_vel[j_l, i_b]
+                                f_ang = f_ang + dyn_state.links.cfrc_ang[j_l, i_b]
+                            dyn_state.links.crb_inertial[i_l, i_b] = crb_inertial
+                            dyn_state.links.crb_mass[i_l, i_b] = crb_mass
+                            dyn_state.links.crb_pos[i_l, i_b] = crb_pos
+                            dyn_state.links.cfrc_vel[i_l, i_b] = f_vel
+                            dyn_state.links.cfrc_ang[i_l, i_b] = f_ang
             if qd.static(is_leaf_to_root):
                 i_l_end = i_l_start
                 i_l_start = i_l_next

@@ -2171,7 +2171,7 @@ def func_clamp_prune_contacts_coop(
                 # Always sync after pass 0 so warps finish reading n_contacts and initializing contact_sort_idx
                 # before warp 0 updates n_contacts or sorts.
                 if i_pass == 0:
-                    su.qd_warps_sync(n_warps)
+                    su.qd_warps_sync(n_warps, rigid_config.backend)
                 if qd.static(has_pruning):
                     if i_pass == 0 and is_pruned:
                         # Phase 1: contacts in a deterministic order, grouped by link pair then sorted within each
@@ -2255,7 +2255,7 @@ def func_clamp_prune_contacts_coop(
                                             else:
                                                 collider_state.contact_sort_idx[i_c_start + i_c_, i_b] = j_c
                                                 collider_state.contact_sort_idx[i_c_start + j_c_, i_b] = i_c
-                                su.qd_warps_sync(n_warps)
+                                su.qd_warps_sync(n_warps, rigid_config.backend)
                         if is_staged:
                             for i_chunk_ in range((n_contacts_live + n_threads - 1) // n_threads):
                                 i_c_ = i_chunk_ * n_threads + i_thread
@@ -2263,7 +2263,7 @@ def func_clamp_prune_contacts_coop(
                                     collider_state.contact_sort_idx[i_c_start + i_c_, i_b] = sh_sort_idx[
                                         i_sh_sort + i_c_
                                     ]
-                            su.qd_warps_sync(n_warps)
+                            su.qd_warps_sync(n_warps, rigid_config.backend)
 
                         # Group the contacts of each link pair into patches (see func_contact_group_by_normal). Skip
                         # phase 2, phase 3, and pass-1 key recomputation altogether when no patch reaches 3 contacts.
@@ -2307,7 +2307,7 @@ def func_clamp_prune_contacts_coop(
                                 j_c_start = j_c_end
                             if i_lane == 0:
                                 sh_n_patches_round[i_region] = 1 if has_prunable_patch else 0
-                        su.qd_warps_sync(n_warps)
+                        su.qd_warps_sync(n_warps, rigid_config.backend)
                         if sh_n_patches_round[i_region] == 0:
                             is_pruned = False
                         if is_pruned:
@@ -2338,7 +2338,7 @@ def func_clamp_prune_contacts_coop(
                                     if i_lane == 0:
                                         sh_n_patches_round[i_region] = n_patches_round
                                         sh_round_end[i_region] = j_c_start
-                                su.qd_warps_sync(n_warps)
+                                su.qd_warps_sync(n_warps, rigid_config.backend)
                                 n_patches_round = sh_n_patches_round[i_region]
                                 j_c_next = sh_round_end[i_region]
 
@@ -2466,7 +2466,7 @@ def func_clamp_prune_contacts_coop(
                                         if i_lane == 0:
                                             sh_is_hull[i_sh_patch + i_patch] = 1 if is_hull else 0
                                             sh_radius_sq_max[i_sh_patch + i_patch] = radius_sq_max
-                                su.qd_warps_sync(n_warps)
+                                su.qd_warps_sync(n_warps, rigid_config.backend)
 
                                 # Consecutive patches go to different warps, which step through their diverging hull
                                 # builds independently, whereas the lanes of one warp step through them in turn
@@ -2524,7 +2524,7 @@ def func_clamp_prune_contacts_coop(
                                         if collider_state.contact_is_kept[i_c, i_b] == 0:
                                             if collider_state.contact_data.penetration[i_c, i_b] > deep_keep_threshold:
                                                 collider_state.contact_is_kept[i_c, i_b] = 1
-                                su.qd_warps_sync(n_warps)
+                                su.qd_warps_sync(n_warps, rigid_config.backend)
 
                             # Phase 3 (compact): squeeze dropped slots out of contact_sort_idx and update n_contacts.
                             # The survivors keep the order phase 1 and the per-bucket sort leave them in, which is what

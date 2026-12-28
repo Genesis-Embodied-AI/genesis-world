@@ -718,6 +718,21 @@ def test_tensor_read_write_mixed_selection():
         with pytest.raises(gs.GenesisException):
             indices_to_mask(fancy_selection, allow_fancy=False)
 
+    # Uploading numpy arrays casts, handles non-contiguous / negative-stride / 0-D inputs, avoids synchronizing CUDA,
+    # and on GPU decouples the uploaded tensor from later caller mutations.
+    for src, dtype, shape in (
+        (np.arange(12, dtype=np.float64).reshape((3, 4)), gs.tc_float, (3, 4)),
+        (np.arange(24, dtype=np.float64).reshape((6, 4))[::2], gs.tc_float, (3, 4)),
+        (np.arange(12, dtype=np.int64).reshape((3, 4))[::-1, ::-1], gs.tc_int, (3, 4)),
+        (np.array(3.5, dtype=np.float64), gs.tc_float, (3, 4)),
+    ):
+        expected = np.broadcast_to(src, shape).copy()
+        with no_cuda_sync():
+            uploaded = broadcast_tensor(src, dtype, shape)
+        if gs.device.type != "cpu":
+            src[...] = -1
+        assert_equal(uploaded, expected)
+
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [None])

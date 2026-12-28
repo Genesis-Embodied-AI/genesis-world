@@ -560,10 +560,9 @@ def kernel_manual_COM_links_bw(
     for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         pos_grad = dyn_state.links.inertial_pos.grad[i_l, i_b]
-        quat_grad = dyn_state.links.inertial_quat.grad[i_l, i_b] + dyn_state.links.cinr_quat.grad[i_l, i_b]
+        quat_grad = dyn_state.links.inertial_quat.grad[i_l, i_b]
         dyn_state.links.inertial_pos.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
         dyn_state.links.inertial_quat.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 4)
-        dyn_state.links.cinr_quat.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 4)
 
         quat = dyn_state.links.quat[i_l, i_b]
         quat_local = dyn_info.links.inertial_quat[I_l]

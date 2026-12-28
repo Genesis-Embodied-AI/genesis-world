@@ -691,7 +691,7 @@ def qd_transform_inertia_by_trans_quat(inertia, mass, trans, quat, eps):
     inertia_transformed = R @ inertia @ R.transpose() + hhT * mass
     mass_trans = trans * mass
 
-    return inertia_transformed, mass_trans, quat, mass
+    return inertia_transformed, mass_trans, mass
 
 
 @qd.func

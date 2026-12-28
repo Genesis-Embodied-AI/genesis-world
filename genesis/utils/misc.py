@@ -1743,7 +1743,13 @@ def broadcast_tensor(
     # Torch refuses to wrap a numpy array with negative strides, such as a reversed view, so it is copied first
     if isinstance(tensor, np.ndarray) and any(stride < 0 for stride in tensor.strides):
         tensor = tensor.copy()
-    tensor_ = torch.as_tensor(tensor, dtype=dtype, device=gs.device)
+    if isinstance(tensor, np.ndarray) and gs.device.type == "cuda":
+        # Copying pageable memory to the device waits for the kernels in flight, so the array goes through a page-locked
+        # copy. The copy is systematic because the caller may write its array again before the device has read it.
+        tensor = torch.empty(tensor.shape, dtype=dtype, pin_memory=True).copy_(torch.from_numpy(tensor))
+        tensor_ = tensor.to(device=gs.device, non_blocking=True)
+    else:
+        tensor_ = torch.as_tensor(tensor, dtype=dtype, device=gs.device)
 
     tensor_shape = tensor_.shape
     if tensor_shape == tuple(expected_shape):

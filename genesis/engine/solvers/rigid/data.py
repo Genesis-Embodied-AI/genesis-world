@@ -309,11 +309,9 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # A *_bw array keeps what the backward pass reads and the forward pass overwrites
     cinr_inertial: qd.Tensor = field((float, (3, 3)), grad=True)
     cinr_pos: qd.Tensor = field((float, 3), grad=True)
-    cinr_quat: qd.Tensor = field((float, 4), grad=True)
     cinr_mass: qd.Tensor = field(float, grad=True)
     crb_inertial: qd.Tensor = field((float, (3, 3)), grad=True, labels=DYNAMICS)
     crb_pos: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
-    crb_quat: qd.Tensor = field((float, 4), grad=True, labels=DYNAMICS)
     crb_mass: qd.Tensor = field(float, grad=True, labels=DYNAMICS)
     cdd_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cdd_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
@@ -710,6 +708,13 @@ class RigidConfig(Config):
         of the coupled elliptic-cone update (see func_cone_rank_update_per_island).
         """
         return max(8, 2 * self.rows_per_contact)
+
+    @property
+    def enable_shared_mass_assembly(self) -> bool:
+        """Whether the cooperative assembly of the mass matrix computes its blocks in shared memory, along with the
+        forces and the diagonal terms the other assemblies take from passes of their own.
+        """
+        return self.enable_cooperative_constraint_kernels and self.is_mass_matrix_in_shared
 
     @property
     def enable_tree_hessian(self) -> bool:
