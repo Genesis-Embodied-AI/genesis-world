@@ -647,8 +647,9 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
         and 'gs.ray_alignment.world' fixes it in the world frame. See 'gs.ray_alignment' for details.
     exclude_link_idx : gs.indices.Entity | gs.indices.Link | sequence of them, optional
         The rigid links whose collision and visual geometry the rays pass through, typically the links of the robot
-        carrying the sensor for a terrain scan. An entity selector stands for all the links of its entities. Defaults to
-        none. Excluding any link slows the ray casts of every sensor of the same type and lengthens the first step.
+        carrying the sensor for a terrain scan. An entity selector stands for all the links of its entities, and a link
+        selector that names no entity selects among the links of the rigid entity carrying the sensor. Defaults to none.
+        Excluding any link slows the ray casts of every sensor of the same type.
     debug_sphere_radius: float, optional
         The radius of each debug sphere drawn in the scene. Defaults to 0.02.
     debug_ray_start_color: array-like[float, float, float, float], optional

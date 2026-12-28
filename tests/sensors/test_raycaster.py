@@ -268,7 +268,7 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
 @pytest.mark.required("sparse")
 @pytest.mark.parametrize("n_envs", [2, 0])
 @pytest.mark.parametrize("kin_raycastable", [True, False])
-def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
+def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable, tol):
     # Two depth cameras, one per entity:
     #   - cam_kin -> KinematicEntity sphere. When use_visual_raycasting=True the depth camera reads the entity's
     #     visual mesh (including the vertices set_vverts writes, which survive step() until set_vverts shows the mesh
@@ -392,8 +392,8 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     kin_scaled = 0.6 if kin_raycastable else NO_HIT
     assert_allclose(cam_kin.read_image()[..., 15, 20], kin_at_origin, tol=1e-2)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
-    assert_allclose(static_excl_ray.read().distances, 1.8 if kin_raycastable else 2.5, tol=1e-2)
-    assert_allclose(mount_excl_ray.read().distances, 0.3 if kin_raycastable else NO_HIT, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 1.8 if kin_raycastable else 2.5, tol=tol)
+    assert_allclose(mount_excl_ray.read().distances, 0.3 if kin_raycastable else NO_HIT, tol=tol)
 
     # Scale the kinematic sphere by 2x around its center via per-vertex set_vverts, in the frame of its visual geom. The
     # new radius is 0.4, so the closest point becomes x=-0.4 and the depth at the center pixel drops to 0.6. Scaling
@@ -404,8 +404,8 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     scene.step()
     assert_allclose(cam_kin.read_image()[..., 15, 20], kin_scaled, tol=1e-2)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
-    assert_allclose(static_excl_ray.read().distances, 1.6 if kin_raycastable else 2.5, tol=1e-2)
-    assert_allclose(mount_excl_ray.read().distances, 0.1 if kin_raycastable else NO_HIT, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 1.6 if kin_raycastable else 2.5, tol=tol)
+    assert_allclose(mount_excl_ray.read().distances, 0.1 if kin_raycastable else NO_HIT, tol=tol)
 
     # Push the kinematic sphere far away. cam_kin should report no_hit_value at the center pixel; cam_rigid still sees
     # the rigid visual sphere.
@@ -413,7 +413,7 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     scene.step()
     assert_allclose(cam_kin.read_image()[..., 15, 20], NO_HIT, tol=gs.EPS)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
-    assert_allclose(static_excl_ray.read().distances, 2.5, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 2.5, tol=tol)
     assert_allclose(mount_excl_ray.read().distances, NO_HIT, tol=gs.EPS)
 
     # Showing the mesh of the asset again returns the original hit distance on cam_kin; cam_rigid stays put.
@@ -421,8 +421,8 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     scene.step()
     assert_allclose(cam_kin.read_image()[..., 15, 20], kin_at_origin, tol=1e-2)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
-    assert_allclose(static_excl_ray.read().distances, 1.8 if kin_raycastable else 2.5, tol=1e-2)
-    assert_allclose(mount_excl_ray.read().distances, 0.3 if kin_raycastable else NO_HIT, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 1.8 if kin_raycastable else 2.5, tol=tol)
+    assert_allclose(mount_excl_ray.read().distances, 0.3 if kin_raycastable else NO_HIT, tol=tol)
 
 
 @pytest.mark.required
@@ -928,10 +928,15 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
         ),
         show_viewer=show_viewer,
     )
+    # The rounding error of an oblique hit scales with the size of the triangle, far above the other ones for the default
+    # size of the plane
     scene.add_entity(
-        gs.morphs.Plane(),
+        gs.morphs.Plane(
+            plane_size=(20.0, 20.0),
+        ),
     )
-    # Raycasting against the visual meshes too composes the sensor poses on another code path
+    # Raycasting against the visual meshes too composes the sensor poses on another code path, and dynamic vertices
+    # place these meshes in the world, where the excluded links are filtered per face instead of per mesh
     box = scene.add_entity(
         spec=gs.entities.Rigid(
             morph=gs.morphs.Box(
@@ -939,6 +944,8 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
                 pos=(0.0, 0.0, 1.0),
                 fixed=True,
             ),
+            name="box",
+            dynamic_vertices=gs.surfaces.DynamicVertices() if use_visual_raycasting else None,
             use_visual_raycasting=use_visual_raycasting,
         ),
     )
@@ -977,9 +984,27 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
         )
         for ray_alignment in ("base", "yaw", "world")
     }
+    # Two grids of rays falling on the box from above, the second one passing through the box down to the plane
+    grid_rays = [
+        scene.add_sensor(
+            gs.sensors.Raycaster(
+                pattern=gs.sensors.raycaster.GridPattern(
+                    resolution=0.05,
+                    size=(0.1, 0.1),
+                    direction=(0.0, 0.0, -1.0),
+                ),
+                pos_offset=(0.0, 0.0, 2.0),
+                exclude_link_idx=exclude_link_idx,
+            )
+        )
+        for exclude_link_idx in ((), gs.indices.Entity.named("box"))
+    ]
 
     scene.build(n_envs=n_envs)
+
     scene.step()
+    assert_allclose(grid_rays[0].read().distances, 0.9, tol=tol)
+    assert_allclose(grid_rays[1].read().distances, 2.0, tol=tol)
     static_data = static_ray.read()
     attached_data = attached_ray.read()
     assert_allclose(static_data.distances, 2.0, tol=tol)
@@ -1024,7 +1049,6 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
     # or by the world axes for 'world', before its orientation offset. The rays start below the tilted box.
     box_euler = torch.tensor(BOX_EULERS if n_envs > 0 else BOX_EULERS[0], dtype=gs.tc_float, device=gs.device)
     box.set_quat(gu.xyz_to_quat(box_euler, rpy=True, degrees=True))
-    scene.step()
     box_quat = box.get_quat()
     sensor_pos = box.get_pos() + gu.transform_by_quat(
         torch.tensor(ALIGNED_POS_OFFSET, dtype=gs.tc_float, device=gs.device), box_quat
@@ -1034,26 +1058,28 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
     offset_quat = gu.xyz_to_quat(
         torch.tensor(ALIGNED_EULER_OFFSET, dtype=gs.tc_float, device=gs.device), rpy=True, degrees=True
     )
-    expected_starts = []
-    for ray_alignment, aligned_quat in (
-        (gs.ray_alignment.base, box_quat),
-        (gs.ray_alignment.yaw, yaw_quat),
-        (gs.ray_alignment.world, world_quat),
-    ):
+    aligned_starts, aligned_dirs = {}, {}
+    for ray_alignment, aligned_quat in (("base", box_quat), ("yaw", yaw_quat), ("world", world_quat)):
         quat = gu.transform_quat_by_quat(offset_quat, aligned_quat)[..., None, None, :]
-        ray_starts = sensor_pos[..., None, None, :] + gu.transform_by_quat(aligned_pattern.ray_starts, quat)
-        ray_dirs = gu.transform_by_quat(aligned_pattern.ray_dirs, quat)
-        distances = -ray_starts[..., 2] / ray_dirs[..., 2]
-        aligned_data = aligned_rays[ray_alignment].read()
-        assert_allclose(aligned_data.distances, distances, tol=tol)
-        assert_allclose(aligned_data.points, ray_starts + distances[..., None] * ray_dirs, tol=tol)
-        expected_starts.append(ray_starts.reshape((*ray_starts.shape[:-3], -1, 3)))
+        starts = sensor_pos[..., None, None, :] + gu.transform_by_quat(aligned_pattern.ray_starts, quat)
+        aligned_starts[ray_alignment] = starts
+        aligned_dirs[ray_alignment] = gu.transform_by_quat(aligned_pattern.ray_dirs, quat)
 
-    # The debug spheres of the ray starts of the aligned sensors share one marker, in the order the sensors were added
+    # The debug spheres of the ray starts of the aligned sensors share one marker, in the order the sensors were added.
+    # They follow the box as soon as it moves, before the next step casts the rays.
     (starts_marker,) = (
         marker
         for marker in scene.sim.render_context.get_markers()
         if isinstance(marker, Points) and marker.color == (0.5, 0.5, 1.0, 1.0)
     )
     starts_pos = starts_marker.pos[0] if n_envs == 0 else starts_marker.pos
+    expected_starts = [starts.reshape((*starts.shape[:-3], -1, 3)) for starts in aligned_starts.values()]
     assert_allclose(starts_pos, torch.cat(expected_starts, dim=-2), tol=tol)
+
+    scene.step()
+    for ray_alignment, sensor in aligned_rays.items():
+        starts, dirs = aligned_starts[ray_alignment], aligned_dirs[ray_alignment]
+        distances = -starts[..., 2] / dirs[..., 2]
+        aligned_data = sensor.read()
+        assert_allclose(aligned_data.distances, distances, tol=5.0 * gs.EPS)
+        assert_allclose(aligned_data.points, starts + distances[..., None] * dirs, tol=5.0 * gs.EPS)

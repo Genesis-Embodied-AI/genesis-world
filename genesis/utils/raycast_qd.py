@@ -596,6 +596,9 @@ class RayTriangles:
         hits: RaycastResult | None,
         candidate_geoms: CandidateGeoms | None,
     ) -> None:
+        # The query index is the environment for the hits and the sensor for the candidate meshes
+        assert hits is None or candidate_geoms is None
+
         self.verts = verts
         self.faces_verts_idx = faces_verts_idx
         self.poses = poses
@@ -691,8 +694,11 @@ class RayQuery:
     def func_cast(
         self, i_b: int, i_query: int, ray_start: qd.types.vector(3), ray_dir: qd.types.vector(3), max_range: float
     ) -> float:
-        """Cast ray i_query against the meshes of environment i_b, and return the distance of its closest hit,
-        `max_range` without hit or for a direction too short to define a ray."""
+        """Cast a ray against the meshes of an environment, and return the distance of its closest hit.
+
+        The distance is `max_range` without hit, or for a direction too short to define a ray. `i_query` is the index
+        the visitor reads its own data at (see RayTriangles).
+        """
         distance = max_range
         axes, shear, is_valid = ray_projection(ray_dir, self.EPS[None])
         if is_valid:

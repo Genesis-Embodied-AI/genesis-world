@@ -154,7 +154,7 @@ def test_geom_quadrants_vs_tensor_consistency(batch_shape):
         np_args, tc_args, qd_args, qd_outs = [], [], [], []
         for i in range(len(shape_args)):
             np_arg = np.random.rand(*batch_shape, *shape_args[i]).astype(gs.np_float)
-            # Quaternions of pitch +-pi/2 at the gimbal lock, of both conventions for the last two
+            # Orientations at the gimbal lock: a pitch of +-pi/2 in either order of the Euler angles
             if batch_shape and i < num_inputs and shape_args[i] == [4]:
                 np_arg[..., :4, :] = (
                     (0.5 * math.sqrt(2.0), 0.0, 0.5 * math.sqrt(2.0), 0.0),

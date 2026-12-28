@@ -329,11 +329,13 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 is_candidate = np.stack(
                     [~np.isin(meshes_link_idx, links_idx) for links_idx in sensors_excluded_links_idx]
                 )
-                candidate_geoms = CandidateGeoms(
-                    sizes=dict(candidate_sensors=self.n_sensors, candidate_geoms=len(meshes_link_idx), envs=1)
-                )
-                candidate_geoms.is_candidate.from_numpy(is_candidate[..., None])
-                rays = target.build_ray_query(candidate_geoms)
+                # The shared query casts faster, since it filters no mesh
+                if not is_candidate.all():
+                    candidate_geoms = CandidateGeoms(
+                        sizes=dict(candidate_sensors=self.n_sensors, candidate_geoms=len(meshes_link_idx), envs=1)
+                    )
+                    candidate_geoms.is_candidate.from_numpy(is_candidate[..., None])
+                    rays = target.build_ray_query(candidate_geoms)
             self.ray_queries.append(rays)
 
     @property
@@ -532,7 +534,8 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 pt_off += n_rays
 
         env_sel = slice(None) if envs_idx is None else envs_idx
-        # The poses of the last cast, aligned as its rays were
+        # The markers may be drawn before any cast, or after a checkpoint is restored, so the poses are composed anew
+        self._update_sensor_poses_torch()
         sensors_pos = qd_to_torch(self.raycaster_scratch.sensors_pos, transpose=True)
         sensors_quat = qd_to_torch(self.raycaster_scratch.sensors_quat, transpose=True)
         for i_g, group_entries in enumerate(self._debug_ray_groups):

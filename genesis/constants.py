@@ -204,6 +204,7 @@ class ray_alignment(StrEnum):
         a lidar or a depth camera.
     yaw : str
         The pattern keeps the heading of the link and drops its roll and pitch, so it stays level when the link tilts.
+        The heading is ill-defined for a link pitched by about 90 degrees, where the pattern may turn abruptly.
         Pick it for the terrain height map of a legged robot, whose base pitches and rolls as it walks.
     world : str
         The pattern keeps the orientation of the world frame, whatever the orientation of the link. Pick it to query
