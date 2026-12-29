@@ -159,12 +159,13 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # func_integrate). It describes the mass matrix, which is scratch, so a checkpoint holds neither.
     is_hibernated_mass_mat_updated: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.SCRATCH, labels=DYNAMICS)
     # Square-root form of the articulated-body algorithm (ABA) of Featherstone, which factors the mass matrix and the
-    # Hessian along the kinematic trees (see func_eliminate_dof in abd/forward_dynamics.py). Each dof stands for the
+    # Hessian along the kinematic trees (see func_eliminate_tree in abd/forward_dynamics.py). Each dof stands for the
     # links whose chain it ends. Every spatial quantity is about the origin of the link of the dof, linear part first,
     # the mass of a link then giving the first three rows of its triangular factor outright.
 
     # The upper triangular factor R of the inertia R^T R of the links that each dof stands for. The constraint solve
-    # reads it too, for the products with the mass matrix.
+    # reads it too, for the products with the mass matrix. Only the last dof on a link holds a factor. The
+    # elimination carries the intermediate factors of a multi-dof link directly from one dof to the next.
     dofs_inertia_sqrt: qd.Tensor = field((float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     # The upper triangular factor of the articulated-body inertia of each dof: the inertia that its whole subtree
     # opposes to a motion of its link while the dofs further down move freely. The mass matrix and the Hessian are
@@ -179,6 +180,8 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # apply, summed from the leaves up (see func_update_gradient_per_island in constraint/solver.py)
     dofs_link_acc: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     dofs_link_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # The force R^T R s of the motion s of a dof at elimination. Neither sweep of a solve needs R itself.
+    dofs_aba_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 
 
 # The counts of the largest entity of the solver, each taken over every entity
@@ -539,6 +542,8 @@ CONTACTS = Size("contacts")
 # The arrays of the islands and of the constraint state the cooperative kernels read, one env per block, which they
 # read from consecutive addresses once stored environment-first
 COOPERATIVE = "cooperative"
+# The tree sweeps and the CPU skyline reorder both visit the trees of each island
+TREE_LIST = "tree_list"
 # The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_trees_sort_idx)
 RCM = "rcm"
 
@@ -577,9 +582,9 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # First dof of an island whose dof list holds consecutive dofs in ascending order, -1 otherwise (see func_list_item
     # in abd/misc.py).
     dof_range_start: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
-    # The trees of each island in ascending order, for the CPU skyline reorder (see rcm_trees_sort_idx)
-    tree_slices: IslandSlices = field(labels=RCM)
-    trees_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=RCM)
+    # The trees of each island in the same order as its dof list, including after the CPU skyline reorder.
+    tree_slices: IslandSlices = field(labels=TREE_LIST)
+    trees_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=TREE_LIST)
     # is_hibernated marks an island whose every link is asleep. hibernated_next_link_idx chains the links of a sleeping
     # component, which the partition build re-unions before labeling, so the component stays one island across steps
     # although its links generate no live contacts.
@@ -729,6 +734,21 @@ class RigidConfig(Config):
         RigidInfo), each island choosing its factor at the start of the step (see is_tree in IslandSolve).
         """
         return self.enable_tree_factor and self.solver_type == gs.constraint_solver.Newton
+
+    @property
+    def use_link_contact_rows(self) -> bool:
+        """Whether the per-row contact assembly can leave the Jacobian in link space.
+
+        The tree solve reads the forces at the links. A dense fallback, a noslip sweep or a comparison to MuJoCo
+        still needs the individual Jacobian entries. The per-contact assembly uses them to compute the row velocity.
+        """
+        return (
+            self.enable_cooperative_constraint_kernels
+            and self.enable_tree_hessian
+            and self.coupled_dense_dofs_max == 0
+            and not self.enable_cooperative_noslip
+            and not self.enable_mujoco_compatibility
+        )
 
     @property
     def has_per_env_solve_seed(self) -> bool:

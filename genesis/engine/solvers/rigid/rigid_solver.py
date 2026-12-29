@@ -458,7 +458,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 contacts=self._options.max_contacts,
             ),
             env_first=dict(cooperative=self.rigid_config.enable_constraint_env_first),
-            unused=dict(hibernation=not self._use_hibernation, rcm=not self.rigid_config.sparse_solve),
+            unused=dict(
+                hibernation=not self._use_hibernation,
+                tree_list=not (self.rigid_config.sparse_solve or self.rigid_config.enable_tree_hessian),
+                rcm=not self.rigid_config.sparse_solve,
+            ),
         )
         self.changelog.register_arrays(iter_data(self, "island_state"))
         self.constraint_solver = ConstraintSolver(self)
