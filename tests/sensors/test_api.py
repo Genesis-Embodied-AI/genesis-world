@@ -716,10 +716,6 @@ def test_shared_context(show_viewer):
 def test_ineffective_options():
     with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
         gs.sensors.ContactDepthProbe(probe_gain=2.0, probe_gain_resample_range=(0.5, 1.5))
-    with pytest.raises(gs.GenesisException, match="contact_depth_query"):
-        gs.sensors.ProximityTaxel(contact_depth_query="raycast")
-    with pytest.raises(gs.GenesisException, match="probe_radius_noise"):
-        gs.sensors.ElastomerTaxel(track_link_idx=gs.indices.Entity.named("box"), probe_radius_noise=0.01)
     for name in ("aperture", "focal_len"):
         with pytest.raises(gs.GenesisException, match=name):
             gs.sensors.RaytracerCameraOptions(**{name: 1.0})

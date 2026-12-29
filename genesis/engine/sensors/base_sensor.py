@@ -1923,21 +1923,19 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             self._write_torch_field(value, view, items_idx, envs_idx)
             return
         elem_shape = target.element_shape if isinstance(target, (qd.VectorTensor, qd.MatrixTensor)) else ()
-        is_scalar_env = isinstance(envs_idx, (int, np.integer))
         items_idx_san, envs_idx_san, is_scalar_item = self._sanitize_field_indices(target.shape[0], items_idx, envs_idx)
         dim_names = (
-            *(() if is_scalar_env else ("envs_idx",)),
+            "envs_idx",
             *(() if is_scalar_item else ("sensors_idx",)),
             *("" for _ in range(len(elem_shape))),
         )
+        # The environment axis stays when an integer selects the environment, since the value may hold one row for it
         target_shape = (
-            *(() if is_scalar_env else (len(envs_idx_san),)),
+            len(envs_idx_san),
             *(() if is_scalar_item else (len(items_idx_san),)),
             *elem_shape,
         )
         values = broadcast_tensor(value, gs.tc_float, target_shape, dim_names)
-        if is_scalar_env:
-            values = values.unsqueeze(0)
         if is_scalar_item:
             values = values.unsqueeze(1)
         items_idx_san, (values,) = drop_repeated_index(
