@@ -854,7 +854,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         chain_dofs_min = 30 if gs.backend == gs.cpu or self._options.friction_cone == gs.friction_cone.elliptic else 60
         enable_tree_factor = max_chain_dofs >= chain_dofs_min and not self._requires_grad
         enable_tree_hessian = enable_tree_factor and self._options.constraint_solver == gs.constraint_solver.Newton
-        # The dense factor pays for itself on short coupled chains on GPU alone, where the lanes of a block share it while
+        # The dense factor pays off on short coupled chains on GPU alone, where the lanes of a block share it while
         # a tree takes one thread. Its slowest steps dominate a batch sooner in fp32, especially with the elliptic cone.
         coupled_dense_dofs_max = 0
         if enable_tree_hessian and gs.backend != gs.cpu:

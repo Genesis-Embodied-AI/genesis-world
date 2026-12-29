@@ -199,8 +199,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     above_cap_wave_work_idx: qd.Tensor = field(qd.i32, shape=(ABOVE_CAP_WAVE,), labels=MULTIBLOCK_ABOVE_CAP)
     # The two links that each row acts on, under enable_tree_hessian: rows_dof_idx holds the last dof on the chain of
     # each of them, -1 for none, and rows_force the force of the row on it about the origin of the link of that dof,
-    # linear part first. A row acting on dofs instead, a joint limit for instance, holds neither. The solve then goes
-    # through the forces and accelerations of the links instead of qfrc_constraint, Ma and mv (see dofs_link_acc in
-    # RigidInfo).
+    # linear part first. A row acting on dofs instead, such as a joint limit, holds neither. The solve then uses the
+    # forces and accelerations of the links instead of qfrc_constraint, Ma and mv (see RigidInfo.dofs_link_acc).
     rows_dof_idx: qd.Tensor = field((int, 2), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
     rows_force: qd.Tensor = field((float, (2, 6)), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))

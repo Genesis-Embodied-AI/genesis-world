@@ -3223,8 +3223,7 @@ def func_stage_hessian_per_island(
         i_d_range_start = island_state.dofs_idx[i_d_start, i_b]
         is_contiguous = island_state.dofs_idx[i_d_start + n_dofs - 1, i_b] == i_d_range_start + n_dofs - 1
 
-    # The island's gathered DOFs are ascending, so the block is contiguous iff first and last span exactly n_dofs
-    # indices.
+    # The island's gathered DOFs are ascending, so the block is contiguous iff first and last span n_dofs indices
     n_blocks = (n_dofs + TILE_DIM - 1) // TILE_DIM
     if is_contiguous:
         for k_blk in range(n_blocks):

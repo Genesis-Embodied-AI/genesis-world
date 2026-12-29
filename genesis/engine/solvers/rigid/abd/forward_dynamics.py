@@ -225,8 +225,7 @@ def func_dof_diag(
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
 ) -> float:
-    """Return what one dof adds to its diagonal entry of the mass matrix: its armature, and its implicit damping term if
-    requested."""
+    """Return the armature of one dof, plus its implicit damping term if requested, for the mass matrix diagonal."""
     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
     diag = dyn_info.dofs.armature[I_d]
     if qd.static(implicit_damping):
