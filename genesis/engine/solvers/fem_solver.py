@@ -894,7 +894,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
         """
         Add cloth vertices and surface triangles to the solver, for position tracking and coupling only.
 
-        Cloth elements and mass are owned by the incremental potential contact (IPC) coupler, so the vertex info holds
+        Cloth elements and mass are owned by the coupler (see 'Coupling.is_fem_simulated'), so the vertex info holds
         placeholder values and each surface triangle references itself as element.
         """
         kernel_add_cloth(v_start, s_start, verts, tri2v_idx, tri2el_idx, self.fem_state, self.fem_info)

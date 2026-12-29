@@ -139,18 +139,11 @@ class Coupling:
     is_vertex_constraint_supported: bool = True
     """Whether the coupler supports constraining the vertices of the FEM entities."""
 
-    # FIXME: The couplers of Genesis alone set the fields below, which take over part of the rigid solver itself instead
-    # of coupling it with others. They go away with 'IPCCoupler' and once 'SAPCoupler' leaves the rigid contacts and
-    # constraints to the rigid solver.
+    # FIXME: 'SAPCoupler' alone sets the fields below, which take over part of the rigid solver itself instead of coupling
+    # it with others. They go away once it leaves the rigid contacts and constraints to the rigid solver.
     # Whether the coupler solves the contacts and the constraints of the rigid entities, in place of the rigid solver,
     # which then neither detects collisions nor assembles constraints.
     _is_rigid_constraint_solved: bool = False
-    # Whether the coupler moves the rigid bodies it couples before the rigid solver integrates its substep, which the
-    # rigid solver then runs once the coupling is done.
-    _is_rigid_substep_deferred: bool = False
-    # Whether the coupler couples each rigid entity by the coupling type of its material ('RigidMaterial.coup_type'),
-    # taking over the contacts of the links it couples.
-    _is_coup_type_honored: bool = False
     # Whether the coupler solves the motion of the FEM vertices from their momentum residual, which spares the free
     # solve of the implicit FEM solver.
     _is_fem_free_solve_skipped: bool = False

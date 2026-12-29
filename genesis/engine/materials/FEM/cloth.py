@@ -1,9 +1,3 @@
-"""
-Cloth material for IPC-based cloth simulation.
-
-This material is used with FEMEntity and IPCCoupler for shell/membrane simulation.
-"""
-
 from typing import Literal
 
 from genesis.typing import NonNegativeFloat, PositiveFloat
@@ -13,13 +7,11 @@ from .base import Base
 
 class Cloth(Base):
     """
-    Cloth material for thin shell/membrane simulation using IPC.
+    Material of thin shells such as cloth and fabric, whose elements are the triangles of a surface mesh.
 
-    This material is designed for cloth, fabric, and other thin flexible materials.
-    It uses shell-based FEM formulation (NeoHookeanShell) in the IPC backend.
-
-    When used with FEMEntity, it signals to IPCCoupler that this entity should be
-    treated as a 2D shell (cloth) rather than a 3D volumetric FEM object.
+    Its elasticity comes from a coupler that simulates the FEM entities itself, which an extension provides (see
+    ``gs.Scene(coupler_options=...)``). With the couplers of Genesis, the entity can be displayed and moved, but its
+    vertices fall freely as the scene steps.
 
     Parameters
     ----------
@@ -29,7 +21,7 @@ class Cloth(Base):
         Poisson's ratio, describing volume change under stress.
         Default is 0.49 (nearly incompressible).
     rho : float, optional
-        Material density (kg/m³). Default is 200 (typical fabric).
+        Material density (kg/m^3). Default is 200 (typical fabric).
     thickness : float, optional
         Shell thickness (m). Default is 0.001 (1mm).
     bending_stiffness : float, optional
@@ -40,16 +32,10 @@ class Cloth(Base):
         Default is "stable_neohookean".
     friction_mu : float, optional
         Friction coefficient. Default is 0.1.
-    contact_resistance : float | None, optional
-        IPC contact resistance/stiffness override. ``None`` uses the IPC coupler
-        global default. Default is None.
 
     Notes
     -----
-    - Only works with IPCCoupler enabled
-    - Requires GPU backend
-    - Only accepts surface mesh morphs (Mesh, etc.)
-    - Uses FEMEntity infrastructure but simulated as 2D shell in IPC
+    Only accepts surface mesh morphs (``gs.morphs.Mesh``, etc.).
 
     Examples
     --------

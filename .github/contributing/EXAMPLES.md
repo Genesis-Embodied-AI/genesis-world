@@ -35,7 +35,7 @@ Rules:
    `args.num_envs`, so no `dest=` is needed.
 3. Single-dash flags are one character.
 4. Booleans are `store_true` and default off, which makes `default=False` redundant. Where the negative form
-   reads better, a single `store_true` negative flag covers it (`--no-ipc`, `--no-force`).
+   reads better, a single `store_true` negative flag covers it (`--no-force`).
 5. Use `--steps` when the script's natural unit is iterations, `-t/--seconds` when it reasons in simulated
    time (that is, it also exposes `--dt` or compares against `scene.get_time()`).
 6. `--dt` is the only spelling for the timestep; it matches `SimOptions(dt=...)`.

@@ -31,9 +31,6 @@ class Base(Material["FEMEntity"]):
         Hydroelastic modulus for hydroelastic contact. Default is 1e7.
     friction_mu : float, optional
         Friction coefficient. Default is 0.1.
-    contact_resistance : float | None, optional
-        IPC contact resistance/stiffness override for this material. ``None`` means
-        use the IPC coupler global default (``IPCCouplerOptions.contact_resistance``).
     """
 
     structure: ClassVar[STRUCTURE] = STRUCTURE.DEFORMABLE
@@ -43,7 +40,6 @@ class Base(Material["FEMEntity"]):
     rho: PositiveFloat = 1000.0
     hydroelastic_modulus: PositiveFloat = 1e7
     friction_mu: NonNegativeFloat = 0.1
-    contact_resistance: PositiveFloat | None = None
 
     @property
     def mu(self) -> float:

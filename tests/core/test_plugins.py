@@ -145,6 +145,14 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
                 slip=SLIP,
             ),
         )
+        cloth = scene.add_entity(
+            morph=gs.morphs.Mesh(
+                file="meshes/cloth.obj",
+                scale=0.1,
+                pos=(0.0, -0.5, 0.5),
+            ),
+            material=gs.materials.FEM.Cloth(),
+        )
         # The scene stays usable once the coupler refuses an entity
         with pytest.raises(gs.GenesisException, match="slip"):
             scene.add_entity(
@@ -160,11 +168,14 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
         scene.build(n_envs=n_envs)
         verts_pos_init = soft_box.get_verts_pos()
         slipping_verts_pos_init = slipping_box.get_verts_pos()
+        cloth_verts_pos_init = cloth.get_verts_pos()
         for _ in range(N_STEPS):
             scene.step()
 
         verts_displacement = soft_box.get_verts_pos() - verts_pos_init
         assert_allclose(verts_displacement, (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
+        cloth_displacement = cloth.get_verts_pos() - cloth_verts_pos_init
+        assert_allclose(cloth_displacement, (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
         slipping_displacement = slipping_box.get_verts_pos() - slipping_verts_pos_init
         assert_allclose(slipping_displacement, ((1.0 - SLIP) * SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
         # Semi-implicit Euler integration of the free fall

@@ -2001,7 +2001,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         )
 
     def substep_pre_coupling(self):
-        if self.is_active and not self._coupling._is_rigid_substep_deferred:
+        if self.is_active:
             self.substep()
 
     def substep_post_coupling(self):
@@ -2017,9 +2017,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
                 self._finish_substep()
-        elif self._coupling._is_rigid_substep_deferred:
-            # The collider excludes the contacts the coupler handles at build time
-            self.substep()
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- state get/set -------------------------------------
