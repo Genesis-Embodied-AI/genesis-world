@@ -5,6 +5,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
+from genesis.engine.entities.mpm_entity import MPMEntityDescription
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
@@ -192,6 +193,12 @@ class InteractiveScene:
         the description resolved then, without reading its asset again, unless ``scene_kwargs`` is given. To edit an
         entity, pass a new spec (e.g. ``spec.model_copy(update={"morph": ...})``).
 
+        An MPM entity attached to rigid links (see ``MPMEntity.attach``) keeps its particles and their attachments. The
+        step applying the rebuild raises and leaves the scene as it is where they cannot be kept: if the rebuild changes
+        that entity, the particle size or the domain of the MPM solver, or if it removes the entity of these links or
+        changes more than its material and its surface. What was set after the scene was built, such as the attachments
+        of ``set_particle_constraints``, is lost.
+
         Args:
             scene_kwargs: Keyword arguments forwarded to ``gs.Scene(...)`` (sim_options, viewer_options, etc.).
             entities_kwargs: Mapping from entity name to a kwargs dict forwarded to ``scene.add_entity``, either
@@ -259,33 +266,36 @@ class InteractiveScene:
         # compare with what was given explicitly, since a patch field given as None differs from unset.
         objects_fields = {"morph", "material", "surface", "name"}
         entities_desc_reusable = {}
-        if not self._has_new_scene_kwargs:
-            for name, spec in entities_spec.items():
-                if name not in entities_desc_prev:
-                    continue
-                if isinstance(spec.morph, gs.morphs.USD) and spec.morph.prim_path is None:
-                    continue
-                spec_prev = entities_desc_prev[name].spec
-                is_unchanged_spec = spec is spec_prev or (
-                    len(spec.morphs) == len(spec_prev.morphs)
-                    and all(morph is morph_prev for morph, morph_prev in zip(spec.morphs, spec_prev.morphs))
-                    and spec.material is spec_prev.material
-                    and spec.surface is spec_prev.surface
-                    and spec.model_dump(exclude=objects_fields, exclude_unset=True)
-                    == spec_prev.model_dump(exclude=objects_fields, exclude_unset=True)
-                )
-                if is_unchanged_spec:
+        entities_name_same_spec, entities_name_same_links = set(), set()
+        for name, spec in entities_spec.items():
+            if name not in entities_desc_prev:
+                continue
+            if isinstance(spec.morph, gs.morphs.USD) and spec.morph.prim_path is None:
+                continue
+            spec_prev = entities_desc_prev[name].spec
+            if spec is not spec_prev and not (
+                type(spec) is type(spec_prev)
+                and len(spec.morphs) == len(spec_prev.morphs)
+                and all(morph is morph_prev for morph, morph_prev in zip(spec.morphs, spec_prev.morphs))
+                and spec.model_dump(exclude=objects_fields, exclude_unset=True)
+                == spec_prev.model_dump(exclude=objects_fields, exclude_unset=True)
+            ):
+                continue
+            entities_name_same_links.add(name)
+            if spec.material is spec_prev.material and spec.surface is spec_prev.surface:
+                entities_name_same_spec.add(name)
+                if not self._has_new_scene_kwargs:
                     entities_desc_reusable[name] = entities_desc_prev[name]
-        self._has_new_scene_kwargs = False
 
         entities_order = {name: i_e for i_e, name in enumerate(entities_spec)}
+        # An attached MPM entity leaves the description of its parents as it was, and is handled apart below
         coupled_pairs = [
-            (parent_name, name) for name, desc in entities_desc_prev.items() for parent_name in desc.coupled_entities
+            (parent_name, name)
+            for name, desc in entities_desc_prev.items()
+            if not isinstance(desc, MPMEntityDescription)
+            for parent_name in desc.coupled_entities
         ]
-        owned_pairs = [
-            (part_name, name) for name, desc in entities_desc_prev.items() for part_name in desc.owned_entities
-        ]
-        for parent_name, child_name in (*coupled_pairs, *owned_pairs):
+        for parent_name, child_name in coupled_pairs:
             if (
                 parent_name in entities_desc_reusable
                 and child_name in entities_desc_reusable
@@ -295,8 +305,7 @@ class InteractiveScene:
 
         # Drop descriptions whose cross-entity links broke. A coupled child is invalidated when its parent is not
         # reusable, and a root coupled parent is invalidated once none of its coupled children remain reusable (so its
-        # alignment is recomputed cleanly while preserving surviving sibling attachments). A composite entity is
-        # invalidated when any of its owned parts is not reusable.
+        # alignment is recomputed cleanly while preserving surviving sibling attachments).
         while True:
             active_coupled_parents = {
                 parent_name for parent_name, child_name in coupled_pairs if child_name in entities_desc_reusable
@@ -313,24 +322,51 @@ class InteractiveScene:
                 and not entities_desc_prev[parent_name].coupled_entities
                 and parent_name not in active_coupled_parents
             )
-            broken_entity_names.update(
-                owner_name
-                for part_name, owner_name in owned_pairs
-                if owner_name in entities_desc_reusable and part_name not in entities_desc_reusable
-            )
             if not broken_entity_names:
                 break
             for name in broken_entity_names:
                 del entities_desc_reusable[name]
 
-        # A composite entity resolved from its spec creates its owned parts anew, so skip its old part entries
-        # FIXME: Editing an owned part spec directly while keeping its composite entity's spec unchanged drops the part
-        # edit because the composite entity recreates its owned parts from its own spec.
-        skipped_entity_names = {
-            part_name
-            for part_name, owner_name in owned_pairs
-            if owner_name in entities_spec and owner_name not in entities_desc_reusable
-        }
+        # The attachments refer to sampled particles and to links by their index, so they hold as long as the particles
+        # would be sampled the same and the links stay the same. The particles depend on nothing else than the spec of
+        # their entity and these options, so their description is reused even with new scene options.
+        mpm_options_prev = scene.options.mpm
+        mpm_options = self._scene_kwargs.get("mpm_options")
+        if mpm_options is None:
+            options = self._scene_kwargs.get("options")
+            mpm_options = gs.options.MPMOptions() if options is None else options.mpm
+        is_same_sampling = (
+            mpm_options.particle_size == mpm_options_prev.particle_size
+            and mpm_options.grid_density == mpm_options_prev.grid_density
+            and mpm_options.lower_bound == mpm_options_prev.lower_bound
+            and mpm_options.upper_bound == mpm_options_prev.upper_bound
+        )
+        for name, desc in entities_desc_prev.items():
+            if name not in entities_spec or not isinstance(desc, MPMEntityDescription) or not desc.coupled_entities:
+                continue
+            cause = None
+            if name not in entities_name_same_spec:
+                cause = "it changes this entity"
+            elif not is_same_sampling:
+                cause = "it changes the particle size, the grid density or the domain of the MPM solver"
+            for parent_name in desc.coupled_entities:
+                if parent_name not in entities_spec:
+                    cause = f"it removes entity '{parent_name}', which holds these links"
+                elif entities_order[parent_name] >= entities_order[name]:
+                    gs.raise_exception(f"Entity '{name}' depends on '{parent_name}' and must appear after it.")
+                elif parent_name not in entities_name_same_links or (
+                    # Resolving an entity again detaches it from its own parent, which moves its links
+                    entities_desc_prev[parent_name].coupled_entities and parent_name not in entities_desc_reusable
+                ):
+                    cause = f"it changes entity '{parent_name}', which holds these links"
+            if cause is not None:
+                gs.raise_exception(
+                    f"The rebuild cannot keep the particles of entity '{name}' attached to their rigid links, since "
+                    f"{cause}. Leave this entity out of the rebuild, or create a new scene and attach it there."
+                )
+            entities_desc_reusable[name] = desc
+        # Cleared once nothing refuses the rebuild anymore, since the next one still has to apply the scene options
+        self._has_new_scene_kwargs = False
 
         # Serialize against a threaded render loop (run_in_thread=True): holding the preserved window's render_lock
         # blocks on_draw so it never draws the scene while it is being torn down, rebuilt and re-pointed. No-op when
@@ -351,8 +387,6 @@ class InteractiveScene:
                 # Re-register the pre-step callback: the in-place re-init cleared Scene's callback list.
                 scene.register_pre_step_callback(self._pre_step)
                 for name, spec in entities_spec.items():
-                    if name in skipped_entity_names:
-                        continue
                     desc = entities_desc_reusable.get(name)
                     # A stage-level USD morph (prim_path is None) describes a whole stage of entities, so add_stage
                     # parses and adds them without a name. Every other morph is a single entity added by name.
