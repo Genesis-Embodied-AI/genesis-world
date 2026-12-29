@@ -1,0 +1,24 @@
+genesis/engine/solvers/rigid/data.py
+  s_2c23854b53b906::t_3b5887b505babe 840-842
+genesis/engine/solvers/rigid/abd/forward_dynamics.py
+  s_2c23854b53b906::t_a0d4517f085c8a 2517,2519-2531,2533,2538,2542,2591-2596,2606,2633,2636-2643,2833-2889,2896-2900,2910-2916,2941-2943,2945,2979-2980
+  s_2c23854b53b906::t_60da0959a0ce9b 2981
+tests/parsers/test_mjcf.py
+  s_2c23854b53b906::t_3dcdc0cd349e4f 255-267
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08495aab10c658b637ff37f323524f39f25e99cf",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
