@@ -1,0 +1,19 @@
+genesis/utils/mjcf.py
+  s_2c23854b53b906::t_4f35b80052e4ea 39-48,446-453,619-624,634,650,706-708,714,732,961,966,1010-1012
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "429d0e3189a78b89e83c5e223980c7cf40e02c46",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
