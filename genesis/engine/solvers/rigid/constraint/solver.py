@@ -4071,8 +4071,7 @@ def func_island_tiled_factor_solve_all(
     skip_above_cap: qd.template(),
     write_L: bool,
 ):
-    """Barrier-free per-island factor + solve over the compact (env, island) work-list, one launch per island size
-    class (see island_tile_caps).
+    """Factor and solve every island of the compact (env, island) work-list, one launch per island size class.
 
     Drives func_factor_solve_tiled_per_island over the Hessian blocks held in nt_H. The right-hand side is
     Ma - qf_smooth - qfrc_constraint for a Newton direction and the upstream acceleration gradient for the adjoint.
@@ -4080,7 +4079,7 @@ def func_island_tiled_factor_solve_all(
 
     Every launch is a grid of one block of the class's tile size per slot of the class's work-list region, the static
     bound on its island count, so CUDA-graph capture sees a fixed launch and the hardware scheduler spreads the islands
-    over the streaming multiprocessors; a block whose slot is past the list the partition build materialized exits at
+    over the streaming multiprocessors. A block whose slot is past the list the partition build materialized exits at
     once. Each launch reserves the shared tile of its own class and sweeps the islands of that class alone, so the
     reservation of a launch follows the islands it factors instead of the largest island that could ever form. All the
     lanes of a block read the same work item, so n_rows/is_improved and the hibernation and contiguity branches are

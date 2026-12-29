@@ -1095,9 +1095,6 @@ def wide_tree():
 
 
 def _build_chains_on_ground(model_name, n_ball_links):
-    """Generate an MJCF model of three chains lying on the ground: a long one of ball joints, one of hinges with limits
-    and dry friction, two of which a joint equality makes opposite, and one of hinges closed into a ring by a connect
-    equality."""
     LENGTH = 0.05
     RADIUS = 0.005
     mjcf = ET.Element("mujoco", model=model_name)

@@ -116,8 +116,8 @@ def _func_update_constraint_forces_coop(
     """Compute the active flags and efc_force of the rows of one env or one island that moved, by the lanes of its warp.
 
     The lanes stride over a slice of the row list (see func_list_item). They wait for the step applied to every row
-    first, and under the elliptic cone the previous active flags are all captured before any is recomputed, see
-    _func_update_constraint_forces.
+    first, and under the elliptic cone the previous active flags are all captured before any is recomputed (see
+    'was_active' in _func_update_constraint_forces).
     """
     BLOCK_DIM = qd.static(32)
     su.qd_warp_sync(rigid_config.backend)
