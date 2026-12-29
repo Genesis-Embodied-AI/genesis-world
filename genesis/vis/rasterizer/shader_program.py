@@ -37,6 +37,7 @@ def _preprocess_glsl(source_path: Path, macros: dict[str, int]) -> str:
         active = is_defined if match.group(1) == "ifdef" else not is_defined
         return "#if 1" if active else "#if 0"
 
+    # The directives testing a macro are resolved here, which leaves the macros free of any '#define'
     src = _IFDEF_PATTERN.sub(_eval_directive, src)
     for name, value in macros.items():
         src = src.replace(name, str(value))
@@ -65,6 +66,8 @@ class ShaderProgram:
         self._macros: dict[str, int] = dict(defines) if defines else {}
         self._program_id: int | None = None
         self._dummy_vao: int | None = None
+        # The location of each uniform of 'UNIFORMS_NAME', -1 for one the program lacks or leaves unused. The compiled
+        # passes set the uniforms by location, since a lookup by name on every draw costs more than setting the value.
         self.uniforms_loc: np.ndarray | None = None
 
     def _in_context(self) -> bool:

@@ -1,5 +1,6 @@
 #version 330 core
 
+// See the invariance of the position in mesh.vert
 invariant gl_Position;
 
 layout(location = 0) in vec3 position;

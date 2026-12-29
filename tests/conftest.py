@@ -20,7 +20,9 @@ from enum import Enum
 from importlib.util import find_spec, resolve_name
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
+import freetype
 import psutil
 import pyglet
 import pytest
@@ -1085,6 +1087,30 @@ def use_deterministic_algorithms(request):
     return use_deterministic_algorithms
 
 
+class MonochromeFace(freetype.Face):
+    """A font face loading each glyph without shades of gray nor hinting, which vary with the version of FreeType."""
+
+    def load_char(self, char):
+        super().load_char(
+            char,
+            freetype.FT_LOAD_RENDER
+            | freetype.FT_LOAD_MONOCHROME
+            | freetype.FT_LOAD_NO_HINTING
+            | freetype.FT_LOAD_NO_AUTOHINT,
+        )
+
+    @property
+    def glyph(self):
+        # Unpack the bitmap from 1 bit per pixel to the 8 bits per pixel of the default rendering mode
+        glyph = super().glyph
+        bitmap = glyph.bitmap
+        rows = np.unpackbits(np.array(bitmap.buffer, dtype=np.uint8)).reshape((bitmap.rows, 8 * bitmap.pitch))
+        bitmap_gray = SimpleNamespace(buffer=255 * rows[:, : bitmap.width], rows=bitmap.rows, width=bitmap.width)
+        return SimpleNamespace(
+            bitmap=bitmap_gray, bitmap_left=glyph.bitmap_left, bitmap_top=glyph.bitmap_top, advance=glyph.advance
+        )
+
+
 @pytest.fixture(scope="function", autouse=True)
 def initialize_genesis(
     request, monkeypatch, tmp_path, backend, precision, performance_mode, debug, cache, use_deterministic_algorithms
@@ -1125,6 +1151,12 @@ def initialize_genesis(
     monkeypatch.setattr(
         "genesis.utils.video_encoder.H264_CODEC_CANDIDATES", ("libx264", *[c for c in codecs if c != "libx264"])
     )
+
+    # Draw the same image on every platform. Each driver picks its own sample positions within a pixel, so multisampling
+    # makes the pixels on edges differ, and Apple's software renderer rescales a multisampled window differently.
+    monkeypatch.setattr("genesis.vis.rasterizer.renderer.MAX_CAMERA_SAMPLES", 0)
+    monkeypatch.setattr("genesis.vis.rasterizer.viewer.VIEWER_SAMPLES", (0,))
+    monkeypatch.setattr("genesis.vis.rasterizer.font.freetype.Face", MonochromeFace)
 
     try:
         # Skip if requested backend is not available

@@ -35,6 +35,7 @@ from .constants import (
     TARGET_OPEN_GL_MAJOR,
     TARGET_OPEN_GL_MINOR,
     TEXT_PADDING,
+    VIEWER_SAMPLES,
     RenderFlags,
     TextAlign,
     WireframeMode,
@@ -941,44 +942,18 @@ class Viewer(pyglet.window.Window):
         confs = [
             pyglet.gl.Config(
                 depth_size=24,
-                alpha_size=8,  # This parameter is essential to ensure proper pixel matching across platforms
                 double_buffer=True,  # Double buffering to avoid flickering
-                major_version=TARGET_OPEN_GL_MAJOR,
-                minor_version=TARGET_OPEN_GL_MINOR,
-            ),
-            pyglet.gl.Config(
-                depth_size=24,
-                alpha_size=8,
-                double_buffer=True,
-                major_version=MIN_OPEN_GL_MAJOR,
-                minor_version=MIN_OPEN_GL_MINOR,
-            ),
+                major_version=major,
+                minor_version=minor,
+                # The alpha channel is essential to ensure proper pixel matching across platforms without multisampling
+                **(dict(sample_buffers=1, samples=samples) if samples > 0 else dict(alpha_size=8)),
+            )
+            for major, minor in (
+                (TARGET_OPEN_GL_MAJOR, TARGET_OPEN_GL_MINOR),
+                (MIN_OPEN_GL_MAJOR, MIN_OPEN_GL_MINOR),
+            )
+            for samples in VIEWER_SAMPLES
         ]
-        if "PYTEST_VERSION" not in os.environ:
-            # MSAA must be disabled in headless mode for consistency across all platform because it behaves differently
-            # depending on the rendering driver and there is no reliable way to control it. Although MSAAx2 is supported
-            # by all drivers (incl. CPU-based), CPU-based Apple Cocoa using bilinear interpolation for rescaling instead
-            # of nearest neighbors, and there is no way to tweak this behavior.
-            confs = [
-                pyglet.gl.Config(
-                    sample_buffers=1,  # Enable multi-sampling (MSAA)
-                    samples=2,
-                    depth_size=24,
-                    double_buffer=True,
-                    major_version=TARGET_OPEN_GL_MAJOR,
-                    minor_version=TARGET_OPEN_GL_MINOR,
-                ),
-                confs[0],
-                pyglet.gl.Config(
-                    sample_buffers=1,
-                    samples=2,
-                    depth_size=24,
-                    double_buffer=True,
-                    major_version=MIN_OPEN_GL_MAJOR,
-                    minor_version=MIN_OPEN_GL_MINOR,
-                ),
-                confs[1],
-            ]
         while confs:
             conf = confs.pop(0)
 

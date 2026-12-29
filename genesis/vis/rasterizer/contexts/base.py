@@ -13,7 +13,7 @@ class GLContext(ABC):
 
     @abstractmethod
     def create(self) -> None:
-        """Allocate and initialize the underlying OpenGL context."""
+        """Allocate and initialize the underlying OpenGL context, which some backends leave current."""
 
     @abstractmethod
     def make_current(self) -> None:
@@ -28,6 +28,9 @@ class GLContext(ABC):
 
         The returned callable must remain valid after this instance is destroyed so tearing down one renderer never
         strands another renderer that was current on the same thread.
+
+        Every use of a context ends with 'release', so the context captured is never the one of this instance, which
+        restoring after its destruction would leave dangling. It must be captured before 'create' for the same reason.
         """
         return None
 

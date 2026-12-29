@@ -109,6 +109,8 @@ class OffscreenRenderer:
 
     def delete(self) -> None:
         """Destroy the offscreen GL context and free its native handle."""
+        # This context is not made current here: another renderer may be mid-render when this one is garbage collected.
+        # 'destroy' makes it current only where the backend requires it.
         if self._gl_context is not None:
             self._gl_context.destroy()
             self._gl_context = None

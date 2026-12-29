@@ -15,14 +15,17 @@ layout(location = TEXCOORD_0_LOC) in vec2 texcoord_0;
 layout(location = COLOR_0_LOC) in vec4 color_0;
 #endif
 layout(location = INST_M_LOC) in mat4 inst_m;
+// The offset of the environment of the instance, then its row plus one (see 'JITRenderer._add_primitive_to_context')
 layout(location = INST_ENV_OFFSET_LOC) in vec4 inst_env_offset_row;
 #ifdef INST_TINT_LOC
+// The tint of the instance (see Primitive.inst_tints)
 layout(location = INST_TINT_LOC) in vec4 inst_tint;
 #endif
 
 uniform mat4 M;
 uniform mat4 V;
 uniform mat4 P;
+// 1 in a pass drawing the environments side by side, which moves each instance by its environment offset, 0 otherwise
 uniform float env_offset_scale;
 
 out vec3 frag_position;
@@ -38,6 +41,7 @@ out vec4 color_multiplier;
 #ifdef INST_TINT_LOC
 flat out vec4 tint;
 #endif
+// The environment of the instance, whose lights shade it in a pass drawing the environments side by side
 flat out int env_row;
 
 void main()
