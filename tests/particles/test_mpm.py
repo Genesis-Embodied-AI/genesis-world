@@ -8,6 +8,7 @@ import igl
 import trimesh
 
 import genesis as gs
+from genesis.engine.interactive_scene import InteractiveScene
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.morph_generator import link_shell
 
@@ -449,6 +450,21 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
             link_particles_pos = particles_pos[i_b, particles_link == i_l]
             particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
             assert_allclose(particles_dist, links_dist[i_l, particles_link == i_l], atol=1e-2)
+
+    # Rebuilding the scene samples the particles again, so it is refused as long as it would detach them from the links,
+    # the scene staying as it is
+    if gs.use_ndarray:
+        interactive_scene = InteractiveScene(scene)
+        interactive_scene.rebuild(
+            scene_kwargs=dict(
+                show_viewer=show_viewer,
+            ),
+        )
+        for _ in range(2):
+            with pytest.raises(gs.GenesisException, match="detach them from their rigid links"):
+                scene.step()
+            interactive_scene.rebuild()
+        assert_equal(skin.get_particles_pos(), particles_pos)
 
 
 @pytest.mark.required

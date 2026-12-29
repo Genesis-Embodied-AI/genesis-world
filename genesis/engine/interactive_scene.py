@@ -193,6 +193,10 @@ class InteractiveScene:
         the description resolved then, without reading its asset again, unless ``scene_kwargs`` is given. To edit an
         entity, pass a new spec (e.g. ``spec.model_copy(update={"morph": ...})``).
 
+        The rebuild raises and leaves the scene as it is if it would detach the particles of an MPM entity from their
+        rigid links (see ``MPMEntity.attach``), which any change to the scene options, to that entity or to the entities
+        holding these links does.
+
         Args:
             scene_kwargs: Keyword arguments forwarded to ``gs.Scene(...)`` (sim_options, viewer_options, etc.).
             entities_kwargs: Mapping from entity name to a kwargs dict forwarded to ``scene.add_entity``, either
@@ -277,7 +281,6 @@ class InteractiveScene:
                 )
                 if is_unchanged_spec:
                     entities_desc_reusable[name] = entities_desc_prev[name]
-        self._has_new_scene_kwargs = False
 
         entities_order = {name: i_e for i_e, name in enumerate(entities_spec)}
         coupled_pairs = [
@@ -315,6 +318,16 @@ class InteractiveScene:
             for name in broken_entity_names:
                 del entities_desc_reusable[name]
 
+        for name, desc in entities_desc_prev.items():
+            if name in entities_spec and name not in entities_desc_reusable:
+                if isinstance(desc, MPMEntityDescription) and desc.coupled_entities:
+                    gs.raise_exception(
+                        f"The rebuild would sample the particles of entity '{name}' again and detach them from their "
+                        "rigid links. Remove this entity from the rebuild, or create a new scene and attach it there."
+                    )
+        # Cleared once nothing refuses the rebuild anymore, since the next one still has to apply the scene options
+        self._has_new_scene_kwargs = False
+
         # Serialize against a threaded render loop (run_in_thread=True): holding the preserved window's render_lock
         # blocks on_draw so it never draws the scene while it is being torn down, rebuilt and re-pointed. No-op when
         # there is no window (headless) or the viewer runs on the main thread.
@@ -343,12 +356,6 @@ class InteractiveScene:
                     elif desc is not None:
                         scene.sim.add_entity(desc=desc)
                     else:
-                        desc_prev = entities_desc_prev.get(name)
-                        if isinstance(desc_prev, MPMEntityDescription) and desc_prev.coupled_entities:
-                            gs.logger.warning(
-                                f"The particles of entity '{name}' are detached from their rigid links, since the "
-                                "rebuilt scene samples them again. Attach them with 'set_particle_constraints'."
-                            )
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}
                 for light_desc in lights_desc:
