@@ -50,6 +50,7 @@ from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity, EntityDescription
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.material_pair import MaterialPairDescription
     from genesis.engine.scene import Scene
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.options.scene import SceneOptions
@@ -229,6 +230,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def add_force_field(self, force_field):
         for solver in self._solvers:
             solver._add_force_field(force_field)
+
+    def set_material_pair(self, pair: "MaterialPairDescription") -> None:
+        self.rigid_solver.set_material_pair(pair)
+        self.scene._desc.material_pairs = self.rigid_solver.material_pairs
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:

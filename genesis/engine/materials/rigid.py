@@ -5,6 +5,7 @@ from pydantic import Field, StrictBool, model_validator
 import genesis as gs
 from genesis.typing import NonNegativeFloat, PositiveFloat, StrictInt, StrArrayType, ValidFloat
 
+from .base import FieldRole
 from .kinematic import Kinematic
 
 if TYPE_CHECKING:
@@ -29,6 +30,9 @@ class Rigid(Kinematic["RigidEntity"]):
 
     Parameters
     ----------
+    name : str | None, optional
+        A name telling the material apart from others of equal parameters, which are otherwise the same material in the
+        pairs of ``Scene.set_material_pair``. Default is None.
     use_visual_raycasting : bool | None, optional
         Deprecated: use ``use_visual_raycasting`` of the entity spec (see ``gs.entities.Rigid``).
     rho : float or None, optional
@@ -37,7 +41,9 @@ class Rigid(Kinematic["RigidEntity"]):
         otherwise 600 kg/m^3 for basic rigid objects (mug, table...) vs 1500 kg/m^3 for poly-articulated
         robots. Default is None.
     friction : float, optional
-        Friction coefficient within the rigid solver. If None, a default of 1.0 may be used or parsed from file.
+        Friction coefficient within the rigid solver. If None, a default of 1.0 may be used or parsed from file. A
+        contact takes the largest coefficient of its two geoms, unless a pair of materials sets it (see
+        ``Scene.set_material_pair``).
     friction_torsional : float, optional
         Torsional friction coefficient, resisting relative spin about the contact normal. Expressed in meters, as it
         stands for the effective contact patch radius over which sliding friction acts. Only effective when torsional
@@ -103,20 +109,20 @@ class Rigid(Kinematic["RigidEntity"]):
     friction: FrictionType | None = None
     friction_torsional: FrictionTorsionalType | None = None
     friction_rolling: FrictionRollingType | None = None
-    needs_coup: StrictBool = True
-    coup_friction: NonNegativeFloat = 0.1
-    coup_softness: NonNegativeFloat = 0.002
-    coup_restitution: Annotated[ValidFloat, Field(ge=0.0, le=1.0)] = 0.0
-    sph_drop_retention: NonNegativeFloat = 0.0
-    sdf_cell_size: PositiveFloat = 0.005
-    sdf_min_res: Annotated[StrictInt, Field(ge=16)] = 32
-    sdf_max_res: Annotated[StrictInt, Field(ge=16)] = 128
-    gravity_compensation: ValidFloat = 0.0
-    coup_type: CoupType | None = None
-    coup_links: StrArrayType | None = None
-    enable_coup_collision: StrictBool = True
-    coup_collision_links: StrArrayType | None = None
-    contact_resistance: PositiveFloat | None = None
+    needs_coup: Annotated[StrictBool, FieldRole.SIMULATION] = True
+    coup_friction: Annotated[NonNegativeFloat, FieldRole.SIMULATION] = 0.1
+    coup_softness: Annotated[NonNegativeFloat, FieldRole.SIMULATION] = 0.002
+    coup_restitution: Annotated[ValidFloat, Field(ge=0.0, le=1.0), FieldRole.SIMULATION] = 0.0
+    sph_drop_retention: Annotated[NonNegativeFloat, FieldRole.SIMULATION] = 0.0
+    sdf_cell_size: Annotated[PositiveFloat, FieldRole.SIMULATION] = 0.005
+    sdf_min_res: Annotated[StrictInt, Field(ge=16), FieldRole.SIMULATION] = 32
+    sdf_max_res: Annotated[StrictInt, Field(ge=16), FieldRole.SIMULATION] = 128
+    gravity_compensation: Annotated[ValidFloat, FieldRole.SIMULATION] = 0.0
+    coup_type: Annotated[CoupType | None, FieldRole.SIMULATION] = None
+    coup_links: Annotated[StrArrayType | None, FieldRole.SIMULATION] = None
+    enable_coup_collision: Annotated[StrictBool, FieldRole.SIMULATION] = True
+    coup_collision_links: Annotated[StrArrayType | None, FieldRole.SIMULATION] = None
+    contact_resistance: Annotated[PositiveFloat | None, FieldRole.SIMULATION] = None
 
     @model_validator(mode="before")
     @classmethod

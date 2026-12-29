@@ -321,6 +321,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     f"Entity '{entity.name}' sets a density or a friction on selected links or geoms, which the IPC "
                     "coupler does not support. Set it on the material instead."
                 )
+            if self.rigid_solver.material_pairs:
+                gs.raise_exception("The IPC coupler does not support material pairs for the rigid entities it couples.")
 
             # Resolve link filter from material
             link_filter_names = entity.material.coup_links

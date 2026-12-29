@@ -17,6 +17,7 @@ from genesis.engine.entities import DroneEntity, RigidEntity, TerrainEntity
 from genesis.engine.entities.rigid_entity import RigidGeom
 from genesis.engine.entities.rigid_entity.description import RigidEntityDescription, _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
+from genesis.engine.material_pair import MaterialPairDescription, format_material, resolve_material_pairs
 from genesis.engine.render_context import (
     CONSTRAINT_COLOR,
     CONSTRAINT_LINE_RADIUS,
@@ -266,6 +267,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def __init__(self, sim: "Simulator", options: RigidOptions) -> None:
         super().__init__(sim, options)
+
+        self.material_pairs: list[MaterialPairDescription] = []
 
         self._enable_collision = options.enable_collision
         self._enable_multi_contact = options.enable_multi_contact
@@ -1110,10 +1113,34 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if self._options.enable_torsional_friction or self._options.enable_rolling_friction:
                 gs.raise_exception("Torsional and rolling friction are not supported yet when requires_grad is True.")
 
+    def set_material_pair(self, pair: MaterialPairDescription) -> None:
+        """Set the options of the contacts between two materials (see 'Scene.set_material_pair')."""
+        self.material_pairs = [other for other in self.material_pairs if other.sides_key != pair.sides_key]
+        self.material_pairs.append(pair)
+
     def _create_data_manager(self):
+        materials_key = {entity.material.physical_key for entity in self._entities}
+        for pair in self.material_pairs:
+            for side in (pair.material_a, pair.material_b):
+                if not isinstance(side, type) and side.physical_key not in materials_key:
+                    gs.raise_exception(
+                        f"No rigid entity is made of {format_material(side)}, which a material pair sets."
+                    )
+        geoms = self.geoms
+        geoms_contact_group_idx, contact_groups_friction = resolve_material_pairs(
+            self.material_pairs,
+            [geom.entity.material for geom in geoms],
+            [geom.desc.unset_frictions for geom in geoms],
+            fields=("friction", "friction_torsional", "friction_rolling"),
+        )
+        self.n_contact_groups = len(contact_groups_friction)
+
         # We initialize data even if the solver is not active because the coupler needs arguments like
         # rigid_solver.dyn_state.links, etc. regardless of the solver is active or not.
         self.data_manager = RigidData(self, kinematic_only=False)
+        if geoms:
+            self.data_manager.dyn_info.geoms.contact_group_idx.from_numpy(geoms_contact_group_idx)
+        self.data_manager.rigid_info.contact_groups_friction.from_numpy(contact_groups_friction)
         self._errno = self.data_manager.errno
         self._is_external_wrench_exact = is_opted_in(RigidData.dyn_state.links.cfrc_external_sums)
 
@@ -3444,7 +3471,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         kernel_set_info(geoms_idx, values, field)
 
     def set_geoms_friction(self, friction, geoms_idx=None):
-        """Set the sliding friction coefficient of the given geoms."""
+        """Set the sliding friction coefficient of the given geoms.
+
+        The contacts whose friction a pair of materials sets keep it (see 'Scene.set_material_pair').
+        """
         self._set_geoms_friction(friction, geoms_idx, "friction")
 
     def set_geoms_friction_torsional(self, friction_torsional, geoms_idx=None):

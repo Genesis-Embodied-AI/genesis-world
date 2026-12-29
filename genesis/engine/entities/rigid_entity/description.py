@@ -184,6 +184,8 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     assets: "tuple[mu.GeomAsset, ...]"
     # Whether the contacts of the geom are drawn as markers (see 'gs.options.Geom.visualize_contact')
     visualize_contact: bool = False
+    # The friction coefficients holding the solver default, that neither the asset, the material nor a selection states
+    unset_frictions: tuple[str, ...] = ()
 
 
 @dataclass
@@ -1907,14 +1909,17 @@ class RigidEntityDescription(KinematicEntityDescription):
             sdf_max_res = min(sdf_max_res, PRIMITIVE_SDF_MAX_RES)
         cg_descs = []
         for g_info in cg_infos:
-            coefficients = []
+            coefficients, unset_frictions = [], []
             for name, material_coefficient, default_coefficient in (
                 ("friction", self.spec.material.friction, DEFAULT_FRICTION),
                 ("friction_torsional", self.spec.material.friction_torsional, DEFAULT_FRICTION_TORSIONAL),
                 ("friction_rolling", self.spec.material.friction_rolling, DEFAULT_FRICTION_ROLLING),
             ):
                 coefficient = g_info.get(name, material_coefficient)
-                coefficients.append(default_coefficient if coefficient is None else coefficient)
+                if coefficient is None:
+                    coefficient = default_coefficient
+                    unset_frictions.append(name)
+                coefficients.append(coefficient)
             friction, friction_torsional, friction_rolling = coefficients
             cg_descs.append(
                 RigidGeomDescription(
@@ -1932,6 +1937,7 @@ class RigidEntityDescription(KinematicEntityDescription):
                     sol_params=g_info.get("sol_params", gu.default_solver_params()),
                     assets=g_info["assets"],
                     visualize_contact=g_info.get("visualize_contact", self.spec.visualize_contact),
+                    unset_frictions=tuple(unset_frictions),
                     sdf=SignedDistanceFieldDescription.from_geometry(
                         g_info["mesh"],
                         g_info["type"],

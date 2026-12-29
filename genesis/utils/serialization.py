@@ -451,6 +451,8 @@ def _export_value(value, expect, exported: "Exported"):
     # A field declared to hold anything tells nothing about its content, so the value records its own class.
     if expect is typing.Any or expect is object:
         return _export_any(value, exported)
+    if isinstance(value, type):
+        return {"@type": value.__name__}
     if isinstance(value, np.generic):
         return value.item()
     if isinstance(value, (IntEnum, StrEnum)):
@@ -554,6 +556,13 @@ def _load_value(raw, expect, loaded: list[np.ndarray]):
         return _load_any(raw, loaded)
     if isinstance(expect, type) and issubclass(expect, (IntEnum, StrEnum)):
         return expect[raw]
+    if isinstance(raw, dict) and "@type" in raw:
+        for arg in _accepted_classes(expect):
+            if typing.get_origin(arg) is type:
+                cls = _classes_by_name(typing.get_args(arg)[0]).get(raw["@type"])
+                if cls is not None:
+                    return cls
+        gs.raise_exception(f"A Genesis file holds the class '{raw['@type']}' where {expect} was declared.")
     if isinstance(raw, dict) and "@class" in raw:
         cls = _classes_by_name(expect).get(raw["@class"])
         codec = None if cls is None else _class_codec(cls)

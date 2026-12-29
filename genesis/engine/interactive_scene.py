@@ -243,6 +243,7 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
+        material_pairs = scene.desc.material_pairs
         n_lights_changed = int(scene._lights.data.is_changed.any(dim=0).sum())
         if n_lights_changed > 0:
             gs.logger.warning(
@@ -364,6 +365,17 @@ class InteractiveScene:
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}
+                materials_key = {entity.material.physical_key for entity in scene.sim.rigid_solver.entities}
+                for pair in material_pairs:
+                    if all(
+                        isinstance(side, type) or side.physical_key in materials_key
+                        for side in (pair.material_a, pair.material_b)
+                    ):
+                        scene.sim.set_material_pair(pair)
+                    else:
+                        gs.logger.warning(
+                            "A material pair is dropped, since no entity of the rebuilt scene uses its materials."
+                        )
                 for light_desc in lights_desc:
                     attachment = light_desc.attachment
                     if attachment is not None:

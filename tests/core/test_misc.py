@@ -173,6 +173,9 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 1.0, 0.5),
         ),
+        material=gs.materials.Rigid(
+            name="ice",
+        ),
         name="parent_b",
     )
     child_b = scene.add_entity(
@@ -219,6 +222,9 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         ),
     )
     linkage.get_link("tip[0]").attach_light(lamp, pos=(0.0, 0.0, 0.1))
+    scene.set_material_pair(gs.materials.Rigid, gs.materials.Rigid, gs.options.RigidContact(friction=0.5))
+    scene.set_material_pair(parent_b.material, gs.materials.Rigid, gs.options.RigidContact(friction=0.1))
+    material_pairs = list(scene.desc.material_pairs)
     scene.build()
     assert_allclose(lamp.get_pos(), (0.9, 4.0, 0.6), tol=tol)
     interactive_scene = InteractiveScene(scene)
@@ -253,6 +259,7 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
+    assert scene.desc.material_pairs == material_pairs
     assert [entity.name for entity in scene.entities] == [
         "plane",
         "parent_a",
@@ -280,6 +287,7 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
 
     # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
     # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
+    # The material pair of parent_b leaves with it.
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
     mjcf = ET.parse(xml_path).getroot()
     mjcf.find("worldbody/body/geom").set("size", "0.04 0.04 0.04")
@@ -317,6 +325,7 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         "parent_copy",
         "linkage",
     ]
+    assert scene.desc.material_pairs == material_pairs[:1]
     # The light of the removed parent_b stands where its options place it, and that of the edited linkage follows its tip
     assert_allclose(scene.read_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6)), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")

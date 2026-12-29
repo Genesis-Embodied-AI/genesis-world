@@ -1344,3 +1344,112 @@ def test_frictionless_contact(friction_cone, contact_resolution, noslip_iteratio
     else:
         assert (sphere_ang[..., 1] < V_ROLL / SPHERE_RADIUS - 0.2 * roll_rate * elapsed).all()
         assert (sphere_ang[..., 2] < W_SPIN - 0.2 * spin_rate * elapsed).all()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_material_pair_friction(n_envs, show_viewer):
+    class Rubber(gs.materials.Rigid):
+        pass
+
+    GRAVITY = 9.81
+    DT = 0.005
+    SPEED = 4.0
+    N_SETTLE = 20
+    N_SLIDE = 20
+
+    ground = gs.materials.Rigid(name="ground")
+    wood = gs.materials.Rigid(friction=0.8)
+    ice = gs.materials.Rigid(friction=0.8, name="ice")
+    steel = gs.materials.Rigid(friction=0.8, name="steel")
+    # The material of each box, the ratio of its friction, and the friction coefficient expected against the ground
+    BOXES = (
+        # The pair of the two materials, found from an equal material that differs by how it is simulated
+        (gs.materials.Rigid(friction=0.8, sdf_cell_size=0.01), 1.0, 0.3),
+        (wood, 2.0, 0.6),
+        # The pair of a material and a class
+        (ice, 1.0, 0.05),
+        # The pair of the two materials leaves the sliding friction to that of the material and the class
+        (steel, 1.0, 0.15),
+        # The pairs of two classes, the nearest one prevailing
+        (gs.materials.Rigid(), 1.0, 0.4),
+        (Rubber(), 1.0, 0.5),
+        # A material stating its friction takes no default, the largest coefficient being that of the ground
+        (gs.materials.Rigid(friction=0.8, name="oak"), 1.0, 1.0),
+    )
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            friction_cone=gs.friction_cone.elliptic,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-1.5, -1.5, 1.5),
+            camera_lookat=(0.2, 1.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+        material=ground,
+    )
+    boxes = [
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.2, 0.2, 0.04),
+                pos=(0.0, 0.4 * i_box, 0.02),
+            ),
+            material=material,
+        )
+        for i_box, (material, *_) in enumerate(BOXES)
+    ]
+    scene.set_material_pair(gs.materials.Rigid, gs.materials.Rigid, gs.options.RigidContact(friction=0.4))
+    scene.set_material_pair(gs.materials.Rigid, Rubber, gs.options.RigidContact(friction=0.5))
+    scene.set_material_pair(ice, gs.materials.Rigid, gs.options.RigidContact(friction=0.05))
+    scene.set_material_pair(steel, gs.materials.Rigid, gs.options.RigidContact(friction=0.15))
+    # Each of the two pairs above matches the contacts between both materials, which take a pair of their own
+    scene.set_material_pair(ice, steel, gs.options.RigidContact(friction=0.1))
+    scene.set_material_pair(ground, steel, gs.options.RigidContact(friction_torsional=0.01))
+    # The options set last for the same two materials replace the previous ones, whatever the order of the materials
+    scene.set_material_pair(ground, wood, gs.options.RigidContact(friction=0.7))
+    scene.set_material_pair(wood, ground, gs.options.RigidContact(friction=0.3))
+    scene.build(n_envs=n_envs)
+
+    for box, (_, friction_ratio, _) in zip(boxes, BOXES):
+        box.set_friction_ratio([friction_ratio])
+    for _ in range(N_SETTLE):
+        scene.step()
+    for box in boxes:
+        box.set_dofs_velocity(SPEED, dofs_idx_local=0)
+    for _ in range(N_SLIDE):
+        scene.step()
+    speeds = torch.stack([box.get_dofs_velocity()[..., 0] for box in boxes], dim=-1)
+    expected = torch.tensor([friction for *_, friction in BOXES], device=gs.device)
+    assert_allclose((SPEED - speeds) / (N_SLIDE * DT * GRAVITY), expected, tol=2e-4)
+
+
+def test_material_pair_invalid():
+    glass, brass = gs.materials.Rigid(name="glass"), gs.materials.Rigid(name="brass")
+    options = gs.options.RigidContact(friction=0.1)
+
+    scene = gs.Scene(show_viewer=False)
+    with pytest.raises(gs.GenesisException):
+        scene.set_material_pair(glass, gs.materials.MPM.Elastic, options)
+    with pytest.raises(gs.GenesisException):
+        scene.set_material_pair(glass, gs.materials.MPM.Elastic(), options)
+    scene.add_entity(gs.morphs.Plane(), material=glass)
+    scene.set_material_pair(glass, brass, options)
+    with pytest.raises(gs.GenesisException, match="brass"):
+        scene.build()
+
+    # Neither pair matches the contacts between the two materials more closely than the other
+    scene = gs.Scene(show_viewer=False)
+    scene.add_entity(gs.morphs.Plane(), material=glass)
+    scene.add_entity(gs.morphs.Sphere(), material=brass)
+    scene.set_material_pair(glass, gs.materials.Rigid, options)
+    scene.set_material_pair(gs.materials.Rigid, brass, options)
+    with pytest.raises(gs.GenesisException, match="friction"):
+        scene.build()

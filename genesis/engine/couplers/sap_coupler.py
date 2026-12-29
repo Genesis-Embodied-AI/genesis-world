@@ -1395,6 +1395,10 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             is_paired = (pairs_idx >= 0).any(axis=-1)
             rigid_rigid_geoms = [geom for geom, is_geom_paired in zip(volume_geoms, is_paired) if is_geom_paired]
             self._has_rigid_rigid_contact = len(rigid_rigid_geoms) > 0
+            if self._has_rigid_rigid_contact and self.rigid_solver.material_pairs:
+                gs.raise_exception(
+                    "The SAP coupler does not support material pairs for the contacts of rigid entities."
+                )
             has_tet_contact |= self._has_rigid_rigid_contact
             # The rigid solver leaves its equality constraints to this coupler, unless constraints are disabled. The
             # joint equalities are those of the scene, while the slots of the equalities coupling two links also take

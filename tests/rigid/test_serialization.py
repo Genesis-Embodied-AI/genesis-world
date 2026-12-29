@@ -338,6 +338,7 @@ def test_export_and_load(
     )
     kinematic_arm.links[-1].attach_light(light, quat=(0.0, 1.0, 0.0, 0.0))
     scene.register_pre_step_callback(lambda: None)
+    scene.set_material_pair(box.material, gs.materials.Rigid, gs.options.RigidContact(friction=0.2))
     scene.build(n_envs=n_envs)
 
     # Where the driven entity stands before it is driven anywhere, which is the configuration a file carries.
@@ -399,6 +400,7 @@ def test_export_and_load(
     assert_equal(restored_lights.pos[:, 1], (0.5, 0.0, 1.0))
     assert_equal(restored_lights.quat[:, 1], (0.0, 1.0, 0.0, 0.0))
     assert_equal(restored.entities[1].material.friction, box.material.friction)
+    assert restored.desc.material_pairs == scene.desc.material_pairs
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)
     assert restored.entities[1].surface.diffuse_texture.image_path == "checker.png"
