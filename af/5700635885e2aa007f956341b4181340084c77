@@ -1,0 +1,21 @@
+tests/conftest.py
+  s_2c23854b53b906::t_ecfdbe96ec4b9a 177-214
+tests/integration/test_integration.py
+  s_2c23854b53b906::t_82b27645df1dc9 187,197
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "af5700635885e2aa007f956341b4181340084c77",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
