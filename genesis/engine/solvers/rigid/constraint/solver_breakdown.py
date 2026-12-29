@@ -1017,6 +1017,17 @@ def _func_solve_dense_island(
                                 i_d, i_island, i_b, dyn_state, constraint_state, rigid_config, update_gradient=True
                             )
                 qd.simt.block.sync()
+                is_iterating = linesearch.func_exit_island_before_factor(
+                    i_island,
+                    i_b,
+                    tid,
+                    island_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    n_lanes=BLOCK_DIM,
+                )
+            if is_iterating:
                 solver.func_hessian_patch_block_per_island(
                     i_b, i_island, tid, sh_hess, island_state, constraint_state, rigid_config, BLOCK_DIM, row_tile
                 )
@@ -1072,9 +1083,9 @@ def _func_solve_dense_island(
 
 @qd.func
 def _func_patch_dense_islands(
-    island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+    island_state: IslandState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
-    """Patch the Hessian of every dense island with its rows whose active state flipped, one block each."""
+    """Patch the Hessian of every dense island that iterates on with its flipped rows, one block each."""
     LAST_CAP = qd.static(rigid_config.island_tile_cap_last)
     # A patch has too little work per lane to pay for a wide block, and narrow ones let more islands run at once
     BLOCK_DIM = qd.static(64)
@@ -1095,6 +1106,10 @@ def _func_patch_dense_islands(
         i_b, i_island, is_iterating = func_read_factor_worklist(
             i_slot, island_state, constraint_state, rigid_config, is_above_cap=False
         )
+        if is_iterating:
+            is_iterating = linesearch.func_exit_island_before_factor(
+                i_island, i_b, tid, island_state, constraint_state, rigid_info, rigid_config, n_lanes=32
+            )
         if is_iterating:
             solver.func_hessian_patch_block_per_island(
                 i_b, i_island, tid, sh_hess, island_state, constraint_state, rigid_config, BLOCK_DIM, ROW_TILE
@@ -1284,7 +1299,7 @@ def _func_solve_iter_post(
             not (rigid_config.enable_tree_hessian and rigid_config.coupled_dense_dofs_max == 0)
             and not (rigid_config.is_single_island and rigid_config.has_island_above_tile_cap)
         ):
-            _func_patch_dense_islands(island_state, constraint_state, rigid_config)
+            _func_patch_dense_islands(island_state, constraint_state, rigid_info, rigid_config)
             _func_factor_dense_islands(
                 n_iters_left, island_state, constraint_state, rigid_info, rigid_config, N_SHARED_ITERS
             )
