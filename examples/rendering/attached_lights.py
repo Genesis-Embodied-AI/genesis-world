@@ -111,7 +111,7 @@ def main():
     box.base_link.attach_light(box_light, pos=(0.0, 0.0, BALL_HEIGHT))
 
     if args.vis:
-        scene.viewer.add_plugin(gs.options.MouseInteractionOptions())
+        scene.viewer.add_plugin(gs.viewer_plugins.MouseInteraction())
     cam = None
     if args.record:
         cam = scene.add_camera(

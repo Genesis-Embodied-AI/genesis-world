@@ -24,7 +24,7 @@ from genesis.utils.serialization import ignore_invalid_load
 
 from . import lights
 from .options import Options
-from .viewer_plugins import ImGuiOverlayOptions, ViewerPluginOptions
+from .viewer_plugins import ImGuiOverlay, ViewerPluginOptions
 
 
 if TYPE_CHECKING:
@@ -88,9 +88,9 @@ class ViewerOptions(Options):
         the window as it is, unresponsive to input when the window has no thread of its own (see ``run_in_thread``).
         Defaults to True.
     plugins : tuple[ViewerPluginOptions, ...], optional
-        The plugins to attach to the viewer, each given by its options, e.g. ``gs.options.MouseInteractionOptions()``.
+        The plugins to attach to the viewer, each given by its options, e.g. ``gs.viewer_plugins.MouseInteraction()``.
         They are attached every time the scene is loaded from a file, unlike those attached afterwards with
-        ``scene.viewer.add_plugin``. ``gs.options.ImGuiOverlayOptions`` configures the panel of `enable_gui`, which it
+        ``scene.viewer.add_plugin``. ``gs.viewer_plugins.ImGuiOverlay`` configures the panel of `enable_gui`, which it
         turns on. Default is none.
     """
 
@@ -122,9 +122,9 @@ class ViewerOptions(Options):
                 gs.raise_exception("'max_FPS' is deprecated and replaced by 'refresh_rate'; set only one of them.")
             gs.logger.warning("'max_FPS' is deprecated and will be removed; it now maps to 'refresh_rate'.")
             self.refresh_rate = self.max_FPS
-        if any(isinstance(plugin, ImGuiOverlayOptions) for plugin in self.plugins):
+        if any(isinstance(plugin, ImGuiOverlay) for plugin in self.plugins):
             if not self.enable_gui and "enable_gui" in self.model_fields_set:
-                gs.raise_exception("'enable_gui' must be True when 'plugins' holds 'ImGuiOverlayOptions'.")
+                gs.raise_exception("'enable_gui' must be True when 'plugins' holds 'ImGuiOverlay'.")
             self.enable_gui = True
         if not self.enable_gui:
             return

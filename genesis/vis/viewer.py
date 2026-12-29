@@ -13,7 +13,7 @@ import pyglet
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.options.viewer_plugins import DefaultControlsOptions, ImGuiOverlayOptions, ViewerPluginOptions
+from genesis.options.viewer_plugins import DefaultControls, ImGuiOverlay, ViewerPluginOptions
 from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin, redirect_libc_stderr, tensor_to_array
 from genesis.utils.tools import Rate
@@ -56,9 +56,9 @@ class Viewer(BuildableMixin, RBC):
         self._plugins: list["ViewerPlugin"] = []
         plugins_options = list(options.plugins)
         if options.enable_default_keybinds:
-            plugins_options.insert(0, DefaultControlsOptions())
-        if options.enable_gui and not any(isinstance(plugin, ImGuiOverlayOptions) for plugin in plugins_options):
-            plugins_options.append(ImGuiOverlayOptions())
+            plugins_options.insert(0, DefaultControls())
+        if options.enable_gui and not any(isinstance(plugin, ImGuiOverlay) for plugin in plugins_options):
+            plugins_options.append(ImGuiOverlay())
         for plugin_options in plugins_options:
             self.add_plugin(plugin_options)
 

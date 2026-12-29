@@ -22,24 +22,21 @@ from .solvers import (
     SolverOptions,
     SPHOptions,
 )
-from .viewer_plugins import DefaultControlsOptions, ImGuiOverlayOptions, MouseInteractionOptions, ViewerPluginOptions
+from .viewer_plugins import ViewerPluginOptions
 from .vis import EntityVisOptions, FisheyeLens, ThinLens, ViewerOptions, VisOptions
 
 __all__ = [
     "BaseCouplerOptions",
     "CoacdOptions",
-    "DefaultControlsOptions",
     "EntityVisOptions",
     "FEMOptions",
     "FEMVisOptions",
     "FoamOptions",
     "Geom",
-    "ImGuiOverlayOptions",
     "IPCCouplerOptions",
     "KinematicOptions",
     "KinematicVisOptions",
     "LegacyCouplerOptions",
-    "MouseInteractionOptions",
     "MPMOptions",
     "MPMVisOptions",
     "ParticleVisOptions",

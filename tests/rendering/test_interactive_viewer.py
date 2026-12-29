@@ -80,9 +80,9 @@ def test_plugin_options(plugin_registries, tol, tmp_path):
     with pytest.raises(gs.GenesisException, match="enable_gui"):
         gs.options.ViewerOptions(
             enable_gui=False,
-            plugins=(gs.options.ImGuiOverlayOptions(),),
+            plugins=(gs.viewer_plugins.ImGuiOverlay(),),
         )
-    assert gs.options.ViewerOptions(plugins=(gs.options.ImGuiOverlayOptions(),)).enable_gui
+    assert gs.options.ViewerOptions(plugins=(gs.viewer_plugins.ImGuiOverlay(),)).enable_gui
 
     sys.path.insert(0, str(tmp_path))
     try:
@@ -94,7 +94,7 @@ def test_plugin_options(plugin_registries, tol, tmp_path):
                 enable_default_keybinds=False,
                 plugins=(
                     options.StepCounterOptions(increment=2),
-                    gs.options.MouseInteractionOptions(spring_slack=0.05),
+                    gs.viewer_plugins.MouseInteraction(spring_slack=0.05),
                 ),
             ),
             show_viewer=True,
@@ -689,7 +689,7 @@ def test_mouse_interaction_plugin(
 
     scene.viewer.add_plugin(DrawProbe())
     scene.viewer.add_plugin(
-        gs.options.MouseInteractionOptions(
+        gs.viewer_plugins.MouseInteraction(
             use_force=use_force,
             spring_slack=SPRING_SLACK,
             use_visual_geom=use_visual_geom,

@@ -84,7 +84,7 @@ def main():
     if args.vis:
         # Drag entities around with the mouse; the plugin must be attached before build.
         scene.viewer.add_plugin(
-            gs.options.MouseInteractionOptions(
+            gs.viewer_plugins.MouseInteraction(
                 use_force=True,
                 color=(0.1, 0.6, 0.8, 0.6),
             )

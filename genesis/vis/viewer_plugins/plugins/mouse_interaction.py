@@ -5,7 +5,7 @@ import numpy as np
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity import RigidLink
-from genesis.options.viewer_plugins import MouseInteractionOptions
+from genesis.options.viewer_plugins import MouseInteraction
 from genesis.utils.mesh import create_cylinder, create_plane
 from genesis.utils.misc import tensor_to_array, with_lock
 from genesis.utils.raycast import Ray, RayHit, plane_raycast
@@ -25,16 +25,16 @@ MIN_PICKABLE_MASS = 1e-3
 GRAB_ACC = 10.0
 
 
-class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteractionOptions]):
+class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
     """
     Drag rigid entities around with the mouse, by a spring attached where the cursor grabbed them.
     """
 
     overlay_label = "Mouse Interaction"
 
-    def __init__(self, options: MouseInteractionOptions | None = None) -> None:
+    def __init__(self, options: MouseInteraction | None = None) -> None:
         if options is None:
-            options = MouseInteractionOptions()
+            options = MouseInteraction()
         super().__init__(options, use_visual_geom=options.use_visual_geom)
 
         self._held_link: RigidLink | None = None

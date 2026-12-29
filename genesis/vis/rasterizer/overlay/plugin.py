@@ -14,7 +14,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.interactive_scene import InteractiveFeature, InteractiveScene
 from genesis.engine.solvers import KinematicSolver
-from genesis.options.viewer_plugins import ImGuiOverlayOptions
+from genesis.options.viewer_plugins import ImGuiOverlay
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.rasterizer.overlay.style import apply_dark_theme
 from genesis.vis.rasterizer.overlay.types import EntityCacheEntry, EntityJointData, build_entity_joint_data
@@ -51,7 +51,7 @@ def draw_separator(imgui, thickness: int = 2) -> None:
     imgui.dummy((0.0, float(thickness)))
 
 
-class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
+class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlay]):
     """
     ViewerPlugin that adds an ImGui control panel for simulation and joint control.
 
@@ -76,7 +76,7 @@ class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
     the loop just calls ``scene.step()``; the controls take effect there on the stepping thread.
     """
 
-    def __init__(self, options: ImGuiOverlayOptions | None = None):
+    def __init__(self, options: ImGuiOverlay | None = None):
         try:
             import imgui_bundle  # noqa: F401
         except ImportError:
@@ -86,7 +86,7 @@ class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
             )
 
         if options is None:
-            options = ImGuiOverlayOptions()
+            options = ImGuiOverlay()
         super().__init__(options)
         # InteractiveScene wrapping the current scene, created and owned by this plugin in build(). It backs the
         # scene-editing controls (feature gating + rebuild) so the user never instantiates one manually.

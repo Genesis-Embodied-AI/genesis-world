@@ -25,11 +25,11 @@ class ViewerPluginOptions[PluginT: "ViewerPlugin"](Options):
     """
 
 
-class DefaultControlsOptions(ViewerPluginOptions):
+class DefaultControls(ViewerPluginOptions):
     """The options of the default keyboard controls of the viewer (see ``ViewerOptions.enable_default_keybinds``)."""
 
 
-class MouseInteractionOptions(ViewerPluginOptions):
+class MouseInteraction(ViewerPluginOptions):
     """
     The options of the plugin dragging rigid entities around with the mouse.
 
@@ -63,7 +63,7 @@ class MouseInteractionOptions(ViewerPluginOptions):
     use_visual_geom: StrictBool = False
 
 
-class ImGuiOverlayOptions(ViewerPluginOptions):
+class ImGuiOverlay(ViewerPluginOptions):
     """
     The options of the graphical control panel of the viewer (see ``ViewerOptions.enable_gui``).
 

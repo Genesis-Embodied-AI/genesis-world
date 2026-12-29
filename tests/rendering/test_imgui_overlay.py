@@ -163,7 +163,7 @@ def test_control_panel(png_snapshot, monkeypatch):
     _apply_deterministic_imgui_overrides(monkeypatch)
 
     # Pin the panel to a fixed width so changes in entity names / labels do not shift the layout.
-    scene.viewer.add_plugin(gs.options.ImGuiOverlayOptions(panel_width=420))
+    scene.viewer.add_plugin(gs.viewer_plugins.ImGuiOverlay(panel_width=420))
 
     scene.build()
 
@@ -246,7 +246,7 @@ def test_runtime_plugin_toggle_and_pause():
     assert not any(isinstance(plugin, MouseInteractionPlugin) for plugin in viewer.plugins)
 
     # Enabling attaches a fresh instance, visible to the live dispatch loop.
-    mouse = viewer.add_plugin(gs.options.MouseInteractionOptions())
+    mouse = viewer.add_plugin(gs.viewer_plugins.MouseInteraction())
     assert mouse in viewer.plugins
     assert mouse in viewer_window.plugins
     viewer_window.on_draw()
