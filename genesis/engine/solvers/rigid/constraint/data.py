@@ -71,10 +71,8 @@ class IslandSolve(Data, kind=DataKind.SCRATCH):
     # rebuilds from the unshifted Hessian instead of downdating a shifted factor (solver.py) and the adjoint solve
     # refines out the shift (backward.py).
     is_factor_shifted: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, NEWTON))
-    # The kinematic tree along which the Hessian of the island factors, where the island holds this tree alone and each
-    # of its rows acts on a single dof or on a single link (see rows_dof_idx in ConstraintState). It is -1 for any other
-    # island, whose Hessian is assembled and factored in nt_H.
-    tree_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
+    # The island uses the tree solve for the whole step. A dense factor persists across changes of the active set.
+    is_tree: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
 
 
 class ConstraintState(Data, kind=DataKind.SCRATCH):
@@ -114,6 +112,10 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
         float, shape=(DOFS, ENVS), kind=DataKind.WARM_START, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
     )
     mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    # The gradient of the previous iterate of the CG solver and its product with M^-1. The conjugate gradient of the
+    # Newton direction (see func_solve_island_trees in solver.py) holds the same pair for its own iterates: the gradient
+    # of the quadratic model that the direction minimizes, and its product with the inverse of the preconditioner. Its
+    # search direction is in search, like that of the CG solver, and the product of the Jacobian with it in jv.
     cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     cg_Mgrad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # Rank-1 vectors of the incremental Cholesky update, slot-minor at [i_d * n_slots + i_u]: one slot per fused update
@@ -197,8 +199,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     above_cap_wave_work_idx: qd.Tensor = field(qd.i32, shape=(ABOVE_CAP_WAVE,), labels=MULTIBLOCK_ABOVE_CAP)
     # The two links that each row acts on, under enable_tree_hessian: rows_dof_idx holds the last dof on the chain of
     # each of them, -1 for none, and rows_force the force of the row on it about the origin of the link of that dof,
-    # linear part first. A row acting on dofs instead, a joint limit for instance, holds neither. The solve then goes
-    # through the forces and accelerations of the links instead of qfrc_constraint, Ma and mv, whatever the
-    # factorization of the Hessian (see dofs_link_acc in RigidInfo).
+    # linear part first. A row acting on dofs instead, such as a joint limit, holds neither. The solve then uses the
+    # forces and accelerations of the links instead of qfrc_constraint, Ma and mv (see RigidInfo.dofs_link_acc).
     rows_dof_idx: qd.Tensor = field((int, 2), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
     rows_force: qd.Tensor = field((float, (2, 6)), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))

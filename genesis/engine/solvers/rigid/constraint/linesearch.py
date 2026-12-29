@@ -23,6 +23,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.simt as su
+from genesis.engine.solvers.rigid.abd.forward_dynamics import func_dof_diag
 from genesis.engine.solvers.rigid.abd.misc import func_list_item, func_list_range_start
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 
@@ -127,49 +128,39 @@ def func_row_pt0_terms(
     ncone: int,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
-    row_kind: qd.template(),
 ):
     """Linear and quadratic coefficients along the search direction, at alpha = 0, of one constraint row.
 
     An equality row, which never deactivates, counts apart. Every other row contributes its candidate terms at alpha = 0
-    (see func_row_alpha_terms). row_kind names the row's class when the caller knows it (1 equality, 2 friction loss,
-    3 elliptic cone head, 4 contact or limit), 0 when the row's class is tested at runtime.
+    (see func_row_alpha_terms).
 
     Returns the struct (eq_linear, eq_quad, linear, quad, linear_abs) and the next regime change of the row beyond
     alpha = 0 (see func_row_alpha_terms).
     """
     terms = func_row_pt0_terms_zero()
-    kink0 = gs.qd_float(qd.math.inf)
-    if qd.static(row_kind in (0, 1)):
-        is_equality_row = True
-        if qd.static(row_kind == 0):
-            is_equality_row = i_row < ne
-        if is_equality_row:
-            Jaref = constraint_state.Jaref[i_row, i_b]
-            jv = constraint_state.jv[i_row, i_b]
-            efc_D = constraint_state.efc_D[i_row, i_b]
-            terms.eq_linear = efc_D * (jv * Jaref)
-            terms.eq_quad = efc_D * (0.5 * jv**2)
-            if qd.static(rigid_config.enable_tree_hessian):
-                # See func_row_alpha_terms
-                terms.eq_linear = terms.eq_linear + jv * constraint_state.efc_force[i_row, i_b]
-            terms.linear = terms.eq_linear
-            terms.quad = terms.eq_quad
-    if qd.static(row_kind != 1):
-        terms_alpha, kinks_alpha = func_row_alpha_terms(
-            i_row, i_b, 1, ne, nef, ncone, qd.Vector.zero(gs.qd_float, 3), constraint_state, rigid_config, row_kind
-        )
-        terms.linear = terms.linear + terms_alpha.c1[0]
-        terms.quad = terms.quad + terms_alpha.c2[0]
-        kink0 = kinks_alpha[0]
+    if i_row < ne:
+        Jaref = constraint_state.Jaref[i_row, i_b]
+        jv = constraint_state.jv[i_row, i_b]
+        efc_D = constraint_state.efc_D[i_row, i_b]
+        terms.eq_linear = efc_D * (jv * Jaref)
+        terms.eq_quad = efc_D * (0.5 * jv**2)
+        if qd.static(rigid_config.enable_tree_hessian):
+            # See func_row_alpha_terms
+            terms.eq_linear = terms.eq_linear + jv * constraint_state.efc_force[i_row, i_b]
+        terms.linear = terms.eq_linear
+        terms.quad = terms.eq_quad
+    terms_alpha, kinks_alpha = func_row_alpha_terms(
+        i_row, i_b, 1, ne, nef, ncone, qd.Vector.zero(gs.qd_float, 3), constraint_state, rigid_config
+    )
+    terms.linear = terms.linear + terms_alpha.c1[0]
+    terms.quad = terms.quad + terms_alpha.c2[0]
     if qd.static(rigid_config.enable_signorini_contact):
         terms.linear_abs = qd.abs(terms.linear)
         if qd.static(rigid_config.enable_tree_hessian):
             # The slope of a row is a difference that vanishes here, whose rounding scales with the slope at the start
-            for i in qd.static(range(rigid_config.rows_per_contact if row_kind == 3 else 1)):
-                jv_force = constraint_state.jv[i_row + i, i_b] * constraint_state.efc_force[i_row + i, i_b]
-                terms.linear_abs = terms.linear_abs + qd.abs(jv_force)
-    return terms, kink0
+            jv_force = constraint_state.jv[i_row, i_b] * constraint_state.efc_force[i_row, i_b]
+            terms.linear_abs = terms.linear_abs + qd.abs(jv_force)
+    return terms, kinks_alpha[0]
 
 
 @qd.func
@@ -183,15 +174,12 @@ def func_row_alpha_terms(
     alphas: qd.types.vector(3),
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
-    row_kind: qd.template(),
 ):
     """The (const, linear, quad) coefficient triple of one constraint row at each pending candidate step.
 
     The triples are taken at the first n_alphas candidates of alphas, in the shifted convention cost(alpha) - cost(0)
     (see ls_improvement in IslandSolve, constraint/data.py): an equality row contributes nothing (its terms sit in the
-    initialization sums), an elliptic cone contributes through its head row only. row_kind names the row's class when
-    the caller knows it (2 friction loss, 3 elliptic cone head, 4 contact or limit), 0 when the row's class is tested
-    at runtime.
+    initialization sums), an elliptic cone contributes through its head row only.
 
     Returns the struct (c0, c1, c2) of 3-vectors, zero past n_alphas, and the next regime change of the row beyond each
     candidate (see func_cone_head_kinks), infinite for every row that is no elliptic cone head under 'signorini', whose
@@ -200,43 +188,36 @@ def func_row_alpha_terms(
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     terms = func_row_alpha_terms_zero()
     kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
-    if qd.static(row_kind in (0, 2)):
-        is_friction_row = True
-        if qd.static(row_kind == 0):
-            is_friction_row = ne <= i_row and i_row < nef
-        if is_friction_row:
-            Jaref = constraint_state.Jaref[i_row, i_b]
-            jv = constraint_state.jv[i_row, i_b]
-            efc_D = constraint_state.efc_D[i_row, i_b]
-            floss = constraint_state.efc_frictionloss[i_row, i_b]
-            diag = constraint_state.diag[i_row, i_b]
-            coef_0 = efc_D * (0.5 * Jaref**2)
-            coef_1 = efc_D * (jv * Jaref)
-            coef_2 = efc_D * (0.5 * jv**2)
-            bound = diag * floss
-            is_neg0 = Jaref <= -bound
-            is_pos0 = Jaref >= bound
-            cost0 = coef_0
-            if is_neg0 or is_pos0:
-                cost0 = is_neg0 * floss * (-0.5 * bound - Jaref) + is_pos0 * floss * (-0.5 * bound + Jaref)
-            for i in qd.static(range(3)):
-                if i < n_alphas:
-                    Jaref_i = Jaref + alphas[i] * jv
-                    is_neg = Jaref_i <= -bound
-                    is_pos = Jaref_i >= bound
-                    coef_0_i, coef_1_i, coef_2_i = coef_0, coef_1, coef_2
-                    if is_neg or is_pos:
-                        coef_0_i = is_neg * floss * (-0.5 * bound - Jaref) + is_pos * floss * (-0.5 * bound + Jaref)
-                        coef_1_i = is_neg * (-floss * jv) + is_pos * (floss * jv)
-                        coef_2_i = 0.0
-                    terms.c0[i] = coef_0_i - cost0
-                    terms.c1[i] = coef_1_i
-                    terms.c2[i] = coef_2_i
-    if qd.static(rigid_config.enable_elliptic_friction and row_kind in (0, 3)):
-        is_cone_head = True
-        if qd.static(row_kind == 0):
-            is_cone_head = nef <= i_row and i_row < ncone and (i_row - nef) % CONE_DIM == 0
-        if is_cone_head:
+    if ne <= i_row and i_row < nef:
+        Jaref = constraint_state.Jaref[i_row, i_b]
+        jv = constraint_state.jv[i_row, i_b]
+        efc_D = constraint_state.efc_D[i_row, i_b]
+        floss = constraint_state.efc_frictionloss[i_row, i_b]
+        diag = constraint_state.diag[i_row, i_b]
+        coef_0 = efc_D * (0.5 * Jaref**2)
+        coef_1 = efc_D * (jv * Jaref)
+        coef_2 = efc_D * (0.5 * jv**2)
+        bound = diag * floss
+        is_neg0 = Jaref <= -bound
+        is_pos0 = Jaref >= bound
+        cost0 = coef_0
+        if is_neg0 or is_pos0:
+            cost0 = is_neg0 * floss * (-0.5 * bound - Jaref) + is_pos0 * floss * (-0.5 * bound + Jaref)
+        for i in qd.static(range(3)):
+            if i < n_alphas:
+                Jaref_i = Jaref + alphas[i] * jv
+                is_neg = Jaref_i <= -bound
+                is_pos = Jaref_i >= bound
+                coef_0_i, coef_1_i, coef_2_i = coef_0, coef_1, coef_2
+                if is_neg or is_pos:
+                    coef_0_i = is_neg * floss * (-0.5 * bound - Jaref) + is_pos * floss * (-0.5 * bound + Jaref)
+                    coef_1_i = is_neg * (-floss * jv) + is_pos * (floss * jv)
+                    coef_2_i = 0.0
+                terms.c0[i] = coef_0_i - cost0
+                terms.c1[i] = coef_1_i
+                terms.c2[i] = coef_2_i
+    if qd.static(rigid_config.enable_elliptic_friction):
+        if nef <= i_row and i_row < ncone and (i_row - nef) % CONE_DIM == 0:
             cone = constraint_solver._func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
             rows_jv = qd.Vector.zero(gs.qd_float, CONE_DIM)
             for i in qd.static(range(CONE_DIM)):
@@ -252,36 +233,27 @@ def func_row_alpha_terms(
                     terms.c2[i] = 0.5 * d2cost
             if qd.static(rigid_config.enable_signorini_contact):
                 kinks = func_cone_head_kinks(n_alphas, rows_jv, alphas, cone, rigid_config)
-    if qd.static(row_kind in (0, 4)):
-        is_contact_row = True
-        if qd.static(row_kind == 0):
-            is_contact_row = i_row >= ncone
-        if is_contact_row:
-            Jaref = constraint_state.Jaref[i_row, i_b]
-            jv = constraint_state.jv[i_row, i_b]
-            efc_D = constraint_state.efc_D[i_row, i_b]
-            coef_0 = efc_D * (0.5 * Jaref**2)
-            coef_1 = efc_D * (jv * Jaref)
-            coef_2 = efc_D * (0.5 * jv**2)
-            is_active0 = gs.qd_bool(Jaref < 0)
-            for i in qd.static(range(3)):
-                if i < n_alphas:
-                    is_active = gs.qd_bool(Jaref + alphas[i] * jv < 0)
-                    terms.c0[i] = coef_0 * is_active - coef_0 * is_active0
-                    terms.c1[i] = coef_1 * is_active
-                    terms.c2[i] = coef_2 * is_active
+    if i_row >= ncone:
+        Jaref = constraint_state.Jaref[i_row, i_b]
+        jv = constraint_state.jv[i_row, i_b]
+        efc_D = constraint_state.efc_D[i_row, i_b]
+        coef_0 = efc_D * (0.5 * Jaref**2)
+        coef_1 = efc_D * (jv * Jaref)
+        coef_2 = efc_D * (0.5 * jv**2)
+        is_active0 = gs.qd_bool(Jaref < 0)
+        for i in qd.static(range(3)):
+            if i < n_alphas:
+                is_active = gs.qd_bool(Jaref + alphas[i] * jv < 0)
+                terms.c0[i] = coef_0 * is_active - coef_0 * is_active0
+                terms.c1[i] = coef_1 * is_active
+                terms.c2[i] = coef_2 * is_active
     if qd.static(rigid_config.enable_tree_hessian):
         # The slope of the row relative to its value at the start of the search, which the gradient holds (see
         # func_dof_pt0_terms). It vanishes for every row whose regime does not change along the way, where the sum of
         # the slopes themselves would bury that of the cost under its rounding error in fp32.
-        jv_force = gs.qd_float(0.0)
-        for i in qd.static(range(CONE_DIM if row_kind == 3 else 1)):
-            jv_force = jv_force + constraint_state.jv[i_row + i, i_b] * constraint_state.efc_force[i_row + i, i_b]
-        is_shifted = True
-        if qd.static(row_kind == 0):
-            is_shifted = i_row >= ne
+        jv_force = constraint_state.jv[i_row, i_b] * constraint_state.efc_force[i_row, i_b]
         for i in qd.static(range(3)):
-            if i < n_alphas and is_shifted:
+            if i < n_alphas and i_row >= ne:
                 terms.c1[i] = terms.c1[i] + jv_force
     return terms, kinks
 
@@ -357,10 +329,8 @@ def func_dof_pt0_terms(
         # energy is the one of the links whose chain the dof ends
         link_momentum = rigid_info.dofs_inertia_sqrt[i_d, i_b] @ rigid_info.dofs_link_acc[i_d, i_b]
         linear = p * constraint_state.grad[i_d, i_b]
-        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-        diag = dyn_info.dofs.armature[I_d]
-        if qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast):
-            diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
+        has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+        diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
         quad = 0.5 * (link_momentum.norm_sqr() + diag * p**2)
         if qd.static(rigid_config.enable_signorini_contact):
             linear_abs = qd.abs(linear)
@@ -790,111 +760,8 @@ def func_mv_jv_islands_per_env(
 
 
 @qd.func
-def func_row_pt0_sums_by_class_per_env(
-    i_b: int,
-    tid: int,
-    stride: int,
-    ne: int,
-    nef: int,
-    ncone: int,
-    n_rows: int,
-    constraint_state: ConstraintState,
-    rigid_config: qd.template(),
-):
-    """Sum the initialization terms of every stride-th row of each row class of one env, from row tid.
-
-    The terms are those of func_row_pt0_terms, summed class by class over the rows read by index, with the nearest of
-    their regime changes beyond alpha = 0. The env's one island holds every row in row order.
-    """
-    CONE_DIM = qd.static(rigid_config.rows_per_contact)
-    sums_rows = func_row_pt0_terms_zero()
-    kink0 = gs.qd_float(qd.math.inf)
-    i_row = tid
-    while i_row < ne:
-        terms, _kink = func_row_pt0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=1)
-        _func_struct_add(sums_rows, terms)
-        i_row = i_row + stride
-    i_row = ne + tid
-    while i_row < nef:
-        terms, _kink = func_row_pt0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=2)
-        _func_struct_add(sums_rows, terms)
-        i_row = i_row + stride
-    if qd.static(rigid_config.enable_elliptic_friction):
-        i_cone = tid
-        while i_cone < (ncone - nef) // CONE_DIM:
-            terms, kink = func_row_pt0_terms(
-                nef + i_cone * CONE_DIM, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=3
-            )
-            _func_struct_add(sums_rows, terms)
-            kink0 = qd.min(kink0, kink)
-            i_cone = i_cone + stride
-    i_row = ncone + tid
-    while i_row < n_rows:
-        terms, _kink = func_row_pt0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=4)
-        _func_struct_add(sums_rows, terms)
-        i_row = i_row + stride
-    return sums_rows, kink0
-
-
-@qd.func
-def func_row_alpha_sums_by_class_per_env(
-    i_b: int,
-    tid: int,
-    stride: int,
-    n_alphas: int,
-    ne: int,
-    nef: int,
-    ncone: int,
-    n_rows: int,
-    alphas: qd.types.vector(3),
-    constraint_state: ConstraintState,
-    rigid_config: qd.template(),
-):
-    """Sum the candidate terms of every stride-th row of each row class of one env, from row tid.
-
-    The terms are those of func_row_alpha_terms, summed class by class over the rows read by index as in
-    func_row_pt0_sums_by_class_per_env, with the nearest of their regime changes beyond each candidate.
-    """
-    CONE_DIM = qd.static(rigid_config.rows_per_contact)
-    sums_alphas = func_row_alpha_terms_zero()
-    kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
-    i_row = ne + tid
-    while i_row < nef:
-        terms, _kinks = func_row_alpha_terms(
-            i_row, i_b, n_alphas, ne, nef, ncone, alphas, constraint_state, rigid_config, row_kind=2
-        )
-        _func_struct_add(sums_alphas, terms)
-        i_row = i_row + stride
-    if qd.static(rigid_config.enable_elliptic_friction):
-        i_cone = tid
-        while i_cone < (ncone - nef) // CONE_DIM:
-            terms, kinks_row = func_row_alpha_terms(
-                nef + i_cone * CONE_DIM,
-                i_b,
-                n_alphas,
-                ne,
-                nef,
-                ncone,
-                alphas,
-                constraint_state,
-                rigid_config,
-                row_kind=3,
-            )
-            _func_struct_add(sums_alphas, terms)
-            kinks = qd.min(kinks, kinks_row)
-            i_cone = i_cone + stride
-    i_row = ncone + tid
-    while i_row < n_rows:
-        terms, _kinks = func_row_alpha_terms(
-            i_row, i_b, n_alphas, ne, nef, ncone, alphas, constraint_state, rigid_config, row_kind=4
-        )
-        _func_struct_add(sums_alphas, terms)
-        i_row = i_row + stride
-    return sums_alphas, kinks
-
-
-@qd.func
-def func_search_single_island_per_env(
+def func_search_island(
+    i_island: int,
     i_b: int,
     tid: int,
     stride: int,
@@ -906,39 +773,46 @@ def func_search_single_island_per_env(
     rigid_config: qd.template(),
     is_coop: qd.template(),
 ):
-    """Search the step of the one island of an env of a single-island scene and apply it.
+    """Search the step of one island and apply it.
 
-    Lane tid sweeps the dofs and rows tid, tid + stride, ... of the env. Serially one lane holds the env (tid 0, stride
+    Lane tid sweeps the dofs and rows tid, tid + stride, ... of the island. Serially one lane holds it (tid 0, stride
     1). Under is_coop the lanes of the env's block share the sweeps, their sums reduced across the block, and every
-    lane holds the island's search state. The dofs and rows are read by index, the island holding every one of them in
-    order, the CPU skyline path reading the dofs through its reordered list. mv and jv hold M @ search and J @ search
-    on entry.
+    lane holds the island's search state. The CPU skyline path reads the dofs through its reordered list. mv and jv hold
+    M @ search and J @ search on entry.
 
     Returns whether the island moved.
     """
-    n_dofs = constraint_state.search.shape[0]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    i_d_range_start = island_state.dof_range_start[i_island, i_b]
     ne = constraint_state.n_rows_equality[i_b]
     nef = ne + constraint_state.n_rows_frictionloss[i_b]
     ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
         ncone = ncone + constraint_state.n_rows_cone[i_b]
-    n_rows = constraint_state.n_rows[i_b]
+    n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_start + n_rows, i_b)
 
     is_moved = False
-    if constraint_state.island.is_improved[0, i_b]:
+    if constraint_state.island.is_improved[i_island, i_b]:
         sums_dofs = func_dof_pt0_terms_zero()
         i_d_ = tid
         while i_d_ < n_dofs:
-            i_d = i_d_
-            if qd.static(rigid_config.sparse_solve):
-                i_d = island_state.dofs_idx[i_d_, i_b]
+            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
             _func_struct_add(
                 sums_dofs, func_dof_pt0_terms(i_d, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
             )
             i_d_ = i_d_ + stride
-        sums_rows, kink0 = func_row_pt0_sums_by_class_per_env(
-            i_b, tid, stride, ne, nef, ncone, n_rows, constraint_state, rigid_config
-        )
+        sums_rows = func_row_pt0_terms_zero()
+        kink0 = gs.qd_float(qd.math.inf)
+        i_row_ = tid
+        while i_row_ < n_rows:
+            i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
+            terms, kink = func_row_pt0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config)
+            _func_struct_add(sums_rows, terms)
+            kink0 = qd.min(kink0, kink)
+            i_row_ = i_row_ + stride
         if qd.static(is_coop):
             for k in qd.static(sums_dofs.keys):
                 sums_dofs[k] = su.qd_block_sum(sums_dofs[k])
@@ -947,13 +821,23 @@ def func_search_single_island_per_env(
             if qd.static(rigid_config.enable_signorini_contact):
                 kink0 = su.qd_block_min(kink0)
         ls = func_ls_state_empty()
-        func_ls_state_init(ls, sums_dofs, sums_rows, island_state.inertia[0, i_b], kink0, rigid_info, rigid_config)
+        func_ls_state_init(
+            ls, sums_dofs, sums_rows, island_state.inertia[i_island, i_b], kink0, rigid_info, rigid_config
+        )
         # Under is_coop the lanes hold identical state, the block sums handing every lane the same bits, so the
         # rounds are uniform across the block
         while ls.phase < 3:
-            sums_alphas, kinks = func_row_alpha_sums_by_class_per_env(
-                i_b, tid, stride, ls.n_alphas, ne, nef, ncone, n_rows, ls.alphas, constraint_state, rigid_config
-            )
+            sums_alphas = func_row_alpha_terms_zero()
+            kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
+            i_row_ = tid
+            while i_row_ < n_rows:
+                i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
+                terms, kinks_row = func_row_alpha_terms(
+                    i_row, i_b, ls.n_alphas, ne, nef, ncone, ls.alphas, constraint_state, rigid_config
+                )
+                _func_struct_add(sums_alphas, terms)
+                kinks = qd.min(kinks, kinks_row)
+                i_row_ = i_row_ + stride
             if qd.static(is_coop):
                 for k in qd.static(sums_alphas.keys):
                     for i in qd.static(range(3)):
@@ -967,14 +851,12 @@ def func_search_single_island_per_env(
         # A null step converges the island; otherwise its dofs and rows take the step
         if qd.abs(ls.alpha_accepted) < rigid_info.EPS[None]:
             if tid == 0:
-                constraint_state.island.is_improved[0, i_b] = False
+                constraint_state.island.is_improved[i_island, i_b] = False
         else:
             is_moved = True
             i_d_ = tid
             while i_d_ < n_dofs:
-                i_d = i_d_
-                if qd.static(rigid_config.sparse_solve):
-                    i_d = island_state.dofs_idx[i_d_, i_b]
+                i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                 constraint_state.qacc[i_d, i_b] = (
                     constraint_state.qacc[i_d, i_b] + constraint_state.search[i_d, i_b] * ls.alpha_accepted
                 )
@@ -986,81 +868,80 @@ def func_search_single_island_per_env(
                     constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
                     constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
                 i_d_ = i_d_ + stride
-            i_row = tid
-            while i_row < n_rows:
+            i_row_ = tid
+            while i_row_ < n_rows:
+                i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
                 constraint_state.Jaref[i_row, i_b] = (
                     constraint_state.Jaref[i_row, i_b] + constraint_state.jv[i_row, i_b] * ls.alpha_accepted
                 )
-                i_row = i_row + stride
+                i_row_ = i_row_ + stride
         if tid == 0:
-            constraint_state.island.ls_improvement[0, i_b] = ls.improvement
+            constraint_state.island.ls_improvement[i_island, i_b] = ls.improvement
     return is_moved
 
 
 @qd.func
-def func_exit_single_island_per_env(
+def func_exit_island(
+    i_island: int,
     i_b: int,
     tid: int,
-    stride: int,
     island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_coop: qd.template(),
+    n_lanes: qd.template(),
     certify: qd.template(),
 ):
-    """Test the convergence of the one island of an env of a single-island scene, or under certify its warm-start
-    certificate, and set the search direction of its dofs.
+    """Test the convergence of one island, or under certify its warm-start certificate, and set the search direction of
+    its dofs.
 
-    The lanes sweep the dofs as in func_search_single_island_per_env, the exit terms reduced across the block under
-    is_coop, every lane deciding alike.
+    The n_lanes lanes of a block stride over the dofs and reduce the exit terms, every lane deciding alike. A single
+    lane holds the whole island.
 
     Returns whether the island iterates on.
     """
-    n_dofs = constraint_state.search.shape[0]
+    LOG2_N_LANES = qd.static(n_lanes.bit_length() - 1)
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    i_d_range_start = island_state.dof_range_start[i_island, i_b]
     is_improved = False
-    if constraint_state.island.is_improved[0, i_b]:
+    if constraint_state.island.is_improved[i_island, i_b]:
         terms = func_dof_exit_terms_zero()
         i_d_ = tid
         while i_d_ < n_dofs:
-            i_d = i_d_
-            if qd.static(rigid_config.sparse_solve):
-                i_d = island_state.dofs_idx[i_d_, i_b]
+            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
             _func_struct_add(terms, func_dof_exit_terms(i_d, i_b, constraint_state, rigid_config))
-            i_d_ = i_d_ + stride
-        if qd.static(is_coop):
-            # The Hager-Zhang terms are unused under Newton or certify, see func_dof_exit_terms
-            EXIT_KEYS = qd.static(
-                ("grad_sq", "descent", "d_dot_dgrad", "dgrad_dot_dMgrad", "dgrad_dot_Mgrad", "d_dot_grad", "d_sq")
-                if rigid_config.solver_type == gs.constraint_solver.CG and not certify
-                else ("grad_sq", "descent")
-            )
-            for k in qd.static(EXIT_KEYS):
-                terms[k] = su.qd_block_sum(terms[k])
-        inertia = island_state.inertia[0, i_b]
+            i_d_ = i_d_ + n_lanes
+        # The Hager-Zhang terms are unused under Newton or certify, see func_dof_exit_terms
+        EXIT_KEYS = qd.static(
+            ("grad_sq", "descent", "d_dot_dgrad", "dgrad_dot_dMgrad", "dgrad_dot_Mgrad", "d_dot_grad", "d_sq")
+            if rigid_config.solver_type == gs.constraint_solver.CG and not certify
+            else ("grad_sq", "descent")
+        )
+        for k in qd.static(EXIT_KEYS):
+            terms[k] = su.qd_block_sum(terms[k], LOG2_N_LANES)
+        inertia = island_state.inertia[i_island, i_b]
         cg_beta = gs.qd_float(0.0)
         if qd.static(certify):
             is_improved = not func_certify_decision(terms, inertia, rigid_info, rigid_config)
         else:
             is_improved, cg_beta = func_exit_decision(
-                terms, constraint_state.island.ls_improvement[0, i_b], inertia, rigid_info, rigid_config
+                terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
             )
         if tid == 0:
-            constraint_state.island.is_improved[0, i_b] = is_improved
+            constraint_state.island.is_improved[i_island, i_b] = is_improved
         if is_improved:
             if qd.static(not certify):
                 i_d_ = tid
                 while i_d_ < n_dofs:
-                    i_d = i_d_
-                    if qd.static(rigid_config.sparse_solve):
-                        i_d = island_state.dofs_idx[i_d_, i_b]
+                    i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                         constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
                     else:
                         constraint_state.search[i_d, i_b] = (
                             -constraint_state.Mgrad[i_d, i_b] + cg_beta * constraint_state.search[i_d, i_b]
                         )
-                    i_d_ = i_d_ + stride
+                    i_d_ = i_d_ + n_lanes
     return is_improved
 
 
@@ -1076,108 +957,32 @@ def func_linesearch_islands_serial_per_env(
 ):
     """Line search of every island of one env by a single thread, then the step applied.
 
-    mv and jv are formed over the islands still moving, then each of them is searched in turn, its state in registers,
-    its sums and evaluations sweeping its own dofs and rows through the island-ordered dofs_idx / rows_idx lists. A
-    single-island scene forms them over the env, and func_search_single_island_per_env searches its one island by index.
+    mv and jv are formed over the islands still moving, then func_search_island searches each of them in turn.
 
     Returns whether any island moved.
     """
-    n_islands = island_state.n_islands[i_b]
-    ne = constraint_state.n_rows_equality[i_b]
-    nef = ne + constraint_state.n_rows_frictionloss[i_b]
-    ncone = nef
-    if qd.static(rigid_config.enable_elliptic_friction):
-        ncone = ncone + constraint_state.n_rows_cone[i_b]
-
-    is_moved = False
-    if qd.static(rigid_config.is_single_island):
-        if qd.static(rigid_config.sparse_solve or rigid_config.enable_tree_hessian):
-            func_mv_jv_islands_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
-        else:
-            func_mv_jv_dense_per_env(i_b, constraint_state, rigid_info)
-        is_moved = func_search_single_island_per_env(
-            i_b, 0, 1, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, is_coop=False
-        )
+    if qd.static(
+        rigid_config.is_single_island and not rigid_config.sparse_solve and not rigid_config.enable_tree_hessian
+    ):
+        func_mv_jv_dense_per_env(i_b, constraint_state, rigid_info)
     else:
         func_mv_jv_islands_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
-        for i_island in range(n_islands):
-            if constraint_state.island.is_improved[i_island, i_b]:
-                i_d_start = island_state.dof_slices.start[i_island, i_b]
-                i_d_end = i_d_start + island_state.dof_slices.n_items[i_island, i_b]
-                i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
-                i_row_end = i_row_start + constraint_state.island.row_slices.n_items[i_island, i_b]
-                i_d_range_start = island_state.dof_range_start[i_island, i_b]
-                i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
-                sums_dofs = func_dof_pt0_terms_zero()
-                for i_d_ in range(i_d_end - i_d_start):
-                    i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
-                    _func_struct_add(
-                        sums_dofs,
-                        func_dof_pt0_terms(i_d, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config),
-                    )
-                sums_rows = func_row_pt0_terms_zero()
-                kink0 = gs.qd_float(qd.math.inf)
-                for i_row_ in range(i_row_end - i_row_start):
-                    i_row = func_list_item(
-                        constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
-                    )
-                    terms, kink = func_row_pt0_terms(
-                        i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
-                    )
-                    _func_struct_add(sums_rows, terms)
-                    kink0 = qd.min(kink0, kink)
-                ls = func_ls_state_empty()
-                func_ls_state_init(
-                    ls, sums_dofs, sums_rows, island_state.inertia[i_island, i_b], kink0, rigid_info, rigid_config
-                )
-                while ls.phase < 3:
-                    sums_alphas = func_row_alpha_terms_zero()
-                    kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
-                    for i_row_ in range(i_row_end - i_row_start):
-                        i_row = func_list_item(
-                            constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
-                        )
-                        terms, kinks_row = func_row_alpha_terms(
-                            i_row,
-                            i_b,
-                            ls.n_alphas,
-                            ne,
-                            nef,
-                            ncone,
-                            ls.alphas,
-                            constraint_state,
-                            rigid_config,
-                            row_kind=0,
-                        )
-                        _func_struct_add(sums_alphas, terms)
-                        kinks = qd.min(kinks, kinks_row)
-                    func_ls_state_advance(ls, sums_alphas, kinks, rigid_info)
-                # A null step converges the island; otherwise its dofs and rows take the step
-                if qd.abs(ls.alpha_accepted) < rigid_info.EPS[None]:
-                    ls.alpha_accepted = 0.0
-                    constraint_state.island.is_improved[i_island, i_b] = False
-                else:
-                    is_moved = True
-                    for i_d_ in range(i_d_end - i_d_start):
-                        i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
-                        constraint_state.qacc[i_d, i_b] = (
-                            constraint_state.qacc[i_d, i_b] + constraint_state.search[i_d, i_b] * ls.alpha_accepted
-                        )
-                        if qd.static(not rigid_config.enable_tree_hessian):
-                            constraint_state.Ma[i_d, i_b] = (
-                                constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * ls.alpha_accepted
-                            )
-                        if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
-                            constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
-                            constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
-                    for i_row_ in range(i_row_end - i_row_start):
-                        i_row = func_list_item(
-                            constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
-                        )
-                        constraint_state.Jaref[i_row, i_b] = (
-                            constraint_state.Jaref[i_row, i_b] + constraint_state.jv[i_row, i_b] * ls.alpha_accepted
-                        )
-                constraint_state.island.ls_improvement[i_island, i_b] = ls.improvement
+    is_moved = False
+    for i_island in range(island_state.n_islands[i_b]):
+        if func_search_island(
+            i_island,
+            i_b,
+            0,
+            1,
+            dyn_state,
+            island_state,
+            constraint_state,
+            dyn_info,
+            rigid_info,
+            rigid_config,
+            is_coop=False,
+        ):
+            is_moved = True
     return is_moved
 
 
@@ -1192,48 +997,22 @@ def func_exit_islands_serial_per_env(
 ):
     """Convergence test, or under certify the warm-start certificate, of every awake island of one env, serially.
 
-    Each island's exit terms are summed over its own dofs, then the search direction of the dofs of every island that
-    iterates on is set. A single-island scene tests its one island by index (func_exit_single_island_per_env).
-
-    Returns whether any island does.
+    Returns whether any island iterates on, see func_exit_island.
     """
-    n_islands = island_state.n_islands[i_b]
     is_improved_any = False
-    if qd.static(rigid_config.is_single_island):
-        is_improved_any = func_exit_single_island_per_env(
-            i_b, 0, 1, island_state, constraint_state, rigid_info, rigid_config, is_coop=False, certify=certify
-        )
-    else:
-        for i_island in range(n_islands):
-            if constraint_state.island.is_improved[i_island, i_b]:
-                i_d_start = island_state.dof_slices.start[i_island, i_b]
-                i_d_end = i_d_start + island_state.dof_slices.n_items[i_island, i_b]
-                i_d_range_start = island_state.dof_range_start[i_island, i_b]
-                terms = func_dof_exit_terms_zero()
-                for i_d_ in range(i_d_end - i_d_start):
-                    i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
-                    _func_struct_add(terms, func_dof_exit_terms(i_d, i_b, constraint_state, rigid_config))
-                inertia = island_state.inertia[i_island, i_b]
-                is_improved = False
-                cg_beta = gs.qd_float(0.0)
-                if qd.static(certify):
-                    is_improved = not func_certify_decision(terms, inertia, rigid_info, rigid_config)
-                else:
-                    is_improved, cg_beta = func_exit_decision(
-                        terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
-                    )
-                constraint_state.island.is_improved[i_island, i_b] = is_improved
-                if is_improved:
-                    is_improved_any = True
-                    if qd.static(not certify):
-                        for i_d_ in range(i_d_end - i_d_start):
-                            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
-                            if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
-                                constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
-                            else:
-                                constraint_state.search[i_d, i_b] = (
-                                    -constraint_state.Mgrad[i_d, i_b] + cg_beta * constraint_state.search[i_d, i_b]
-                                )
+    for i_island in range(island_state.n_islands[i_b]):
+        if func_exit_island(
+            i_island,
+            i_b,
+            0,
+            island_state,
+            constraint_state,
+            rigid_info,
+            rigid_config,
+            n_lanes=1,
+            certify=certify,
+        ):
+            is_improved_any = True
     return is_improved_any
 
 
@@ -1243,46 +1022,65 @@ def func_exit_islands_serial_per_env(
 
 
 @qd.func
-def func_mv_jv_coop_per_env(
+def func_mv_jv_coop(
     i_b: int,
     tid: int,
+    i_island_start: int,
+    n_islands: int,
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Form mv = M @ search over the dofs and jv = J @ search over the rows of one env, by the lanes of its warp.
+    """Form mv = M @ search and jv = J @ search over consecutive islands of one env, by the lanes of its warp.
 
-    Under enable_tree_hessian the lanes update the acceleration of the links instead of mv, one island each.
+    The islands are n_islands from i_island_start on, one at least. Under enable_tree_hessian the lanes update the
+    acceleration of the links instead of mv, one island each.
     """
     BLOCK_DIM = qd.static(32)
-    n_dofs = constraint_state.search.shape[0]
-    n_rows = constraint_state.n_rows[i_b]
+    i_island_last = i_island_start + n_islands - 1
     if qd.static(rigid_config.enable_tree_hessian):
-        n_islands = island_state.n_islands[i_b]
         for i_chunk_ in range((n_islands + BLOCK_DIM - 1) // BLOCK_DIM):
-            i_island = i_chunk_ * BLOCK_DIM + tid
-            if i_island < n_islands:
+            i_island = i_island_start + i_chunk_ * BLOCK_DIM + tid
+            if i_island <= i_island_last:
                 if constraint_state.island.is_improved[i_island, i_b]:
                     constraint_solver.func_update_island_acc(
                         i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info
                     )
         su.qd_warp_sync(rigid_config.backend)
     else:
-        i_d = tid
-        while i_d < n_dofs:
+        i_d_start = island_state.dof_slices.start[i_island_start, i_b]
+        i_d_end = (
+            island_state.dof_slices.start[i_island_last, i_b] + island_state.dof_slices.n_items[i_island_last, i_b]
+        )
+        # The dofs of several islands come in list order, and those of a lone one may be read by offset
+        i_d_range_start = -1
+        if n_islands == 1:
+            i_d_range_start = island_state.dof_range_start[i_island_start, i_b]
+        i_d_ = tid
+        while i_d_ < i_d_end - i_d_start:
+            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
             mv = gs.qd_float(0.0)
             for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
                 mv = mv + rigid_info.mass_mat[i_d, j_d, i_b] * constraint_state.search[j_d, i_b]
             constraint_state.mv[i_d, i_b] = mv
-            i_d = i_d + BLOCK_DIM
-    i_row = tid
-    while i_row < n_rows:
+            i_d_ = i_d_ + BLOCK_DIM
+    i_row_start = constraint_state.island.row_slices.start[i_island_start, i_b]
+    i_row_end = (
+        constraint_state.island.row_slices.start[i_island_last, i_b]
+        + constraint_state.island.row_slices.n_items[i_island_last, i_b]
+    )
+    i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
+    if n_islands > 1:
+        i_row_range_start = -1
+    i_row_ = tid
+    while i_row_ < i_row_end - i_row_start:
+        i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
         constraint_state.jv[i_row, i_b] = constraint_solver.func_row_dot(
             i_row, i_b, 0.0, constraint_state.search, constraint_state, rigid_info, rigid_config
         )
-        i_row = i_row + BLOCK_DIM
+        i_row_ = i_row_ + BLOCK_DIM
     su.qd_warp_sync(rigid_config.backend)
 
 
@@ -1328,7 +1126,7 @@ def func_linesearch_islands_coop_per_env(
     ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
         ncone = ncone + constraint_state.n_rows_cone[i_b]
-    func_mv_jv_coop_per_env(i_b, tid, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    func_mv_jv_coop(i_b, tid, 0, n_islands, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
 
     is_moved = False
     for i_chunk_ in range((n_islands + BLOCK_DIM - 1) // BLOCK_DIM):
@@ -1402,9 +1200,7 @@ def func_linesearch_islands_coop_per_env(
                         j_row = func_list_item(
                             constraint_state.island.rows_idx, j_row_, j_row_start, j_row_range_start, i_b
                         )
-                        terms, kink = func_row_pt0_terms(
-                            j_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
-                        )
+                        terms, kink = func_row_pt0_terms(j_row, i_b, ne, nef, ncone, constraint_state, rigid_config)
                         _func_struct_add(sums_rows_island, terms)
                         kink0_island = qd.min(kink0_island, kink)
                         j_row_ = j_row_ + BLOCK_DIM
@@ -1453,7 +1249,7 @@ def func_linesearch_islands_coop_per_env(
                         j_island_ = constraint_state.island.rows_island_idx[i_row, i_b] - i_island_start
                     if constraint_state.island.is_improved[i_island_start + j_island_, i_b]:
                         terms_rows, kink0_row = func_row_pt0_terms(
-                            i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
+                            i_row, i_b, ne, nef, ncone, constraint_state, rigid_config
                         )
                 j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
                 for i, k in qd.static(enumerate(terms_rows.keys)):
@@ -1522,7 +1318,6 @@ def func_linesearch_islands_coop_per_env(
                                 alphas_island,
                                 constraint_state,
                                 rigid_config,
-                                row_kind=0,
                             )
                             _func_struct_add(sums_alphas_island, terms)
                             kinks_island = qd.min(kinks_island, kinks_row)
@@ -1565,7 +1360,6 @@ def func_linesearch_islands_coop_per_env(
                                 alphas_island,
                                 constraint_state,
                                 rigid_config,
-                                row_kind=0,
                             )
                     j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
                     for j, k in qd.static(enumerate(terms.keys)):
