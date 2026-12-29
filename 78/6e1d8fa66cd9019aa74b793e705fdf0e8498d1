@@ -1,0 +1,27 @@
+genesis/constants.py
+  s_2c23854b53b906::t_c1d81655901797 86-89
+genesis/engine/solvers/rigid/abd/misc.py
+  s_2c23854b53b906::t_9abc3177aaa2d8 908
+genesis/utils/mjcf.py
+  s_2c23854b53b906::t_b03ac01187dee3 18,1055
+genesis/utils/urdf.py
+  s_2c23854b53b906::t_b74dc33946da11 13,517
+tests/rigid/test_constraints.py
+  s_2c23854b53b906::t_05708a330299cd 16,18-20,33-34,40-46,49-57,61-70,73-81,83-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "786e1d8fa66cd9019aa74b793e705fdf0e8498d1",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
