@@ -640,6 +640,14 @@ def func_ls_state_advance(
 
 
 @qd.func
+def func_exit_criteria(grad_sq: float, improvement: float, tol_scaled: float):
+    """Criteria of the convergence test that need no Newton direction: a flat gradient and a stalled line search."""
+    is_flat = qd.sqrt(grad_sq) <= tol_scaled
+    is_stalled = improvement > 0.0 and improvement < tol_scaled
+    return is_flat, is_stalled
+
+
+@qd.func
 def func_exit_decision(
     terms: qd.template(), improvement: float, inertia: float, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
@@ -649,10 +657,8 @@ def func_exit_decision(
     descent grad . Mgrad must stay above the tolerance. For CG it also returns the Hager-Zhang conjugate coefficient.
     """
     tol_scaled = inertia * rigid_info.tolerance[None]
-    grad_norm = qd.sqrt(terms.grad_sq)
     descent = terms.descent
-    is_flat = grad_norm <= tol_scaled
-    is_stalled = improvement > 0.0 and improvement < tol_scaled
+    is_flat, is_stalled = func_exit_criteria(terms.grad_sq, improvement, tol_scaled)
     is_improved = not (is_flat or is_stalled)
     if qd.static(rigid_config.enable_signorini_contact):
         is_improved = not (is_flat and 0.5 * descent <= tol_scaled)
@@ -668,6 +674,7 @@ def func_exit_decision(
             beta_hz = (
                 terms.dgrad_dot_Mgrad - 2.0 * (terms.dgrad_dot_dMgrad / d_dot_dgrad) * terms.d_dot_grad
             ) / d_dot_dgrad
+            grad_norm = qd.sqrt(terms.grad_sq)
             eta_k = -1.0 / qd.max(rigid_info.EPS[None], qd.sqrt(terms.d_sq) * qd.min(gs.qd_float(0.01), grad_norm))
             cg_beta = qd.max(eta_k, beta_hz)
     return is_improved, cg_beta
@@ -956,7 +963,7 @@ def func_exit_island_before_factor(
     rigid_config: qd.template(),
     n_lanes: qd.template(),
 ) -> bool:
-    """Stop one island that converged on a criterion of func_exit_decision which needs no Newton direction.
+    """Stop one island that converged on a criterion which needs no Newton direction (see func_exit_criteria).
 
     Most islands stop on a flat gradient or a stalled line search, and testing these first spares them the factorization
     of a Hessian that nothing else reads. The n_lanes lanes of a subgroup stride over the dofs.
@@ -977,8 +984,10 @@ def func_exit_island_before_factor(
                 grad_sq = grad_sq + constraint_state.grad[i_d, i_b] ** 2
         grad_sq = su.qd_block_sum(grad_sq, LOG2_N_LANES)
         tol_scaled = island_state.inertia[i_island, i_b] * rigid_info.tolerance[None]
-        improvement = constraint_state.island.ls_improvement[i_island, i_b]
-        is_improved = not (qd.sqrt(grad_sq) <= tol_scaled or (improvement > 0.0 and improvement < tol_scaled))
+        is_flat, is_stalled = func_exit_criteria(
+            grad_sq, constraint_state.island.ls_improvement[i_island, i_b], tol_scaled
+        )
+        is_improved = not (is_flat or is_stalled)
         # Every lane reads is_improved to enter, before the first one clears it
         qd.simt.block.sync()
         if tid == 0 and not is_improved:
