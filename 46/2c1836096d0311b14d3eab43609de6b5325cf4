@@ -1,0 +1,27 @@
+genesis/engine/sensors/base_sensor.py
+  s_4b12fa100f1679::t_abcb5ce159c99a 2560,2577,2594,2611
+  s_4b12fa100f1679::t_60d94c7d205fb5 288-289,2565-2566,2582-2583,2592,2599-2600,2616-2617
+  s_4b12fa100f1679::t_2aa2cb4a1d74f3 2557-2559,2561-2564,2567-2569,2574-2576,2578-2581,2584-2586,2591,2593,2595-2598,2601-2603,2608-2610,2612-2615,2618-2620
+tests/sensors/test_api.py
+  s_4b12fa100f1679::t_60d94c7d205fb5 723-725
+tests/sensors/test_camera.py
+  s_4b12fa100f1679::t_abcb5ce159c99a 709,719
+genesis/options/sensors/camera.py
+  s_4b12fa100f1679::t_2aa2cb4a1d74f3 140,144,152-153,164-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "462c1836096d0311b14d3eab43609de6b5325cf4",
+  "prompts": {},
+  "sessions": {
+    "s_4b12fa100f1679": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d311a5c9-4244-4a1e-8149-df3349f0efe2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

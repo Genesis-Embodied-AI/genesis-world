@@ -1,0 +1,19 @@
+genesis/utils/raycast_qd.py
+  s_548da6a48b83dd::t_5bdea897192317 434-435,450-452,468-469
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "12794a5e658182cc91984479dad7cd41384f176b",
+  "prompts": {},
+  "sessions": {
+    "s_548da6a48b83dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b36da20-c5ff-460d-8a5e-e6b9d42068f0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
