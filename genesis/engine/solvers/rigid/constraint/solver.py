@@ -12,9 +12,10 @@ import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.abd.forward_dynamics import (
     func_add_tree_bias_force,
     func_dof_diag,
-    func_dof_motion,
-    func_eliminate_dof,
+    func_eliminate_tree,
     func_link_last_dof,
+    func_parent_acc,
+    func_pass_link_force,
     func_solve_mass_per_env,
     func_solve_tree,
     func_vel_at_point,
@@ -206,6 +207,7 @@ class ConstraintSolver:
                 "cooperative": config.enable_constraint_env_first,
                 "jacobian": config.enable_cooperative_constraint_kernels or is_env_by_env,
                 "serial": is_env_by_env,
+                "direction": is_env_by_env if is_tree_only else config.enable_constraint_env_first,
                 ConstraintState.nt_H_cone_free_diag: True,
             },
             # The noslip columns hold the environments (see noslip_MinvJT), stored first along with the rows
@@ -976,11 +978,12 @@ def _func_add_contact_row(
             direction_ang = direction_ang_a if i_la > i_lb else direction_ang_b
             jac = sign * (cdof_vel.dot(lin_dir) + cdof_ang.dot(direction_ang))
             jac_qvel = jac_qvel + jac * dyn_state.dofs.vel[i_d, i_b]
-            constraint_state.jac[i_row, i_d, i_b] = jac
-
-            n_dofs_row = _func_append_relevant_dof(
-                i_row, i_d, i_b, n_dofs_row, dedup=False, constraint_state=constraint_state
-            )
+            # Keep the dot product in the same order even when the solve uses the two link forces directly.
+            if qd.static(not rigid_config.use_link_contact_rows):
+                constraint_state.jac[i_row, i_d, i_b] = jac
+                n_dofs_row = _func_append_relevant_dof(
+                    i_row, i_d, i_b, n_dofs_row, dedup=False, constraint_state=constraint_state
+                )
 
         i_pl = dyn_info.links.parent_idx[I_l]
         if i_la > i_lb:
@@ -989,7 +992,8 @@ def _func_add_contact_row(
             i_lb = i_pl
 
     constraint_state.jac_n_dofs[i_row, i_b] = n_dofs_row
-    _func_sort_relevant_dofs_descending(i_row, i_b, n_dofs_row, constraint_state, rigid_config)
+    if qd.static(not rigid_config.use_link_contact_rows):
+        _func_sort_relevant_dofs_descending(i_row, i_b, n_dofs_row, constraint_state, rigid_config)
 
     _func_write_contact_row_params(
         i_row, i_row_, i_b, invweight, jac_qvel, contact, constraint_state, rigid_info, rigid_config
@@ -2243,11 +2247,20 @@ def func_compute_envelope_per_island(
 
 
 @qd.func
+def _func_apply_link_inertia(i_d: int, i_b: int, rigid_info: RigidInfo):
+    """Start the force sum of one dof with the inertia force of the links it carries."""
+    link_momentum = qd.Vector.zero(gs.qd_float, 6)
+    if rigid_info.dofs_has_link_inertia[i_d]:
+        tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+        link_momentum = tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b]
+        rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
+    return link_momentum
+
+
+@qd.func
 def func_solve_island_trees(
     i_island: int,
     i_b: int,
-    rhs: qd.Tensor,
-    out: qd.Tensor,
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
@@ -2257,7 +2270,7 @@ def func_solve_island_trees(
 ):
     """Solve the linear system of the Hessian of one island, factored anew along its kinematic trees.
 
-    It solves H @ out = rhs, which gives the Newton direction where rhs is the gradient.
+    It solves H @ Mgrad = grad for the Newton direction.
 
     Without the coupling of the links that a row acts on, this Hessian has the structure of the mass matrix, so the
     articulated-body algorithm (ABA) factors it as well. This factor solves the system by itself where no active row
@@ -2267,18 +2280,24 @@ def func_solve_island_trees(
     # The largest block of coupled rows, a pyramid having none
     CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
     has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+    i_t_start = island_state.tree_slices.start[i_island, i_b]
+    n_trees = island_state.tree_slices.n_items[i_island, i_b]
     i_d_start = island_state.dof_slices.start[i_island, i_b]
     n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    i_d_range_start = island_state.dof_range_start[i_island, i_b]
     nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
     ncone = nef + constraint_state.n_rows_cone[i_b]
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+    i_row_end = i_row_start + n_rows
+    i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
 
     for i_d_ in range(n_dofs):
-        i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        out[i_d, i_b] = 0.0
-        constraint_state.cg_grad_prev[i_d, i_b] = rhs[i_d, i_b]
-        rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+        i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
+        constraint_state.Mgrad[i_d, i_b] = 0.0
+        constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
+        if rigid_info.dofs_has_link_inertia[i_d]:
+            rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
         rigid_info.dofs_aba_pivot[i_d, i_b] = diag
 
@@ -2287,7 +2306,7 @@ def func_solve_island_trees(
     is_coupled = False
     has_dof_row = False
     for i_row_ in range(n_rows):
-        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+        i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
         efc_D = constraint_state.efc_D[i_row, i_b]
         n_rows_added = 0
         if constraint_state.is_active[i_row, i_b]:
@@ -2330,122 +2349,129 @@ def func_solve_island_trees(
                         rigid_info.dofs_aba_pivot[i_d, i_b] + efc_D * constraint_state.jac[i_row, i_d, i_b] ** 2
                     )
 
-    for i_d_ in range(n_dofs):
-        i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
-        i_t = rigid_info.links_tree_idx[i_l_tree]
-        if rigid_info.trees_dof_start[i_t] == i_d_tree:
-            n_dofs_tree = rigid_info.trees_n_dofs[i_t]
-            for j_d_ in range(n_dofs_tree):
-                i_d = i_d_tree + n_dofs_tree - 1 - j_d_
-                func_eliminate_dof(i_d, i_b, rigid_info.dofs_aba_pivot[i_d, i_b], dyn_state, rigid_info)
+    for i_t_ in range(n_trees):
+        i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
+        func_eliminate_tree(
+            i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_mass=False, implicit_damping=False
+        )
 
     rz_init = gs.qd_float(0.0)
     rz_prev = gs.qd_float(0.0)
     # In exact arithmetic the conjugate gradient ends within as many iterations as there are dofs
     for i_iter in range(n_dofs):
         rz = gs.qd_float(0.0)
-        for i_d_ in range(n_dofs):
-            i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-            i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
-            i_t = rigid_info.links_tree_idx[i_l_tree]
-            if rigid_info.trees_dof_start[i_t] == i_d_tree:
-                rz = rz + func_solve_tree(
-                    i_t,
-                    i_b,
-                    constraint_state.cg_grad_prev,
-                    constraint_state.cg_Mgrad_prev,
-                    dyn_state,
-                    rigid_info,
-                    has_link_force=False,
-                )
+        for i_t_ in range(n_trees):
+            i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
+            rz = rz + func_solve_tree(
+                i_t,
+                i_b,
+                constraint_state.cg_grad_prev,
+                constraint_state.cg_Mgrad_prev,
+                dyn_state,
+                rigid_info,
+                has_link_force=False,
+            )
         if not is_coupled:
             for i_d_ in range(n_dofs):
-                i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
-                out[i_d, i_b] = constraint_state.cg_Mgrad_prev[i_d, i_b]
+                i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
+                constraint_state.Mgrad[i_d, i_b] = constraint_state.cg_Mgrad_prev[i_d, i_b]
             break
         if i_iter == 0:
             rz_init = rz
         # A tighter tolerance costs more than the Newton iterations it saves, the gradient being exact
         if rz <= rigid_info.pcg_tolerance[None] ** 2 * rz_init:
             break
-        # The direction is that of the conjugate gradient here, before the exit test sets it from out
+        # The direction is that of the conjugate gradient here, before the exit test sets it from Mgrad
         beta = gs.qd_float(0.0)
         if i_iter > 0:
             beta = rz / rz_prev
         rz_prev = rz
         for i_d_ in range(n_dofs):
-            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
             search = constraint_state.cg_Mgrad_prev[i_d, i_b]
             if i_iter > 0:
                 search = search + beta * constraint_state.search[i_d, i_b]
             constraint_state.search[i_d, i_b] = search
-        func_update_island_acc(i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info)
+        # On the first iteration the search direction is the preconditioner solve, whose forward sweep just
+        # wrote these accelerations. Later searches add a multiple of the previous direction.
+        if i_iter > 0:
+            func_update_island_acc(i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info)
 
         # The product of the Hessian with the direction goes through the forces and accelerations of the links: the mass
         # matrix, every active row and the coupled block of every middle-zone elliptic cone. The curvature along the
         # direction is a sum of squares there, and the forces reach the dofs once scaled by the step it gives.
         p_dot_Hp = gs.qd_float(0.0)
         for i_d_ in range(n_dofs):
-            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
-            tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
-            link_momentum = tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b]
-            rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
+            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
+            link_momentum = _func_apply_link_inertia(i_d, i_b, rigid_info)
             diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
             p_dot_Hp = p_dot_Hp + link_momentum.norm_sqr() + diag * constraint_state.search[i_d, i_b] ** 2
         for i_row_ in range(n_rows):
-            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
-            jv = func_row_dot(i_row, i_b, 0.0, constraint_state.search, constraint_state, rigid_info, rigid_config)
-            constraint_state.jv[i_row, i_b] = jv
-            # A row outside of the middle zone is a block of one row, like in the factor
-            i_row_head = i_row
+            i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
+            # Only an active scalar row or the head of a middle-zone cone contributes. The latter uses all
+            # of its rows together, in the same order as in the factor above.
             n_rows_added = 0
+            cone_H = qd.Vector.zero(gs.qd_float, CONE_DIM * (CONE_DIM + 1) // 2)
             if constraint_state.is_active[i_row, i_b]:
                 n_rows_added = 1
-            block_force = qd.Vector.zero(gs.qd_float, CONE_DIM)
-            block_force[0] = constraint_state.efc_D[i_row, i_b] * jv
-            block_curvature = block_force[0] * jv * n_rows_added
-            if qd.static(rigid_config.enable_elliptic_friction):
-                # The rows of a cone follow each other, the last one adding the block once the others gave their product
-                if i_row >= nef and i_row < ncone and (i_row - nef) % CONE_DIM == CONE_DIM - 1:
-                    i_row_cone = i_row - (CONE_DIM - 1)
-                    cone = _func_cone_head_load(i_row_cone, i_b, constraint_state, rigid_config)
+            elif qd.static(rigid_config.enable_elliptic_friction):
+                if i_row >= nef and i_row < ncone and (i_row - nef) % CONE_DIM == 0:
+                    cone = _func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
                     zone, N, T = _func_cone_zone(cone.jaref, cone, rigid_config)
                     if zone == 2:
-                        i_row_head = i_row_cone
                         n_rows_added = CONE_DIM
                         _force, _cost, cone_H = _func_cone_middle(cone.jaref, N, T, cone, rigid_config)
+            if n_rows_added > 0:
+                rows_jv = qd.Vector.zero(gs.qd_float, CONE_DIM)
+                for j_row_ in range(n_rows_added):
+                    j_row = i_row + j_row_
+                    rows_jv[j_row_] = func_row_dot(
+                        j_row,
+                        i_b,
+                        offset=0.0,
+                        x=constraint_state.search,
+                        constraint_state=constraint_state,
+                        rigid_info=rigid_info,
+                        rigid_config=rigid_config,
+                    )
+                block_force = qd.Vector.zero(gs.qd_float, CONE_DIM)
+                block_force[0] = constraint_state.efc_D[i_row, i_b] * rows_jv[0]
+                block_curvature = block_force[0] * rows_jv[0]
+                if qd.static(rigid_config.enable_elliptic_friction):
+                    if n_rows_added == CONE_DIM:
                         block_curvature = 0.0
                         for i in qd.static(range(CONE_DIM)):
                             block_force[i] = 0.0
                             for j in qd.static(range(CONE_DIM)):
                                 cone_H_ij = cone_H[qd.static(_tri_idx(min(i, j), max(i, j), CONE_DIM))]
-                                block_force[i] = block_force[i] + cone_H_ij * constraint_state.jv[i_row_cone + j, i_b]
-                            jv_i = constraint_state.jv[i_row_cone + i, i_b]
-                            block_curvature = block_curvature + block_force[i] * jv_i
-            p_dot_Hp = p_dot_Hp + block_curvature
-            links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
-            for i_side in qd.static(range(2)):
-                i_d = links_dof_idx[i_side]
-                if i_d >= 0:
-                    force = rigid_info.dofs_link_force[i_d, i_b]
-                    for j_row_ in qd.static(range(CONE_DIM)):
-                        if j_row_ < n_rows_added:
-                            row_force = constraint_state.rows_force[i_row_head + j_row_, i_b][i_side, :]
-                            force = force + block_force[j_row_] * row_force
-                    rigid_info.dofs_link_force[i_d, i_b] = force
+                                block_force[i] = block_force[i] + cone_H_ij * rows_jv[j]
+                            block_curvature = block_curvature + block_force[i] * rows_jv[i]
+                p_dot_Hp = p_dot_Hp + block_curvature
+                links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+                if links_dof_idx[0] < 0 and links_dof_idx[1] < 0:
+                    constraint_state.jv[i_row, i_b] = rows_jv[0]
+                for i_side in qd.static(range(2)):
+                    i_d = links_dof_idx[i_side]
+                    if i_d >= 0:
+                        force = rigid_info.dofs_link_force[i_d, i_b]
+                        for j_row_ in qd.static(range(CONE_DIM)):
+                            if j_row_ < n_rows_added:
+                                row_force = constraint_state.rows_force[i_row + j_row_, i_b][i_side, :]
+                                force = force + block_force[j_row_] * row_force
+                        rigid_info.dofs_link_force[i_d, i_b] = force
         alpha = rz / p_dot_Hp
 
         for i_d_ in range(n_dofs):
-            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
             step = alpha * constraint_state.search[i_d, i_b]
-            out[i_d, i_b] = out[i_d, i_b] + step
+            constraint_state.Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b] + step
             diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
             constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.cg_grad_prev[i_d, i_b] - diag * step
-            rigid_info.dofs_link_force[i_d, i_b] = -alpha * rigid_info.dofs_link_force[i_d, i_b]
+            if rigid_info.dofs_has_link_inertia[i_d]:
+                rigid_info.dofs_link_force[i_d, i_b] = -alpha * rigid_info.dofs_link_force[i_d, i_b]
         if has_dof_row:
             for i_row_ in range(n_rows):
-                i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+                i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
                 links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
                 if constraint_state.is_active[i_row, i_b] and links_dof_idx[0] < 0 and links_dof_idx[1] < 0:
                     efc_force = alpha * constraint_state.efc_D[i_row, i_b] * constraint_state.jv[i_row, i_b]
@@ -2470,15 +2496,14 @@ def func_solve_islands_trees(
 
     See func_solve_island_trees.
     """
-    qd.loop_config(name="solve_islands_trees")
+    # Each lane solves a whole island. Small blocks distribute the long chains across more multiprocessors.
+    qd.loop_config(name="solve_islands_trees", block_dim=32)
     for i_island, i_b in qd.ndrange(*constraint_state.island.is_improved.shape):
         if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
             if constraint_state.island.is_improved[i_island, i_b] and constraint_state.island.is_tree[i_island, i_b]:
                 func_solve_island_trees(
                     i_island,
                     i_b,
-                    constraint_state.grad,
-                    constraint_state.Mgrad,
                     dyn_state,
                     island_state,
                     constraint_state,
@@ -2552,24 +2577,20 @@ def func_update_island_acc(
 
     See dofs_link_acc in rigid/data.py.
     """
-    i_d_start = island_state.dof_slices.start[i_island, i_b]
-    for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
-        i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
-        i_t = rigid_info.links_tree_idx[i_l_tree]
-        if rigid_info.trees_dof_start[i_t] == i_d_tree:
-            for i_d in range(i_d_tree, i_d_tree + rigid_info.trees_n_dofs[i_t]):
-                i_l = rigid_info.dofs_link_idx[i_d]
-                dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
-                acc = qd.Vector.zero(gs.qd_float, 6)
-                i_d_parent = rigid_info.dofs_parent_idx[i_d]
-                if i_d_parent >= 0:
-                    i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
-                    offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
-                    acc = rigid_info.dofs_link_acc[i_d_parent, i_b]
-                    acc[0:3] = acc[0:3] + acc[3:6].cross(offset)
-                acc[0:3] = acc[0:3] + dof_vel * x[i_d, i_b]
-                acc[3:6] = acc[3:6] + dof_ang * x[i_d, i_b]
+    i_t_start = island_state.tree_slices.start[i_island, i_b]
+    n_trees = island_state.tree_slices.n_items[i_island, i_b]
+    for i_t_ in range(n_trees):
+        i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
+        i_d_tree = rigid_info.trees_dof_start[i_t]
+        n_dofs_tree = rigid_info.trees_n_dofs[i_t]
+        acc = qd.Vector.zero(gs.qd_float, 6)
+        for i_d in range(i_d_tree, i_d_tree + n_dofs_tree):
+            dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
+            dof_vel = rigid_info.dofs_link_motion_vel[i_d, i_b]
+            acc = func_parent_acc(i_d, i_b, acc, rigid_info)
+            acc[0:3] = acc[0:3] + dof_vel * x[i_d, i_b]
+            acc[3:6] = acc[3:6] + dof_ang * x[i_d, i_b]
+            if rigid_info.dofs_has_link_inertia[i_d]:
                 rigid_info.dofs_link_acc[i_d, i_b] = acc
 
 
@@ -2581,25 +2602,22 @@ def func_fold_island_force(
 
     See dofs_link_force in rigid/data.py.
     """
-    i_d_start = island_state.dof_slices.start[i_island, i_b]
-    for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
-        i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
-        i_t = rigid_info.links_tree_idx[i_l_tree]
-        if rigid_info.trees_dof_start[i_t] == i_d_tree:
-            n_dofs_tree = rigid_info.trees_n_dofs[i_t]
-            for j_d_ in range(n_dofs_tree):
-                i_d = i_d_tree + n_dofs_tree - 1 - j_d_
-                i_l = rigid_info.dofs_link_idx[i_d]
-                dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
-                force = rigid_info.dofs_link_force[i_d, i_b]
-                out[i_d, i_b] = out[i_d, i_b] + dof_vel.dot(force[0:3]) + dof_ang.dot(force[3:6])
-                i_d_parent = rigid_info.dofs_parent_idx[i_d]
-                if i_d_parent >= 0:
-                    i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
-                    offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
-                    force[3:6] = force[3:6] + offset.cross(force[0:3])
-                    rigid_info.dofs_link_force[i_d_parent, i_b] = rigid_info.dofs_link_force[i_d_parent, i_b] + force
+    i_t_start = island_state.tree_slices.start[i_island, i_b]
+    n_trees = island_state.tree_slices.n_items[i_island, i_b]
+    for i_t_ in range(n_trees):
+        i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
+        i_d_tree = rigid_info.trees_dof_start[i_t]
+        n_dofs_tree = rigid_info.trees_n_dofs[i_t]
+        carry = qd.Vector.zero(gs.qd_float, 6)
+        for j_d_ in range(n_dofs_tree):
+            i_d = i_d_tree + n_dofs_tree - 1 - j_d_
+            dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
+            dof_vel = rigid_info.dofs_link_motion_vel[i_d, i_b]
+            force = carry
+            if rigid_info.dofs_has_link_inertia[i_d]:
+                force = rigid_info.dofs_link_force[i_d, i_b] + carry
+            out[i_d, i_b] = out[i_d, i_b] + dof_vel.dot(force[0:3]) + dof_ang.dot(force[3:6])
+            carry = func_pass_link_force(i_d, i_b, force, rigid_info, has_link_force=True)
 
 
 @qd.func
@@ -2621,23 +2639,21 @@ def func_update_gradient_per_island(
     # end of a long chain resolve in fp32, so the products with M and J go through the motion and force of each link
     func_update_island_acc(i_island, i_b, constraint_state.qacc, dyn_state, island_state, rigid_info)
     has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
-    i_d_start = island_state.dof_slices.start[i_island, i_b]
-    for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
-        i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
-        i_t = rigid_info.links_tree_idx[i_l_tree]
-        if rigid_info.trees_dof_start[i_t] == i_d_tree:
-            for i_d in range(i_d_tree, i_d_tree + rigid_info.trees_n_dofs[i_t]):
-                tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
-                link_momentum = tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b]
-                rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
-                diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
-                constraint_state.grad[i_d, i_b] = (
-                    diag * constraint_state.qacc[i_d, i_b]
-                    - dyn_state.dofs.qf_passive[i_d, i_b]
-                    - dyn_state.dofs.qf_applied[i_d, i_b]
-                )
-            func_add_tree_bias_force(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
+    i_t_start = island_state.tree_slices.start[i_island, i_b]
+    n_trees = island_state.tree_slices.n_items[i_island, i_b]
+    for i_t_ in range(n_trees):
+        i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
+        i_d_tree = rigid_info.trees_dof_start[i_t]
+        n_dofs_tree = rigid_info.trees_n_dofs[i_t]
+        for i_d in range(i_d_tree, i_d_tree + n_dofs_tree):
+            _func_apply_link_inertia(i_d, i_b, rigid_info)
+            diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
+            constraint_state.grad[i_d, i_b] = (
+                diag * constraint_state.qacc[i_d, i_b]
+                - dyn_state.dofs.qf_passive[i_d, i_b]
+                - dyn_state.dofs.qf_applied[i_d, i_b]
+            )
+        func_add_tree_bias_force(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
     func_add_island_rows_force(i_island, i_b, -1.0, constraint_state.grad, constraint_state, rigid_info)
     func_fold_island_force(i_island, i_b, constraint_state.grad, dyn_state, island_state, rigid_info)
 
@@ -6071,8 +6087,6 @@ def func_update_gradient_per_env(
                     func_solve_island_trees(
                         i_island,
                         i_b,
-                        constraint_state.grad,
-                        constraint_state.Mgrad,
                         dyn_state,
                         island_state,
                         constraint_state,
@@ -6097,7 +6111,7 @@ def func_update_gradient_no_solve(
     accesses (grad, Ma, qfrc_constraint) are DOF-vec flipped, dyn_state.dofs.qf_smooth staying canonical.
     """
     if qd.static(rigid_config.enable_tree_hessian):
-        qd.loop_config(name="update_gradient_islands")
+        qd.loop_config(name="update_gradient_islands", block_dim=32)
         for i_island, i_b in qd.ndrange(*constraint_state.island.is_improved.shape):
             if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
                 if constraint_state.n_rows[i_b] > 0 and constraint_state.island.is_improved[i_island, i_b]:
@@ -6838,7 +6852,8 @@ def func_resolve_post(
                 for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
                     i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
                     constraint_state.qfrc_constraint[i_d, i_b] = 0.0
-                    rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
+                    if rigid_info.dofs_has_link_inertia[i_d]:
+                        rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
                 if constraint_state.n_rows[i_b] > 0:
                     func_add_island_rows_force(
                         i_island, i_b, 1.0, constraint_state.qfrc_constraint, constraint_state, rigid_info

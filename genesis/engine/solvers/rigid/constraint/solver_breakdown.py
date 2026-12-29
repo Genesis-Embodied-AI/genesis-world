@@ -253,6 +253,16 @@ def _func_islands_linesearch_and_apply(
     N_WARPS = qd.static(
         2 if rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island else 1
     )
+    if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.enable_tree_hessian):
+        # The acceleration sweep is serial within an island. Group the same island across environments in
+        # one warp before the lanes of each environment share the line search.
+        qd.loop_config(name="search_link_acc", block_dim=32)
+        for i_island, i_b in qd.ndrange(*constraint_state.island.is_improved.shape):
+            if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
+                if constraint_state.n_rows[i_b] > 0 and constraint_state.island.is_improved[i_island, i_b]:
+                    solver.func_update_island_acc(
+                        i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info
+                    )
     qd.loop_config(name="islands_linesearch", block_dim=N_LANES * N_WARPS)
     for i_env_block, tid in qd.ndrange((B + N_WARPS - 1) // N_WARPS, N_LANES * N_WARPS):
         i_b = i_env_block * N_WARPS + tid // N_LANES
@@ -282,9 +292,7 @@ def _func_islands_linesearch_and_apply(
                     constraint_state.is_improved[i_b] = False
         if is_iterating:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                linesearch.func_mv_jv_coop(
-                    i_b, i_lane, 0, 1, dyn_state, island_state, constraint_state, rigid_info, rigid_config
-                )
+                linesearch.func_mv_jv_coop(i_b, i_lane, 0, 1, island_state, constraint_state, rigid_info, rigid_config)
                 is_moved = linesearch.func_search_island(
                     0,
                     i_b,
@@ -982,9 +990,13 @@ def _func_solve_dense_island(
     while is_iterating:
         if is_factored:
             n_left = n_left - 1
-            linesearch.func_mv_jv_coop(
-                i_b, tid, i_island, 1, dyn_state, island_state, constraint_state, rigid_info, rigid_config
-            )
+            if qd.static(rigid_config.enable_tree_hessian):
+                if tid == 0:
+                    solver.func_update_island_acc(
+                        i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info
+                    )
+                qd.simt.block.sync()
+            linesearch.func_mv_jv_coop(i_b, tid, i_island, 1, island_state, constraint_state, rigid_info, rigid_config)
             is_iterating = linesearch.func_search_island(
                 i_island,
                 i_b,

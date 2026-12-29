@@ -28,6 +28,8 @@ ABOVE_CAP_WAVE = Size("above_cap_wave")
 JACOBIAN = "jacobian"
 # The arrays CPU threads and serialized execution read env by env, in the outermost loop of every constraint kernel
 SERIAL = "serial"
+# The vectors that the tree solve sweeps one island per thread
+DIRECTION = "direction"
 NEWTON = "newton"
 CONE_INCREMENTAL = "cone_incremental"
 SIGNORINI = "signorini"
@@ -96,8 +98,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     cost: qd.Tensor = field(float, shape=(ENVS,))
     Ma: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     Ma_ws: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    Mgrad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
+    Mgrad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
     # Cone-row residuals of the previous iteration, for the CPU elliptic cone: the incremental factor downdates the
     # previous coupled cone block by a rank-3 update, after the linesearch overwrote Jaref.
     cone_Jaref_prev: qd.Tensor = field(float, shape=(CONE_ROWS, ENVS), labels=(SERIAL, CONE_INCREMENTAL))
@@ -105,7 +107,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # func_relatch_cone in solver.py), and the gap between the iterate's normal force and the latch at the last update.
     cone_latch: qd.Tensor = field(float, shape=(CONTACTS, ENVS), labels=SIGNORINI)
     cone_latch_gap: qd.Tensor = field(float, shape=(CONTACTS, ENVS), labels=SIGNORINI)
-    search: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    search: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
     qfrc_constraint: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     qacc: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     qacc_ws: qd.Tensor = field(
@@ -116,8 +118,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # Newton direction (see func_solve_island_trees in solver.py) holds the same pair for its own iterates: the gradient
     # of the quadratic model that the direction minimizes, and its product with the inverse of the preconditioner. Its
     # search direction is in search, like that of the CG solver, and the product of the Jacobian with it in jv.
-    cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    cg_Mgrad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
+    cg_Mgrad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
     # Rank-1 vectors of the incremental Cholesky update, slot-minor at [i_d * n_slots + i_u]: one slot per fused update
     # of the per-island factor (see func_rank_k_update_per_island), one for the factor of a single-island scene. The
     # flat index keeps the rank and the layout of the other dof vectors.

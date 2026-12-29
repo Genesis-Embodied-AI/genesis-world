@@ -1154,6 +1154,30 @@ def test_mass_mat(xml_path, show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["long_branched_chain"])
+def test_branched_chain_acceleration(xml_path, show_viewer, tol):
+    # Drive each branch in a separate environment. Only one of the two branches is adjacent to its parent
+    # in the dof order. Both must pass the force back to the trunk and receive its acceleration.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)),
+        rigid_options=gs.options.RigidOptions(enable_collision=False, integrator=gs.integrator.Euler),
+        show_viewer=show_viewer,
+    )
+    tree = scene.add_entity(gs.morphs.MJCF(file=xml_path))
+    scene.build(n_envs=2)
+    # Condition the mass matrix so even its dense product resolves the acceleration of a single joint.
+    tree.set_dofs_armature(1.0)
+    tree.set_dofs_damping(0.0)
+    acc = torch.zeros_like(tree.get_dofs_velocity())
+    for i in range(2):
+        acc[i, tree.get_joint(f"j{i}_30").dofs_idx_local] = 1.0
+    force = (tree.get_mass_mat() @ acc[..., None])[..., 0]
+    tree.control_dofs_force(force)
+    scene.step()
+    assert_allclose(tree.get_dofs_acc(), acc, tol=tol)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("model_name", ["two_fixed_branches"])
 def test_mass_block_partition(xml_path, show_viewer, tol):
     # Two chains rigidly attached to the fixed world are kinematically independent: the mass matrix is block-diagonal,

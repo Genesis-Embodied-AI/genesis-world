@@ -327,7 +327,9 @@ def func_dof_pt0_terms(
     if qd.static(rigid_config.enable_tree_hessian):
         # The gradient holds the slope of the rows too, which leave theirs out (see func_row_alpha_terms), and the
         # energy is the one of the links whose chain the dof ends
-        link_momentum = rigid_info.dofs_inertia_sqrt[i_d, i_b] @ rigid_info.dofs_link_acc[i_d, i_b]
+        link_momentum = qd.Vector.zero(gs.qd_float, 6)
+        if rigid_info.dofs_has_link_inertia[i_d]:
+            link_momentum = rigid_info.dofs_inertia_sqrt[i_d, i_b] @ rigid_info.dofs_link_acc[i_d, i_b]
         linear = p * constraint_state.grad[i_d, i_b]
         has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
         diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
@@ -1027,7 +1029,6 @@ def func_mv_jv_coop(
     tid: int,
     i_island_start: int,
     n_islands: int,
-    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -1035,21 +1036,12 @@ def func_mv_jv_coop(
 ):
     """Form mv = M @ search and jv = J @ search over consecutive islands of one env, by the lanes of its warp.
 
-    The islands are n_islands from i_island_start on, one at least. Under enable_tree_hessian the lanes update the
-    acceleration of the links instead of mv, one island each.
+    The islands are n_islands from i_island_start on, one at least. Under enable_tree_hessian the caller has already
+    formed the link accelerations in place of mv.
     """
     BLOCK_DIM = qd.static(32)
     i_island_last = i_island_start + n_islands - 1
-    if qd.static(rigid_config.enable_tree_hessian):
-        for i_chunk_ in range((n_islands + BLOCK_DIM - 1) // BLOCK_DIM):
-            i_island = i_island_start + i_chunk_ * BLOCK_DIM + tid
-            if i_island <= i_island_last:
-                if constraint_state.island.is_improved[i_island, i_b]:
-                    constraint_solver.func_update_island_acc(
-                        i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info
-                    )
-        su.qd_warp_sync(rigid_config.backend)
-    else:
+    if qd.static(not rigid_config.enable_tree_hessian):
         i_d_start = island_state.dof_slices.start[i_island_start, i_b]
         i_d_end = (
             island_state.dof_slices.start[i_island_last, i_b] + island_state.dof_slices.n_items[i_island_last, i_b]
@@ -1126,7 +1118,7 @@ def func_linesearch_islands_coop_per_env(
     ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
         ncone = ncone + constraint_state.n_rows_cone[i_b]
-    func_mv_jv_coop(i_b, tid, 0, n_islands, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    func_mv_jv_coop(i_b, tid, 0, n_islands, island_state, constraint_state, rigid_info, rigid_config)
 
     is_moved = False
     for i_chunk_ in range((n_islands + BLOCK_DIM - 1) // BLOCK_DIM):

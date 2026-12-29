@@ -458,7 +458,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 contacts=self._options.max_contacts,
             ),
             env_first=dict(cooperative=self.rigid_config.enable_constraint_env_first),
-            unused=dict(hibernation=not self._use_hibernation, rcm=not self.rigid_config.sparse_solve),
+            unused=dict(
+                hibernation=not self._use_hibernation,
+                tree_list=not (self.rigid_config.sparse_solve or self.rigid_config.enable_tree_hessian),
+                rcm=not self.rigid_config.sparse_solve,
+            ),
         )
         self.changelog.register_arrays(iter_data(self, "island_state"))
         self.constraint_solver = ConstraintSolver(self)
@@ -1402,6 +1406,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.rigid_info.dofs_link_idx.from_numpy(dofs_link_idx)
         self.rigid_info.dofs_joint_idx.from_numpy(dofs_joint_idx)
         self.rigid_info.dofs_parent_idx.from_numpy(dofs_parent_idx)
+        if self.rigid_config.enable_tree_factor:
+            self.rigid_info.dofs_has_link_inertia.from_numpy(
+                links_last_dof_idx[dofs_link_idx] == np.arange(self.n_dofs)
+            )
+            dofs_last_child_idx = np.full(self.n_dofs_, -1, dtype=gs.np_int)
+            children = np.flatnonzero(dofs_parent_idx >= 0)
+            np.maximum.at(dofs_last_child_idx, dofs_parent_idx[children], children)
+            self.rigid_info.dofs_last_child_idx.from_numpy(dofs_last_child_idx)
 
     def _dispatch_heterogeneous_vgeoms(self):
         """
