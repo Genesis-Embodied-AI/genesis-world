@@ -1,0 +1,97 @@
+genesis/engine/sensors/base_sensor.py
+  s_293b84d6e7b681::t_463a0a2fc06112 1822-1825
+  s_293b84d6e7b681::t_853364d85ce4aa 2194-2198
+  s_293b84d6e7b681::t_abc40a7867d2be 2200-2201
+  s_293b84d6e7b681::t_3cf99376d8e4c9 1962
+  s_293b84d6e7b681::t_b8d1f733842152 266-268
+  s_293b84d6e7b681::t_9cb567c3fae168 2178-2180
+  s_293b84d6e7b681::t_a571d589090345 1664,1702,1707
+  s_293b84d6e7b681::t_6f78a9d1621d40 1659-1660,1688-1690,2304-2305
+  s_293b84d6e7b681::t_8384015fc8d0a8 25,2017-2024,2124-2125,2136
+  s_548da6a48b83dd::t_1b07bc863f27e5 2015-2016,2025-2026
+tests/sensors/test_api.py
+  s_293b84d6e7b681::t_9ec4af3af84b52 649-654
+  s_293b84d6e7b681::t_945a6322aa5712 606-612
+  s_293b84d6e7b681::t_038b4c45fc1d9e 814,842-845,847-848,868
+  s_293b84d6e7b681::t_0b19763ad0c08c 829,831,833,836,838,851,950
+  s_293b84d6e7b681::t_42d7bce6ba40d5 784,790,813,817-821,827-828,830,832,834-835,837,839-841,869,880-881,883-891
+  s_293b84d6e7b681::t_c747b36359ef60 987
+  s_293b84d6e7b681::t_a99eeed1e86118 2,862-864,936-943,944-949,951-960,961-962,979,981,983-984,986,992,1009-1010
+  s_293b84d6e7b681::t_789fb14891f483 815
+  s_293b84d6e7b681::t_7f95f73b878da3 816
+  s_293b84d6e7b681::t_bb52eefe533a11 857-861,865-866
+  s_293b84d6e7b681::t_d96600574fa510 798-802,822-826,846
+  s_293b84d6e7b681::t_3cf99376d8e4c9 770
+  s_293b84d6e7b681::t_7b73691dfd389e 702
+  s_293b84d6e7b681::t_2e3484ced272a3 703-736,738-746,750-761,764,766-767
+  s_293b84d6e7b681::t_b32b55a7e0d975 127,171-175,218,451
+  s_293b84d6e7b681::t_037ac16748157e 762-763,765
+  s_293b84d6e7b681::t_f7bc7c962da690 963-978,980,982,985,988-991,993-1008
+  s_293b84d6e7b681::t_aeb7e75af92c7b 747-749
+genesis/engine/sensors/sensor_manager.py
+  s_293b84d6e7b681::t_853364d85ce4aa 57,63
+tests/rendering/test_debug_draw.py
+  s_293b84d6e7b681::t_bc6019c664cde0 293,295,330,340,349,362
+genesis/engine/sensors/camera.py
+  s_293b84d6e7b681::t_67c0465768fcd8 87-88,539,546-547,593-594,621,637,640-642,821-822,839-841
+  s_293b84d6e7b681::t_4a9b63c02b0fb4 89
+  s_293b84d6e7b681::t_401141d8420ed2 38,557
+genesis/utils/raycast_qd.py
+  s_293b84d6e7b681::t_7e4152436a8ea6 439,444-446,448,458,465
+tests/sensors/test_camera.py
+  s_293b84d6e7b681::t_d67d1a83f534ec 166
+  s_293b84d6e7b681::t_55a9a364b3d85a 497
+  s_293b84d6e7b681::t_8d20a60aeb1d2a 164
+tests/sensors/conftest.py
+  s_293b84d6e7b681::t_b32b55a7e0d975 24-28,32-35
+  s_293b84d6e7b681::t_064f266df6e8b9 29-31
+genesis/engine/sensors/temperature.py
+  s_293b84d6e7b681::t_6f78a9d1621d40 835
+genesis/engine/sensors/raycaster.py
+  s_293b84d6e7b681::t_132a1c1770cd4d 283
+  s_293b84d6e7b681::t_48c285f0b16132 33,527
+genesis/engine/sensors/tactile_shared.py
+  s_293b84d6e7b681::t_132a1c1770cd4d 362,365
+  s_293b84d6e7b681::t_8f97da9deeb920 347-348
+genesis/engine/sensors/probe.py
+  s_293b84d6e7b681::t_8ef2e7a7c803b7 232,234,236-240
+  s_293b84d6e7b681::t_484b678f2b705e 15
+tests/sensors/test_temperature.py
+  s_293b84d6e7b681::t_95e0c1b688a690 86
+  s_293b84d6e7b681::t_e2be9f38ddc1c0 103
+tests/sensors/test_imu.py
+  s_293b84d6e7b681::t_aeb7e75af92c7b 100
+  s_293b84d6e7b681::t_e0aee87aff72f3 237,239,241-242
+genesis/engine/sensors/imu.py
+  s_293b84d6e7b681::t_81ff082d925f65 22,523
+genesis/options/sensors/camera.py
+  s_293b84d6e7b681::t_d823dc5cabacbd 47-48
+genesis/options/sensors/options.py
+  s_293b84d6e7b681::t_3034b93a8659bc 168-186,493,628,643-644
+tests/sensors/test_contact.py
+  s_293b84d6e7b681::t_79850d69338e90 114-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5a1a2280568266db60b4f0b25aced4711822c0d0",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_548da6a48b83dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b36da20-c5ff-460d-8a5e-e6b9d42068f0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

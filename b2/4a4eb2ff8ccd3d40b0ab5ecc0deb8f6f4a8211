@@ -1,0 +1,33 @@
+tests/rigid/test_terrain.py
+  s_171be664603271::t_811652f9be341b 132,136-138
+genesis/utils/terrain.py
+  s_171be664603271::t_ca989e1ed8e805 26,29,32
+genesis/options/morphs.py
+  s_171be664603271::t_ca0fbf30b316d8 1510-1511,1538,1550
+  s_171be664603271::t_811652f9be341b 1478-1480,1524-1525,1617
+  s_171be664603271::t_508137ede7341d 1638,1646-1647,1649-1653
+genesis/options/terrain.py
+  s_171be664603271::t_e40101a06d73a0 397-399,438-439,441-452,460-461,466-468
+  s_171be664603271::t_03e5c52dbe2cbd 453-454
+  s_171be664603271::t_eed3a4e080ae9e 43-44,50-51,135,137,289-291,351-353
+examples/rigid/terrain_from_mesh.py
+  s_171be664603271::t_5d5314ee7e5eee 28,30,40-43
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_171be664603271::t_ca0fbf30b316d8 42-43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b24a4eb2ff8ccd3d40b0ab5ecc0deb8f6f4a8211",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
