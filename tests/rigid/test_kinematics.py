@@ -409,7 +409,7 @@ def test_inverse_kinematics_multilink(xml_path, slide_and_ball_joints, show_view
         pos_tol=tol,
     )
     qpos_expected = slide_and_ball.get_qpos()
-    qpos_expected[:, slide.qs_idx_local] = 0.2
+    qpos_expected[:, slide.qs_idx_local] += 0.2
     assert_allclose(qpos, qpos_expected, tol=tol)
 
 

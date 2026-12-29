@@ -423,17 +423,20 @@ def parse_link(mj, i_l, scale):
         else:
             mj_axis = mj.jnt_axis[i_j]
             mj_limit = mj.jnt_range[i_j] if mj_is_limited else np.array([-np.inf, np.inf])
+            mj_springref = mj.qpos_spring[mj_qpos_offset] - mj.qpos0[mj_qpos_offset]
 
             if gs_type == gs.JOINT_TYPE.REVOLUTE:
                 j_info["dofs_motion_ang"] = np.array([mj_axis])
                 j_info["dofs_motion_vel"] = np.zeros((1, 3))
                 j_info["dofs_limit"] = np.array([mj_limit])
                 j_info["dofs_stiffness"] = np.array([mj_stiffness])
+                j_info["dofs_springref"] = np.array([mj_springref])
             else:  # gs_type == gs.JOINT_TYPE.PRISMATIC:
                 j_info["dofs_motion_ang"] = np.zeros((1, 3))
                 j_info["dofs_motion_vel"] = np.array([mj_axis])
                 j_info["dofs_limit"] = np.array([mj_limit]) * scale
                 j_info["dofs_stiffness"] = np.array([mj_stiffness])
+                j_info["dofs_springref"] = np.array([mj_springref]) * scale
                 j_info["init_qpos"] *= scale
 
         # Parsing actuator parameters.
