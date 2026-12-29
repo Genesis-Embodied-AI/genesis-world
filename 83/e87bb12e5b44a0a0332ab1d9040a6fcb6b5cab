@@ -1,0 +1,27 @@
+genesis/options/morphs.py
+  s_171be664603271::t_4362a877483d2b 1454-1455
+  s_171be664603271::t_c6b839a9019406 1521,1532-1535,1568-1579,1581-1582
+genesis/options/terrain.py
+  s_171be664603271::t_e91f5c0ebed7ac 89-90,103-104,106-109,118
+tests/rigid/test_terrain.py
+  s_171be664603271::t_2c171a27683054 161,302,306-308,316-319,334-343
+genesis/utils/terrain.py
+  s_171be664603271::t_084e9615ce557c 456
+  s_171be664603271::t_8b3340a9b183d7 428-447,449
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "83e87bb12e5b44a0a0332ab1d9040a6fcb6b5cab",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

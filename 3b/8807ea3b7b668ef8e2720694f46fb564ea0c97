@@ -1,0 +1,19 @@
+tests/rigid/test_terrain.py
+  s_cc6327894a525b::t_6e3153dd1eb842 128,132-135
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3b8807ea3b7b668ef8e2720694f46fb564ea0c97",
+  "prompts": {},
+  "sessions": {
+    "s_cc6327894a525b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0186bbe9-00e7-4d33-99cd-a14cc77007a5",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
