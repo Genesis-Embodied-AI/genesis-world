@@ -714,15 +714,16 @@ def test_shared_context(show_viewer):
 
 @pytest.mark.required
 def test_ineffective_options():
-    with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
-        gs.sensors.ContactDepthProbe(probe_gain=2.0, probe_gain_resample_range=(0.5, 1.5))
+    for probe_gain in (1.0, 2.0):
+        with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
+            gs.sensors.ContactDepthProbe(probe_gain=probe_gain, probe_gain_resample_range=(0.5, 1.5))
     for name in ("aperture", "focal_len"):
         with pytest.raises(gs.GenesisException, match=name):
             gs.sensors.RaytracerCameraOptions(**{name: 1.0})
 
 
 @pytest.mark.required
-def test_imperfection_setter_input_forms(show_viewer, tol):
+def test_imperfection_setters(show_viewer, tol):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.6, -0.6, 0.4),
@@ -739,7 +740,13 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
             pos=(0.0, 0.0, 0.049),
         ),
     )
-    imu = box.add_sensor(gs.sensors.IMU())
+    # A bias in Tesla lies far below the rounding error of a unit value
+    imu = box.add_sensor(
+        gs.sensors.IMU(
+            mag_bias=(1e-8, 2e-8, -3e-8),
+            magnetic_field=(0.0, 0.0, 0.0),
+        )
+    )
     probe = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             probe_local_pos=((0.0, 0.0, -0.05),),
@@ -758,6 +765,7 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     scene.build(n_envs=2)
 
     scene.step()
+    assert_allclose(imu.read().mag, (1e-8, 2e-8, -3e-8), atol=0.0, rtol=1e-5)
     assert_allclose(probe.read() - probe.read_ground_truth(), -0.01, tol=tol)
     assert (probes_grid.read_ground_truth() > 0.0).all()
     assert_allclose(probes_grid.read(), torch.tensor((1.0, 2.0)) * probes_grid.read_ground_truth().cpu(), tol=tol)

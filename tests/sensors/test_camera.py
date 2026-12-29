@@ -515,7 +515,7 @@ def test_batch_renderer(n_envs, png_snapshot):
         else:
             assert rgb_array_to_png_bytes(data.rgb) == png_snapshot
     # The quaternion the transform goes through rounds the pose of the camera
-    assert_allclose(camera_3.read().rgb, camera_1.read().rgb, atol=2.0)
+    assert_allclose(camera_3.read().rgb, camera_1.read().rgb, atol=1.0)
 
     # The view of a rasterized fisheye is the disk inscribed in its image: its rays reach half its field of view in
     # every direction, between its clipping planes

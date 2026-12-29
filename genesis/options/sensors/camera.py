@@ -68,8 +68,8 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
         if self.offset_T is not None:
             offset_T = np.array(self.offset_T)
             R = offset_T[:3, :3]
-            # The tolerance leaves room for a matrix written by hand with a few decimals
-            is_rotation = np.allclose(R @ R.T, np.eye(3), atol=1e-2) and np.linalg.det(R) > 0.0
+            # The tolerance leaves room for a matrix written by hand with three decimals
+            is_rotation = np.allclose(R @ R.T, np.eye(3), atol=2e-3) and np.linalg.det(R) > 0.0
             if not is_rotation or not np.allclose(offset_T[3], (0.0, 0.0, 0.0, 1.0)):
                 gs.raise_exception(f"offset_T must be a rigid transform, without scale or reflection. Got: {offset_T}")
 
@@ -143,7 +143,8 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
         widens the opening and blurs more what lies away from the focus distance, while `fov` alone sets what the
         camera sees. Defaults to None, for 0.05.
     focus_dist : float
-        Focus distance in meters for thinlens camera. Default is 3.0.
+        Focus distance in meters for a thin-lens camera. It also sets how far the debug drawing of the view extends, for
+        both camera models. Default is 3.0.
     """
 
     model: Literal["pinhole", "thinlens"] = "pinhole"
@@ -167,7 +168,9 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
             if self.focal_len is None:
                 self.focal_len = 0.05
         elif self.aperture is not None or self.focal_len is not None:
-            gs.raise_exception("aperture and focal_len apply to the thinlens camera model alone.")
+            gs.raise_exception(
+                "aperture and focal_len apply to the thinlens camera model alone. Set `model='thinlens'`, or remove them."
+            )
         for name in ("env_surface", "env_radius", "env_pos", "env_quat"):
             if name in self.model_fields_set:
                 msg = (

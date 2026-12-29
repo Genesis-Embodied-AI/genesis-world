@@ -307,18 +307,18 @@ def sanitize_sensor_value(
     return value
 
 
-def _may_be_nonzero(value: Any, *, use_abs: bool = False) -> bool:
+def _may_be_nonzero(value: Any) -> bool:
     if value is None:
         return False
     if isinstance(value, NumericType):
-        return (abs(float(value)) if use_abs else float(value)) > gs.EPS
+        return float(value) != 0.0
     if isinstance(value, torch.Tensor):
         # Conservative zero-sync latch for device tensors so setters never stall on a GPU->CPU readback.
         return True
     if isinstance(value, tuple):
-        return any(_may_be_nonzero(v, use_abs=use_abs) for v in value)
+        return any(_may_be_nonzero(v) for v in value)
     arr = np.asarray(value, dtype=gs.np_float)
-    return bool(np.any((np.abs(arr) if use_abs else arr) > gs.EPS))
+    return bool(np.any(arr != 0.0))
 
 
 def _alloc_field_tensor(layout: _FieldLayout, n_envs: int, depth: int | None = None) -> torch.Tensor | None:
@@ -374,7 +374,6 @@ def _kernel_apply_hardware_imperfections(
     noise: qd.types.ndarray(ndim=3),
     bias: qd.types.ndarray(ndim=3),
     resolution: qd.types.ndarray(ndim=3),
-    eps: float,
     is_env_first: qd.template(),
     has_rw: qd.template(),
     has_noise: qd.template(),
@@ -403,7 +402,7 @@ def _kernel_apply_hardware_imperfections(
                 val = val + bias[i_0, i_1, i_c]
             if qd.static(has_res):
                 res = resolution[i_0, i_1, i_c]
-                if res > eps:
+                if res > 0.0:
                     val = qd.round(val / res) * res
             leaf[i_0, i_1, i_c] = val
 
@@ -641,7 +640,6 @@ def func_apply_field_imperfections(
     rng_step: int,
     val,
     imp_data: qd.template(),
-    eps: float,
     has_rw: qd.template(),
     has_noise: qd.template(),
     has_bias: qd.template(),
@@ -669,7 +667,7 @@ def func_apply_field_imperfections(
             res_v = imp_data.resolution[i_e, i_b]
             for i_c in qd.static(range(val.n)):
                 res = res_v[i_c]
-                if res > eps:
+                if res > 0.0:
                     v_m[i_c] = qd.round(v_m[i_c] / res) * res
     else:
         k3_base = (i_field * 0x10000 + i_e) << 3
@@ -684,7 +682,7 @@ def func_apply_field_imperfections(
             v_m = v_m + imp_data.bias[i_e, i_b]
         if qd.static(has_res):
             res = imp_data.resolution[i_e, i_b]
-            if res > eps:
+            if res > 0.0:
                 v_m = qd.round(v_m / res) * res
     return v_m
 
@@ -723,7 +721,6 @@ def func_finalize_float_field(
     imp_data: qd.template(),
     counters: SensorStepCounters,
     delay_info: SensorDelayInfo,
-    eps: float,
     copy_from_gt: qd.template(),
     has_rw: qd.template(),
     has_noise: qd.template(),
@@ -755,7 +752,6 @@ def func_finalize_float_field(
             rng_step,
             v_m,
             imp_data,
-            eps=eps,
             has_rw=has_rw,
             has_noise=has_noise,
             has_bias=has_bias,
@@ -1896,12 +1892,11 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         """Write into a per-environment batch-first Torch tensor or zero-copy view."""
         n_items = target.shape[1]
         n_trailing = target.ndim - 2
-        is_scalar_env = isinstance(envs_idx, (int, np.integer))
         is_scalar_item = isinstance(items_idx, (int, np.integer))
         if is_scalar_item and not -n_items <= int(items_idx) < n_items:
             gs.raise_exception(f"`sensors_idx` out of range: {items_idx} not in [{-n_items}, {n_items}).")
         dim_names = (
-            *(() if is_scalar_env else ("envs_idx",)),
+            "envs_idx",
             *(() if is_scalar_item else ("sensors_idx",)),
             *("" for _ in range(n_trailing)),
         )
@@ -1929,7 +1924,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             *(() if is_scalar_item else ("sensors_idx",)),
             *("" for _ in range(len(elem_shape))),
         )
-        # The environment axis stays when an integer selects the environment, since the value may hold one row for it
         target_shape = (
             len(envs_idx_san),
             *(() if is_scalar_item else (len(items_idx_san),)),
@@ -1956,14 +1950,15 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         """Write a sanitized value into selected items of a per-environment table and record a model change."""
         self._check_envs_idx(envs_idx)
         target_idx = (slice(None) if sensors_idx is None else sensors_idx) if col_idx is None else col_idx
-        # Torch lets a tensor carry a leading axis of size 1 for the environment that an integer selects, while
-        # 'broadcast_tensor' refuses an array with more axes than the selection
-        if isinstance(value, np.ndarray):
-            value = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
+        # An integer becomes the slice of its environment, since the value may hold one row for it
+        envs_sel = envs_idx
+        if isinstance(envs_idx, (int, np.integer)):
+            i_b = int(envs_idx) % self.n_envs_
+            envs_sel = slice(i_b, i_b + 1)
         if isinstance(target, torch.Tensor):
-            self._write_torch_field(value, target, target_idx, envs_idx)
+            self._write_torch_field(value, target, target_idx, envs_sel)
         else:
-            self._write_qd_field(value, target, target_idx, envs_idx)
+            self._write_qd_field(value, target, target_idx, envs_sel)
             if gs.use_zerocopy and gs.backend == gs.metal:
                 torch.mps.synchronize()
         self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
@@ -2356,15 +2351,20 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         has_float_leaf = any(leaf is not None for leaf in self._noise)
         for i_s, sensor in enumerate(self._sensors):
             opts = sensor.options
-            self._set_imperfection(opts.resolution, self._resolution, i_s, record_change=False)
-            self._set_imperfection(opts.bias, self._bias, i_s, record_change=False)
-            self._set_imperfection(opts.random_walk, self._random_walk, i_s, record_change=False)
-            self._set_imperfection(opts.noise, self._noise, i_s, record_change=False)
+            # A finite option may still overflow the precision of the simulation
+            resolution = self._sanitize_imperfection(opts.resolution, "resolution")
+            bias = self._sanitize_imperfection(opts.bias, "bias", lower_bound=None)
+            random_walk = self._sanitize_imperfection(opts.random_walk, "random walk")
+            noise = self._sanitize_imperfection(opts.noise, "noise")
+            self._set_imperfection(resolution, self._resolution, i_s, record_change=False)
+            self._set_imperfection(bias, self._bias, i_s, record_change=False)
+            self._set_imperfection(random_walk, self._random_walk, i_s, record_change=False)
+            self._set_imperfection(noise, self._noise, i_s, record_change=False)
             if has_float_leaf:
-                self.has_any_resolution |= _may_be_nonzero(opts.resolution)
-                self.has_any_bias |= _may_be_nonzero(opts.bias, use_abs=True)
-                self.has_any_random_walk |= _may_be_nonzero(opts.random_walk)
-                self.has_any_noise |= _may_be_nonzero(opts.noise)
+                self.has_any_resolution |= _may_be_nonzero(resolution)
+                self.has_any_bias |= _may_be_nonzero(bias)
+                self.has_any_random_walk |= _may_be_nonzero(random_walk)
+                self.has_any_noise |= _may_be_nonzero(noise)
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
@@ -2414,7 +2414,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
     ) -> None:
         bias = self._sanitize_imperfection(bias, "bias", lower_bound=None)
         self._set_imperfection(bias, self._bias, sensors_idx, envs_idx)
-        if _may_be_nonzero(bias, use_abs=True):
+        if _may_be_nonzero(bias):
             self.has_any_bias = True
 
     def set_random_walk(
@@ -2533,7 +2533,6 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
                 noise_v,
                 bias_v,
                 res_v,
-                eps=gs.EPS,
                 is_env_first=is_env_first,
                 has_rw=self.has_any_random_walk,
                 has_noise=self.has_any_noise,

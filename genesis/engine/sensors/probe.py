@@ -363,12 +363,8 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
                 torch.rand_like(sub) * (self.probe_gain_resample_high - self.probe_gain_resample_low)
                 + self.probe_gain_resample_low
             )
-            self._write_qd_field(
-                torch.where(self.probe_has_gain_resample, new_gain, sub), self.probes_info.gains, None, envs_idx
-            )
-            if gs.use_zerocopy and gs.backend == gs.metal:
-                torch.mps.synchronize()
-            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
+            gains = torch.where(self.probe_has_gain_resample, new_gain, sub)
+            self._set_field(gains, self.probes_info.gains, envs_idx=envs_idx)
         # Resample dead mask + values per env for affected probes.
         if self.has_any_dead_taxel and self.dead_taxel_mask.numel() > 0:
             sub_mask = self.dead_taxel_mask[envs_mask]
@@ -381,7 +377,7 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
             self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     def set_probe_gain(self, value, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> None:
-        """Set the gain that scales the measured contact depth of each probe of the selected sensors in the given envs."""
+        """Set the gain of the measured contact depth of each probe of the selected sensors in the given envs."""
         self._check_envs_idx(envs_idx)
         value = sanitize_sensor_value(value, "probe_gain", lower_bound=0.0, is_bound_excluded=True)
         resolved = self._resolve_sensors_idx(sensors_idx)

@@ -305,7 +305,6 @@ def _kernel_surface_distance_step_graph(
         imp_data,
         counters,
         delay_info,
-        eps=eps,
         copy_from_gt=False,
         has_rw=has_rw,
         has_noise=has_noise,

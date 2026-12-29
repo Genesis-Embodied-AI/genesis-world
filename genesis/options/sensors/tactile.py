@@ -212,7 +212,7 @@ class TactileProbeSensorOptionsMixin[SensorT: "Sensor"](ProbeSensorOptionsMixin[
             low, high = float(self.probe_gain_resample_range[0]), float(self.probe_gain_resample_range[1])
             if low > high:
                 gs.raise_exception(f"probe_gain_resample_range must satisfy low <= high. Got ({low}, {high}).")
-            if not np.allclose(self.probe_gain, 1.0):
+            if "probe_gain" in self.model_fields_set:
                 gs.raise_exception("probe_gain and probe_gain_resample_range both set the gain. Give only one of them.")
         if self.dead_taxel_probability > 1.0:
             gs.raise_exception(f"dead_taxel_probability must be in [0, 1]. Got {self.dead_taxel_probability}.")
