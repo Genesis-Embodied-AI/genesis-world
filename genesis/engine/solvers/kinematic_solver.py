@@ -161,7 +161,7 @@ def _fill_base_link_geom_offsets(offset_pos, offset_quat, entity, geoms, ranges)
         )
 
 
-class KinematicSolver(Solver):
+class KinematicSolver(Solver[KinematicOptions]):
     """
     Base solver for articulated kinematic entities (FK, rendering, state get/set).
 

@@ -560,7 +560,7 @@ class FEMData(Data):
         )
 
 
-class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
+class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.FEM
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
@@ -577,9 +577,6 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
         self._damping = options.damping
         self._use_implicit_solver = options.use_implicit_solver
-        # Whether the coupler solves the motion of the implicit solver from the momentum residual at the start of each
-        # substep, which spares the free solve (see 'Simulator.build').
-        self._is_free_solve_skipped = False
         self._n_newton_iterations = options.n_newton_iterations
         self._newton_dx_threshold = options.newton_dx_threshold
         self._n_pcg_iterations = options.n_pcg_iterations
@@ -905,17 +902,12 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     def substep_pre_coupling(self) -> None:
         if not self.is_active:
             return
-        # The IPC coupler simulates the FEM entities itself. Imported here to avoid a circular dependency, the couplers
-        # depending on the solvers.
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._sim.coupler, IPCCoupler):
+        if self._coupling.is_fem_simulated:
             return
         links_state = self._sim.rigid_solver.dyn_state.links
         if self._use_implicit_solver:
             kernel_init_pos_next_and_predicted(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
-            # The SAP coupler solves the motion from the momentum residual instead (see 'Simulator.build')
-            if self._is_free_solve_skipped:
+            if self._coupling._is_fem_free_solve_skipped:
                 kernel_precompute_material_data(self.fem_state, self.fem_info, self.fem_config)
             else:
                 solve_implicit(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
@@ -1084,11 +1076,8 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         envs_idx : None | int | array_like, shape (M,), optional
             The indices of the environments to set. If None, all environments will be considered. Defaults to None.
         """
-        # Imported here to avoid a circular dependency (see 'substep_pre_coupling')
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._sim.coupler, IPCCoupler):
-            gs.raise_exception("Vertex constraints are not supported by the IPC coupler.")
+        if not self._coupling.is_vertex_constraint_supported:
+            gs.raise_exception("Vertex constraints are not supported by the coupler of the scene.")
 
         is_target_current = target_poss is None
         target_poss, verts_idx, envs_idx = self._sanitize_io_variables(

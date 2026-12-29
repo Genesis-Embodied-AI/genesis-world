@@ -13,10 +13,12 @@ import numpy as np
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.interactive_scene import InteractiveFeature, InteractiveScene
+from genesis.engine.solvers import KinematicSolver
+from genesis.options.viewer_plugins import ImGuiOverlayOptions
+from genesis.utils.misc import tensor_to_array
 from genesis.vis.rasterizer.overlay.style import apply_dark_theme
 from genesis.vis.rasterizer.overlay.types import EntityCacheEntry, EntityJointData, build_entity_joint_data
-from genesis.utils.misc import tensor_to_array
-from genesis.vis.viewer_plugins import EVENT_HANDLE_STATE, EVENT_HANDLED, MouseInteractionPlugin, ViewerPlugin
+from genesis.vis.viewer_plugins import EVENT_HANDLE_STATE, EVENT_HANDLED, VIEWER_PLUGINS_MAP, ViewerPlugin
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
@@ -26,10 +28,6 @@ _FPS_HISTORY_SIZE = 30
 # Add Entity / Stage dropdown. The "File" entry covers every file-based morph (URDF / MJCF / Mesh / USD); its
 # concrete type is deduced from the file extension. The others are primitive morphs built from their own params.
 _ADD_ENTITY_TYPES = ["File", "Box", "Sphere", "Cylinder", "Plane"]
-# Optional viewer plugins the user may attach/detach at runtime from the Plugins tab, as (label, class) pairs. Only
-# plugins that are safe to build and tear down on a live viewer belong here; the always-on plugins (default keybinds,
-# this overlay itself) are deliberately excluded so they can never be toggled off from their own panel.
-TOGGLEABLE_PLUGINS: tuple[tuple[str, type[ViewerPlugin]], ...] = (("Mouse Interaction", MouseInteractionPlugin),)
 
 
 def button_size_with_min(imgui, label: str, min_width: float) -> tuple[float, float]:
@@ -53,7 +51,7 @@ def draw_separator(imgui, thickness: int = 2) -> None:
     imgui.dummy((0.0, float(thickness)))
 
 
-class ImGuiOverlayPlugin(ViewerPlugin):
+class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
     """
     ViewerPlugin that adds an ImGui control panel for simulation and joint control.
 
@@ -78,12 +76,7 @@ class ImGuiOverlayPlugin(ViewerPlugin):
     the loop just calls ``scene.step()``; the controls take effect there on the stepping thread.
     """
 
-    def __init__(
-        self,
-        controlled_env_idx: int = 0,
-        free_joint_pos_limit: float = 10.0,
-        panel_width: int | None = None,
-    ):
+    def __init__(self, options: ImGuiOverlayOptions | None = None, **kwargs):
         try:
             import imgui_bundle  # noqa: F401
         except ImportError:
@@ -92,13 +85,20 @@ class ImGuiOverlayPlugin(ViewerPlugin):
                 "'render' extras (pip install 'genesis-world[render]')."
             )
 
-        super().__init__()
+        if kwargs:
+            gs.logger.warning(
+                "Passing the options of 'ImGuiOverlayPlugin' one by one is deprecated. Pass "
+                "'gs.options.ImGuiOverlayOptions' to 'ViewerOptions.plugins' instead."
+            )
+        if options is None:
+            options = ImGuiOverlayOptions(**kwargs)
+        super().__init__(options)
         # InteractiveScene wrapping the current scene, created and owned by this plugin in build(). It backs the
         # scene-editing controls (feature gating + rebuild) so the user never instantiates one manually.
         self.interactive_scene = None
-        self._controlled_env_idx = controlled_env_idx
-        self._free_joint_pos_limit = free_joint_pos_limit
-        self._panel_width = panel_width
+        self._controlled_env_idx = options.controlled_env_idx
+        self._free_joint_pos_limit = options.free_joint_pos_limit
+        self._panel_width = options.panel_width
         self._imgui = None
         self._ctx = None
         self._impl = None
@@ -544,16 +544,14 @@ class ImGuiOverlayPlugin(ViewerPlugin):
 
         # Link Frame and its size, for the links of the kinematic and rigid solvers alike
         links_contexts = [
-            solver.render_context
-            for solver in (self.scene.sim.kinematic_solver, self.scene.sim.rigid_solver)
-            if solver.is_active
+            solver.render_context for solver in self.scene.sim.active_solvers if isinstance(solver, KinematicSolver)
         ]
         if links_contexts:
             is_changed, is_link_frames_shown = imgui.checkbox("Link Frame", self.scene.visualizer.link_frames)
             if is_changed:
                 self.scene.visualizer.set_link_frames(is_link_frames_shown)
             is_changed, link_frame_size = imgui.slider_float(
-                "Frame Size##link_frame_size", links_contexts[-1].link_frame_size, 0.02, 0.5, "%.2f"
+                "Frame Size##link_frame_size", links_contexts[0].link_frame_size, 0.02, 0.5, "%.2f"
             )
             if is_changed and link_frame_size > 0:
                 for links_context in links_contexts:
@@ -598,7 +596,7 @@ class ImGuiOverlayPlugin(ViewerPlugin):
             self.viewer.is_perspective = not new_ortho
 
     def _render_plugins(self):
-        """Render checkboxes to attach/detach the whitelisted optional viewer plugins at runtime.
+        """Render checkboxes to attach/detach the viewer plugins naming themselves with `overlay_label` at runtime.
 
         Each checkbox reflects whether an instance of that plugin class is currently registered on the viewer:
         ticking it builds and registers a fresh instance, unticking it detaches the live one. Toggling goes through
@@ -606,13 +604,17 @@ class ImGuiOverlayPlugin(ViewerPlugin):
         imgui = self._imgui
         viewer = self.scene.viewer
         registered = self.viewer.plugins
-        for label, plugin_cls in TOGGLEABLE_PLUGINS:
+        for options_cls, plugin_cls in tuple(VIEWER_PLUGINS_MAP.items()):
+            if plugin_cls.overlay_label is None:
+                continue
             instance = next((plugin for plugin in registered if isinstance(plugin, plugin_cls)), None)
-            changed, enabled = imgui.checkbox(f"{label}##plugin_{plugin_cls.__name__}", instance is not None)
+            changed, enabled = imgui.checkbox(
+                f"{plugin_cls.overlay_label}##plugin_{plugin_cls.__name__}", instance is not None
+            )
             if not changed:
                 continue
             if enabled:
-                viewer.add_plugin(plugin_cls())
+                viewer.add_plugin(options_cls())
             else:
                 viewer.remove_plugin(instance)
 

@@ -13,13 +13,16 @@ import pyglet
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.options.viewer_plugins import DefaultControlsOptions, ImGuiOverlayOptions, ViewerPluginOptions
 from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin, redirect_libc_stderr, tensor_to_array
 from genesis.utils.tools import Rate
 from genesis.vis import rasterizer
 from genesis.vis.keybindings import Key, KeyAction, Keybind, KeyMod
-from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin
-from genesis.vis.viewer_plugins import DefaultControlsPlugin
+
+# Imported for the overlay plugin to be registered for its options
+from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin  # noqa: F401
+from genesis.vis.viewer_plugins import VIEWER_PLUGINS_MAP
 
 if TYPE_CHECKING:
     from genesis.options.vis import ViewerOptions
@@ -51,10 +54,13 @@ class Viewer(BuildableMixin, RBC):
 
         self._enable_help_text = options.enable_help_text
         self._plugins: list["ViewerPlugin"] = []
+        plugins_options = list(options.plugins)
         if options.enable_default_keybinds:
-            self._plugins.append(DefaultControlsPlugin())
-        if options.enable_gui:
-            self._plugins.append(ImGuiOverlayPlugin())
+            plugins_options.insert(0, DefaultControlsOptions())
+        if options.enable_gui and not any(isinstance(plugin, ImGuiOverlayOptions) for plugin in plugins_options):
+            plugins_options.append(ImGuiOverlayOptions())
+        for plugin_options in plugins_options:
+            self.add_plugin(plugin_options)
 
         # Validate viewer options
         if any(e.shape != (3,) for e in (self._camera_init_pos, self._camera_init_lookat, self._camera_up)):
@@ -448,15 +454,28 @@ class Viewer(BuildableMixin, RBC):
         """
         self._window.remove_keybind(keybind_name)
 
-    def add_plugin(self, plugin: "ViewerPlugin") -> "ViewerPlugin":
+    def add_plugin(self, plugin: "ViewerPluginOptions | ViewerPlugin") -> "ViewerPlugin":
         """
         Add a viewer plugin to the viewer.
 
         Parameters
         ----------
+        plugin : ViewerPluginOptions | ViewerPlugin
+            The options of the viewer plugin to create and add, or the plugin itself.
+
+        Returns
+        -------
         plugin : ViewerPlugin
-            The viewer plugin to add.
+            The viewer plugin added.
         """
+        if isinstance(plugin, ViewerPluginOptions):
+            plugin_cls = VIEWER_PLUGINS_MAP.lookup(type(plugin))
+            if plugin_cls is None:
+                gs.raise_exception(
+                    f"No viewer plugin is registered for {type(plugin).__name__}. Import the module declaring it."
+                )
+            plugin = plugin_cls(plugin)
+
         # Register first so a failure in the plugin's build() leaves the viewer's plugin set unchanged; the plugin
         # is only recorded once it has successfully attached. The render lock serializes the attach with the viewer
         # thread when running in a thread; it is reentrant, so this is a no-op when called from a render callback

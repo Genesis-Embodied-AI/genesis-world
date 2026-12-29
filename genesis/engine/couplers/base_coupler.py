@@ -1,0 +1,117 @@
+from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Generic, TypeVar
+
+import genesis as gs
+from genesis.engine.solvers.base_solver import CheckpointMixin, Coupling, ErrnoMixin
+from genesis.options.solvers import BaseCouplerOptions
+from genesis.repr_base import RBC
+from genesis.utils.misc import BatchedMixin, BuildableMixin
+from genesis.utils.registry import Registry
+
+if TYPE_CHECKING:
+    from genesis.engine.entities.base_entity import Entity, EntityDescription
+    from genesis.engine.simulator import Simulator
+    from genesis.engine.solvers.base_solver import Solver
+
+
+OptionsT = TypeVar("OptionsT", bound=BaseCouplerOptions)
+
+
+# The coupler class of each class of coupler options, as 'Coupler.__init_subclass__' records it
+COUPLERS_MAP: Registry[BaseCouplerOptions, "Coupler"] = Registry()
+
+
+class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, ABC, Generic[OptionsT]):
+    """The coupler handling the interactions between the solvers of a scene.
+
+    A coupler class states the class of the options configuring it as its generic argument, such as
+    ``class SAPCoupler(Coupler[SAPCouplerOptions])``. A scene given these options, or a subclass of them, as its
+    `coupler_options` creates the coupler, whether Genesis or an extension declares it. The class states what it does to
+    the solvers of a scene in 'resolve_coupling'.
+
+    A coupler implements 'build' and 'couple'. It allocates its data as it builds, the error flags it registers with
+    'ErrnoMixin.register_errors' included. A coupler whose whole state lives in the arrays 'data' yields sets
+    `is_checkpointable` (see 'CheckpointMixin').
+    """
+
+    is_differentiable: bool = False
+    """Whether the coupler supports a scene with `requires_grad` (see 'Solver.is_differentiable')."""
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        COUPLERS_MAP.record(cls, Coupler)
+
+    @classmethod
+    def resolve_coupling(
+        cls, options: BaseCouplerOptions, solvers_entities: "Mapping[type[Solver], Sequence[Entity]]"
+    ) -> Coupling:
+        """Return what the coupler does to the solvers of a scene, from its options and the entities of the scene.
+
+        The simulator resolves it as the scene builds, and gives it to every solver before building any (see
+        'Solver.coupling'). By default, the coupler takes part in a scene with a single active solver, and coupling
+        forces act on the rigid links as soon as several solvers simulate entities.
+
+        Parameters
+        ----------
+        options : BaseCouplerOptions
+            The options of the coupler.
+        solvers_entities : Mapping[type[Solver], Sequence[Entity]]
+            The entities of the scene by the class of the solver simulating them, for every solver simulating any.
+
+        Returns
+        -------
+        coupling : Coupling
+            What the coupler does to the solvers it couples.
+        """
+        return Coupling(has_rigid_coupling_forces=len(solvers_entities) > 1)
+
+    def check_entity(self, desc: "EntityDescription") -> None:
+        """Raise if the coupler does not support an entity, as it is added to the scene.
+
+        Nothing of the entity is in the scene yet, which stays usable once it is refused. The entity is judged alone,
+        without the others of the scene. Does nothing by default.
+
+        Parameters
+        ----------
+        desc : EntityDescription
+            The description of the entity, its asset being read. Its material is `desc.spec.material`.
+        """
+
+    def __init__(self, simulator: "Simulator", options: OptionsT) -> None:
+        self.sim = simulator
+        self.options = options
+
+    @gs.assert_unbuilt
+    @abstractmethod
+    def build(self, n_envs: int) -> None:
+        """Allocate the data of the coupler, once every solver is built and the substep interval is known.
+
+        An implementation calls it first, and sets `_is_built` once its data is valid.
+
+        Parameters
+        ----------
+        n_envs : int
+            The number of parallel environments, 0 for a scene without them.
+        """
+        super().build(n_envs)
+
+    def destroy(self) -> None:
+        """Release what the coupler holds outside its data, a coupler whose build failed or never ran included."""
+        self._is_built = False
+
+    def reset(self, envs_idx=None) -> None:
+        """Restart what the coupler holds outside its data in the given environments, all of them if None.
+
+        The state of a checkpointable coupler is written back beforehand by 'set_state'. Does nothing by default.
+        """
+
+    def preprocess(self) -> None:
+        """Prepare the coupling of a substep, before any solver starts the substep. Does nothing by default."""
+
+    @abstractmethod
+    def couple(self) -> None:
+        """Apply the interactions between the solvers within a substep.
+
+        It runs after the 'substep_pre_coupling' of every solver and before the 'substep_post_coupling' of any.
+        """

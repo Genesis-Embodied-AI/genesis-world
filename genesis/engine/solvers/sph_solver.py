@@ -52,7 +52,7 @@ from genesis.utils.simt import (
     qd_block_sum,
 )
 
-from .base_solver import ERROR_CODE, SimulatorState
+from .base_solver import ERROR_CODE, SimulatorState, Solver
 from .particle_solver import ParticlesInfo, ParticlesState, ParticleSolver
 
 if TYPE_CHECKING:
@@ -297,7 +297,7 @@ class SPHConfig(Config):
     log2_n_neighbor_lanes: int
 
 
-class SPHSolver(ParticleSolver):
+class SPHSolver(ParticleSolver, Solver[SPHOptions]):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.SPH
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')

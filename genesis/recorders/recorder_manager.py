@@ -1,5 +1,6 @@
 import functools
 import threading
+import warnings
 import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -8,6 +9,7 @@ import torch
 
 import genesis as gs
 from genesis.utils.misc import BuildableMixin
+from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     from .base_recorder import Recorder, RecorderOptions
@@ -23,7 +25,8 @@ class RecorderManager(BuildableMixin):
         The simulation time step.
     """
 
-    RECORDER_TYPES_MAP = {}
+    # The recorder class of each class of recorder options, as 'Recorder.__init_subclass__' records it
+    RECORDER_TYPES_MAP: Registry["RecorderOptions", "Recorder"] = Registry()
 
     def __init__(self, step_dt: float):
         self._step_dt = step_dt
@@ -50,7 +53,11 @@ class RecorderManager(BuildableMixin):
         recorder : Recorder
             The created recorder object.
         """
-        recorder_cls = RecorderManager.RECORDER_TYPES_MAP[type(rec_options)]
+        recorder_cls = RecorderManager.RECORDER_TYPES_MAP.lookup(type(rec_options))
+        if recorder_cls is None:
+            gs.raise_exception(
+                f"No recorder class is registered for {type(rec_options).__name__}. Import the module declaring it."
+            )
         recorder = recorder_cls(self, rec_options, data_func)
         self._recorders.append(recorder)
         return recorder
@@ -168,6 +175,14 @@ class RecorderManager(BuildableMixin):
 
 
 def register_recording(options_cls: type["RecorderOptions"]):
+    # Deprecated. A plugin module is typically imported before 'gs.init' creates the logger.
+    warnings.warn(
+        "'register_recording' is deprecated. State the options class as the generic argument of the recorder instead, "
+        f"e.g. 'class MyRecorder(Recorder[{options_cls.__name__}])'.",
+        FutureWarning,
+        stacklevel=2,
+    )
+
     def _impl(recorder_cls: type["Recorder"]):
         RecorderManager.RECORDER_TYPES_MAP[options_cls] = recorder_cls
         return recorder_cls

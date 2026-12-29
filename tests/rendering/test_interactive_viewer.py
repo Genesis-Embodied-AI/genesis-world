@@ -1,5 +1,7 @@
+import importlib
 import re
 import sys
+import textwrap
 import threading
 import time
 
@@ -38,6 +40,72 @@ def wait_for_viewer_events(viewer, condition_fn, timeout=300.0, sleep_interval=0
         time.sleep(sleep_interval)
     else:
         raise AssertionError("Keyboard event not processed before timeout")
+
+
+@pytest.mark.required
+@pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
+def test_plugin_options(tmp_path):
+    # A plugin of an extension, whose options name it, sits next to them in a package imported by its options alone
+    package = "viewer_plugin_extension"
+    (tmp_path / package).mkdir()
+    (tmp_path / package / "__init__.py").write_text("")
+    (tmp_path / package / "options.py").write_text(
+        textwrap.dedent(
+            """\
+            from genesis.options import ViewerPluginOptions
+
+            class StepCounterOptions(ViewerPluginOptions["StepCounterPlugin"]):
+                increment: int = 1
+            """
+        )
+    )
+    (tmp_path / package / "plugin.py").write_text(
+        textwrap.dedent(
+            """\
+            from genesis.vis.viewer_plugins import ViewerPlugin
+
+            from .options import StepCounterOptions
+
+            class StepCounterPlugin(ViewerPlugin[StepCounterOptions]):
+                def __init__(self, options):
+                    super().__init__(options)
+                    self.count = 0
+
+                def update_on_sim_step(self, advanced):
+                    self.count += self.options.increment
+            """
+        )
+    )
+
+    sys.path.insert(0, str(tmp_path))
+    try:
+        options = importlib.import_module(f"{package}.options")
+        scene = gs.Scene(
+            viewer_options=gs.options.ViewerOptions(
+                run_in_thread=False,
+                enable_help_text=False,
+                enable_default_keybinds=False,
+                plugins=(
+                    options.StepCounterOptions(increment=2),
+                    gs.options.MouseInteractionOptions(spring_slack=0.05),
+                ),
+            ),
+            show_viewer=True,
+        )
+        counter, mouse = scene.viewer.plugins
+        assert isinstance(mouse, gs.vis.viewer_plugins.MouseInteractionPlugin)
+        assert mouse.options.spring_slack == pytest.approx(0.05)
+        scene.build()
+        counter_late = scene.viewer.add_plugin(options.StepCounterOptions())
+        scene.step()
+        scene.step()
+        assert counter.count == 4
+        assert counter_late.count == 2
+    finally:
+        sys.path.remove(str(tmp_path))
+        for module_name in list(sys.modules):
+            if module_name.startswith(package):
+                del sys.modules[module_name]
 
 
 @pytest.mark.required
@@ -604,7 +672,7 @@ def test_mouse_interaction_plugin(
 
     scene.viewer.add_plugin(DrawProbe())
     scene.viewer.add_plugin(
-        gs.vis.viewer_plugins.MouseInteractionPlugin(
+        gs.options.MouseInteractionOptions(
             use_force=use_force,
             spring_slack=SPRING_SLACK,
             use_visual_geom=use_visual_geom,

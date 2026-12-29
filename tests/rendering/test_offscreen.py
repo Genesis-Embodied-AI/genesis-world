@@ -12,6 +12,7 @@ from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSu
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.solvers.fem_solver import FEMScopedRenderContext
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
@@ -1236,6 +1237,11 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
 )
 @pytest.mark.parametrize("segmentation_level", ["entity", "link", "geom"])
 def test_segmentation_map(segmentation_level, is_debug, renderer_type, renderer, show_viewer):
+    # A subclass stating no component leaves its base drawing the FEM entities
+    class EmptyScopedRenderContext(FEMScopedRenderContext):
+        def build(self):
+            pass
+
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             enable_collision=False,  # Disable many physics features to speedup compilation

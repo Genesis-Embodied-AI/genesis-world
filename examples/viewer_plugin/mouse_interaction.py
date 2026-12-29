@@ -72,7 +72,7 @@ def main():
         )
 
     scene.viewer.add_plugin(
-        gs.vis.viewer_plugins.MouseInteractionPlugin(
+        gs.options.MouseInteractionOptions(
             use_force=args.use_force,
             color=(0.1, 0.6, 0.8, 0.6),
             use_visual_geom=args.use_visual_geom,

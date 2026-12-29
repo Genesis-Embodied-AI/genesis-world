@@ -2,6 +2,7 @@ import logging
 import sys
 import tempfile
 import weakref
+from collections.abc import Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -14,26 +15,28 @@ import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity.inertial import RHO_MUJOCO, RHO_OBJECT, RHO_ROBOT
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.materials.FEM.cloth import Cloth
-from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
+from genesis.engine.solvers.base_solver import Coupling
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import LinksState
+from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.options.solvers import IPCCouplerOptions, RigidOptions
-from genesis.repr_base import RBC
 from genesis.utils.data import ENVS, Data, DataKind, field
 from genesis.utils.misc import (
-    BatchedMixin,
-    BuildableMixin,
     geometric_mean,
     harmonic_mean,
     qd_to_numpy,
     tensor_to_array,
 )
 
+from ..base_coupler import Coupler
+
 if TYPE_CHECKING:
     from genesis.engine.entities import FEMEntity, RigidEntity
+    from genesis.engine.entities.base_entity import Entity, EntityDescription
     from genesis.engine.entities.rigid_entity import RigidJoint, RigidLink
     from genesis.engine.simulator import Simulator
-    from genesis.engine.solvers import FEMSolver, RigidSolver
+    from genesis.engine.solvers import FEMSolver
+    from genesis.engine.solvers.base_solver import Solver
     from uipc.gui import SceneGUI
 
 # Check if libuipc is available
@@ -129,7 +132,7 @@ class IPCCouplerState(Data, kind=DataKind.STATE):
     errno: qd.Tensor = field(int, shape=(ENVS,))
 
 
-class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
+class IPCCoupler(Coupler[IPCCouplerOptions]):
     """
     Coupler class for handling Incremental Potential Contact (IPC) simulation coupling.
 
@@ -137,8 +140,33 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
     including rigid links (as ABD bodies) and FEM entities in a unified contact framework.
     """
 
-    # Whether the coupler supports a scene with `requires_grad` (see 'Solver.is_differentiable')
-    is_differentiable = False
+    @classmethod
+    def resolve_coupling(
+        cls, options: IPCCouplerOptions, solvers_entities: "Mapping[type[Solver], Sequence[Entity]]"
+    ) -> Coupling:
+        # Every rigid entity whose material enables coupling is coupled (see '_setup_coupling_config'). The coupler
+        # simulates its links as bodies of its own, the rigid solver integrating its motion once the coupling is done.
+        has_rigid_coupling = any(
+            entity.material.needs_coup
+            for solver_cls, entities in solvers_entities.items()
+            if issubclass(solver_cls, RigidSolver)
+            for entity in entities
+        )
+        return Coupling(
+            has_rigid_coupling_forces=len(solvers_entities) > 1 or has_rigid_coupling,
+            _is_rigid_substep_deferred=has_rigid_coupling,
+            _is_coup_type_honored=True,
+            is_fem_simulated=True,
+            is_vertex_constraint_supported=False,
+        )
+
+    def check_entity(self, desc: "EntityDescription") -> None:
+        if (
+            isinstance(desc.spec, gs.entities.Rigid)
+            and desc.spec.material.coup_type == "ipc_only"
+            and any(l_desc.is_robot for l_desc in desc.links)
+        ):
+            gs.raise_exception("`RigidMaterial.coup_type='ipc_only'` only supported by rigid non-articulated objects.")
 
     def __init__(self, simulator: "Simulator", options: IPCCouplerOptions) -> None:
         """
@@ -158,9 +186,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 "`pip install pyuipc`."
             )
 
-        self.sim = simulator
+        super().__init__(simulator, options)
         self.ipc_coupler_state: IPCCouplerState | None = None
-        self.options = options
 
         # Define some proxies for convenience
         self.rigid_solver: "RigidSolver" = self.sim.rigid_solver
@@ -897,10 +924,6 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
     # ============================================================
     # Section 2: Core implementation
     # ============================================================
-
-    def preprocess(self):
-        """Preprocessing step before coupling"""
-        pass
 
     def couple(self):
         """

@@ -1,5 +1,6 @@
 """Typed specs an entity is constructed from, each class deciding the kind of entity and the solver simulating it."""
 
+import inspect
 from collections.abc import Iterable
 from types import TracebackType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Self, TypeVar, overload
@@ -11,6 +12,7 @@ from genesis.constants import STRUCTURE
 from genesis.engine import materials
 from genesis.engine.materials.base import Material
 from genesis.repr_base import get_public_name
+from genesis.utils.registry import Registry
 
 from . import indices
 from .morphs import Morph
@@ -35,17 +37,21 @@ if TYPE_CHECKING:
 
 EntityT = TypeVar("EntityT", bound="Entity")
 
+# The entity spec class admitting each material class, as 'Spec.__pydantic_init_subclass__' records it
+ENTITY_SPECS_MAP: Registry[Material, "Spec"] = Registry()
+
 
 def get_entity_spec_cls(material: Material) -> type["Spec"]:
     """Return the entity spec class of the solver simulating a material, raising if no solver simulates it.
 
-    A material goes to the class of the nearest of its bases that the solvers of Genesis simulate, so a subclass a user
-    declares goes where the material it derives from goes.
+    A material goes to the class admitting the nearest of its bases, so a subclass a user declares goes where the
+    material it derives from goes, unless an entity spec class admits that subclass itself.
     """
+    # The generic argument of a material names its entity instead of its spec, so nothing is left to discover by name
+    # (see 'Registry.lookup')
     for material_cls in type(material).__mro__:
-        spec_cls = _SPEC_CLS_BY_MATERIAL_CLS.get(material_cls)
-        if spec_cls is not None:
-            return spec_cls
+        if material_cls in ENTITY_SPECS_MAP:
+            return ENTITY_SPECS_MAP[material_cls]
     gs.raise_exception(f"No entity spec class admits material {type(material).__name__}.")
 
 
@@ -147,6 +153,16 @@ class Spec(Options, Generic[EntityT]):
     patches: tuple[Patch, ...] = ()
 
     _is_held: bool = PrivateAttr(default=False)
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        # A subclass declaring the material of its base again leaves that material to the base
+        if "material" in inspect.get_annotations(cls):
+            material_cls = cls.model_fields["material"].annotation
+            spec_cls = ENTITY_SPECS_MAP.get(material_cls)
+            if spec_cls is None or not issubclass(cls, spec_cls):
+                ENTITY_SPECS_MAP[material_cls] = cls
 
     @model_validator(mode="before")
     @classmethod
@@ -744,11 +760,3 @@ class Hybrid(Spec["HybridEntity"]):
     def structure(self) -> STRUCTURE:
         """How the shape and the connectivity of the entity change, which the material of its skin decides."""
         return self.material.material_soft.structure
-
-
-# The entity spec class each material class goes to, the one each spec class declares for its material. A
-# material takes the class of the nearest of its bases (see 'get_entity_spec_cls').
-_SPEC_CLS_BY_MATERIAL_CLS: dict[type[Any] | None, type[Spec]] = {
-    spec_cls.model_fields["material"].annotation: spec_cls
-    for spec_cls in (Rigid, Kinematic, FEM, MPM, SPH, PBD, Hybrid)
-}

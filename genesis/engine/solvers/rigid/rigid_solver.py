@@ -80,7 +80,7 @@ from genesis.utils.misc import (
     tensor_to_array,
 )
 
-from ..base_solver import GravityMixin, TimeBasedMixin, kernel_set_info
+from ..base_solver import GravityMixin, Solver, TimeBasedMixin, kernel_set_info
 from ..kinematic_solver import (
     KinematicScopedRenderContext,
     KinematicSolver,
@@ -252,7 +252,8 @@ def _sanitize_sol_params(
     return sol_params
 
 
-class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
+class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOptions]):
+    is_standalone = True
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Rigid
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.RigidEntity
 
@@ -1098,13 +1099,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 gs.raise_exception(
                     "Only approximate_implicitfast integrator is supported yet when requires_grad is True."
                 )
-            from genesis.engine.couplers import IPCCoupler, SAPCoupler
-
-            if isinstance(self.sim.coupler, (SAPCoupler, IPCCoupler)):
-                gs.raise_exception(
-                    f"{type(self.sim.coupler).__name__} is not supported yet when requires_grad is True."
-                )
-
             if self._options.noslip_iterations > 0:
                 gs.raise_exception("Noslip is not supported yet when requires_grad is True.")
             if self._options.enable_torsional_friction or self._options.enable_rolling_friction:
@@ -1598,8 +1592,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # wrote at once (see 'untracked_launches').
     @untracked_launches()
     def substep(self):
-        from genesis.engine.couplers import IPCCoupler, SAPCoupler
-
         # The substep writes the state and computes what derives from it, committed once it is over, so that couplers
         # and other solvers read its arrays fresh within the substep (see 'Simulator.substep'). Derived arrays:
         # * At its start after another substep with nothing written in between, the common case, every derived array is
@@ -1645,13 +1637,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if self._enable_mujoco_compatibility:
             substep_status &= ~FORWARD_UPDATED
         enable_constraint = not self._disable_constraint
-        is_noslip = self._options.noslip_iterations > 0
 
         # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
-        # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
-        # its own bodies.
-        is_ipc_coupled = isinstance(self.sim.coupler, IPCCoupler) and self.sim.coupler.has_any_rigid_coupling
-        if self._use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
+        # in abd/misc.py).
+        if self._use_hibernation and self._coupling.has_rigid_coupling_forces:
             kernel_wake_up_coupled_links(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
@@ -1685,8 +1674,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 kernel_forward_kinematics_links_geoms(
                     envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )
-        elif isinstance(self.sim.coupler, SAPCoupler):
-            # A SAP-coupled substep replaces the constraint solve by the coupler's own, so it keeps its own launches.
+        elif self._coupling._is_rigid_constraint_solved:
+            # The coupler's own solve replaces the constraint solve, so such a substep keeps its own launches.
             kernel_step_1(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config, substep_status
             )
@@ -1721,28 +1710,33 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.rigid_info,
                     self.rigid_config,
                 )
-                solve_body(
-                    self.dyn_state,
-                    self.island_state,
-                    constraint_solver.constraint_state,
-                    self.dyn_info,
-                    self.rigid_info,
-                    self.rigid_config,
-                    constraint_solver._n_iterations,
-                )
-            kernel_substep_post(
-                self.dyn_state,
-                self.island_state,
-                collider.collider_state,
-                constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
-                enable_constraint,
-                is_noslip,
-                self._errno,
-            )
+                if not self._coupling.is_rigid_constraint_solve_deferred:
+                    solve_body(
+                        self.dyn_state,
+                        self.island_state,
+                        constraint_solver.constraint_state,
+                        self.dyn_info,
+                        self.rigid_info,
+                        self.rigid_config,
+                        constraint_solver._n_iterations,
+                    )
+            if not self._coupling.is_rigid_constraint_solve_deferred:
+                self._finish_substep()
         self.changelog.commit()
+
+    def _finish_substep(self) -> None:
+        kernel_substep_post(
+            self.dyn_state,
+            self.island_state,
+            self.collider.collider_state,
+            self.constraint_solver.constraint_state,
+            self.dyn_info,
+            self.rigid_info,
+            self.rigid_config,
+            enable_constraint=not self._disable_constraint,
+            run_noslip=self._options.noslip_iterations > 0,
+            errno=self._errno,
+        )
 
     def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
         # The wrenches the other solvers summed exactly over this substep join the external wrench of the links
@@ -1996,34 +1990,25 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
 
     def substep_pre_coupling(self):
-        if self.is_active:
-            # Skip the rigid substep when using IPCCoupler (IPC handles rigid simulation)
-            from genesis.engine.couplers import IPCCoupler
-
-            if isinstance(self.sim.coupler, IPCCoupler):
-                # If any rigid entity is coupled to IPC, skip pre-coupling rigid simulation
-                # The rigid simulation will be done in post-coupling phase instead
-                if self.sim.coupler.has_any_rigid_coupling:
-                    return
-
+        if self.is_active and not self._coupling._is_rigid_substep_deferred:
             self.substep()
 
     def substep_post_coupling(self):
-        from genesis.engine.couplers import IPCCoupler, SAPCoupler
-
         if not self.is_active:
             return
 
-        if isinstance(self.sim.coupler, SAPCoupler):
+        if self._coupling._is_rigid_constraint_solved:
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
                 kernel_update_qacc_from_qvel_delta(self.dyn_state, self.rigid_info, self.rigid_config)
                 kernel_step_2(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno)
-        elif isinstance(self.sim.coupler, IPCCoupler):
-            # If any rigid entity is coupled to IPC, perform rigid simulation in post-coupling phase.
-            # Collision exclusion for IPC-coupled links is handled in the collider at build time.
-            if self.sim.coupler.has_any_rigid_coupling:
-                self.substep()
+        elif self._coupling.is_rigid_constraint_solve_deferred:
+            # The integration belongs to the substep, which recorded it (see 'substep')
+            with untracked_launches():
+                self._finish_substep()
+        elif self._coupling._is_rigid_substep_deferred:
+            # The collider excludes the contacts the coupler handles at build time
+            self.substep()
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- state get/set -------------------------------------
@@ -3549,14 +3534,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         if self._requires_grad:
             gs.raise_exception("Screw constraints are not supported yet when requires_grad is True.")
-        if limit is not None or frictionloss > 0.0:
-            from genesis.engine.couplers import SAPCoupler
-
-            if isinstance(self.sim.coupler, SAPCoupler):
-                gs.raise_exception(
-                    f"{type(self.sim.coupler).__name__} does not support the travel limit and the dry friction of a "
-                    "screw constraint yet."
-                )
+        if (limit is not None or frictionloss > 0.0) and self._coupling._is_rigid_constraint_solved:
+            gs.raise_exception(
+                "The coupler of the scene does not support the travel limit and the dry friction of a screw constraint "
+                "yet."
+            )
         axis = np.asarray(axis, dtype=gs.np_float)
         axis_norm = np.linalg.norm(axis)
         anchor_pos = np.zeros(3, dtype=gs.np_float) if pos is None else np.asarray(pos, dtype=gs.np_float)

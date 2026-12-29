@@ -601,7 +601,7 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
             self.context = scene.visualizer.context
             self.renderer = scene.visualizer.rasterizer
         else:
-            if not scene.sim.rigid_only and scene.n_envs > 1:
+            if scene.sim.standalone_solver is None and scene.n_envs > 1:
                 gs.raise_exception("Rasterizer with n_envs > 1, does not work when using non rigid simulation")
             if scene.n_envs > 1:
                 gs.logger.warning(

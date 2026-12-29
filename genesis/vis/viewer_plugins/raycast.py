@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 import genesis as gs
+from genesis.options.viewer_plugins import ViewerPluginOptions
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, with_lock
 from genesis.utils.raycast import Ray, RayHit
 from genesis.utils.raycast_qd import (
@@ -134,7 +135,7 @@ class Raycaster:
         return closest_hit
 
 
-class RaycasterViewerPlugin(ViewerPlugin):
+class RaycasterViewerPlugin[OptionsT: ViewerPluginOptions](ViewerPlugin[OptionsT]):
     """
     Base viewer plugins using mouse raycast
 
@@ -146,10 +147,12 @@ class RaycasterViewerPlugin(ViewerPlugin):
         move, several times the price of the collision meshes on detailed geometry, and the geometry reported back is
         the visual one, which the physics ignores. Only entities whose spec sets use_visual_raycasting=True are visible
         to the cast. Default is False.
+    options : ViewerPluginOptions | None, optional
+        The options creating the plugin (see `ViewerPlugin`). Default is None.
     """
 
-    def __init__(self, use_visual_geom: bool = False) -> None:
-        super().__init__()
+    def __init__(self, use_visual_geom: bool = False, options: OptionsT | None = None) -> None:
+        super().__init__(options)
         self.use_visual_geom = use_visual_geom
         self._raycaster: "Raycaster | None" = None
 

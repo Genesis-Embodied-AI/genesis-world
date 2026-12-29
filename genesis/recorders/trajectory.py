@@ -40,7 +40,6 @@ from genesis.utils.misc import data_to_array, tensor_to_array
 from genesis.utils.tools import Rate
 
 from .file_writers import BaseFileWriter
-from .recorder_manager import register_recording
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene, TrajectorySource
@@ -808,8 +807,7 @@ def save_checkpoint(path: str | os.PathLike, source: "TrajectorySource") -> None
         file.write(_pack_record(LAST_MAGIC, 0, payload))
 
 
-@register_recording(TrajectoryFile)
-class TrajectoryFileWriter(BaseFileWriter):
+class TrajectoryFileWriter(BaseFileWriter[TrajectoryFile]):
     """Write the frames of a scene to a trajectory file (see TrajectoryFile), one chunk at a time.
 
     Each frame captures the state a step starts from, control inputs included, since it is read before the step. The

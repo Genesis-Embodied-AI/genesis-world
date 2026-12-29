@@ -51,7 +51,7 @@ from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, tenso
 from genesis.utils.sdf import SDFInfo
 from genesis.utils.simt import requires_deterministic_accumulation
 
-from .base_solver import ERROR_CODE, kernel_set_actu
+from .base_solver import ERROR_CODE, Solver, kernel_set_actu
 from .particle_solver import ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
@@ -375,7 +375,7 @@ class MPMMaterials:
 _MPM_MATERIALS_CACHE = OwnedCache()
 
 
-class MPMSolver(ParticleSolver):
+class MPMSolver(ParticleSolver, Solver[MPMOptions]):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.MPM
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')

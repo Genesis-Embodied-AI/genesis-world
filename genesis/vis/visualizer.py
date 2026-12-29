@@ -3,6 +3,7 @@ import sys
 import pyglet
 
 import genesis as gs
+from genesis.engine.solvers import KinematicSolver
 from genesis.engine.state_change import StateChange, Subscriber, Tracker
 from genesis.repr_base import RBC
 from genesis.typing import IndexType
@@ -347,17 +348,18 @@ class Visualizer(BuildableMixin, RBC):
     def link_frames(self) -> bool:
         """Whether the frames of the links of every kinematic and rigid entity are drawn (see
         ``KinematicVisOptions.link_frames``)."""
-        sim = self._scene.sim
-        solvers = (sim.kinematic_solver, sim.rigid_solver)
-        return all(solver.render_context.link_frames for solver in solvers if solver.is_active)
+        return all(
+            solver.render_context.link_frames
+            for solver in self._scene.sim.active_solvers
+            if isinstance(solver, KinematicSolver)
+        )
 
     @gs.assert_built
     def set_link_frames(self, link_frames: bool) -> None:
         """Draw the frames of the links of every kinematic and rigid entity, or stop drawing them (see
         ``KinematicVisOptions.link_frames``)."""
-        sim = self._scene.sim
-        for solver in (sim.kinematic_solver, sim.rigid_solver):
-            if solver.is_active:
+        for solver in self._scene.sim.active_solvers:
+            if isinstance(solver, KinematicSolver):
                 solver.render_context.set_link_frames(link_frames)
 
     @property

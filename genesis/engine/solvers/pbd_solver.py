@@ -35,7 +35,7 @@ from genesis.utils.geom import (
 )
 from genesis.utils.misc import qd_to_torch
 
-from .base_solver import SimulatorState
+from .base_solver import SimulatorState, Solver
 from .particle_solver import ParticlesInfo, ParticlesState, ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
@@ -173,7 +173,7 @@ class PBDConfig(Config):
     n_viscosity_iterations: int
 
 
-class PBDSolver(ParticleSolver):
+class PBDSolver(ParticleSolver, Solver[PBDOptions]):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.PBD
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')

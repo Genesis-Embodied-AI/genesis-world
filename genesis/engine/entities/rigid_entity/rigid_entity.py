@@ -1728,17 +1728,6 @@ class RigidEntity(KinematicEntity):
         # (e.g. the ground plane).
         self._is_local_collision_mask = isinstance(self._morph, (gs.morphs.MJCF, gs.morphs.USD))
 
-        # Imported here since the couplers import the rigid entity package
-        from genesis.engine.couplers import IPCCoupler
-
-        # Make sure that the entity is not object
-        if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
-            and self.material.coup_type == "ipc_only"
-            and any(l_desc.is_robot for l_desc in self._desc.links)
-        ):
-            gs.raise_exception("`RigidMaterial.coup_type='ipc_only'` only supported by rigid non-articulated objects.")
-
         super()._load_model()
 
         # Gathered once every variant is added, since the collision geoms of the variants of a link follow its own
@@ -2347,10 +2336,8 @@ class RigidEntity(KinematicEntity):
             solver. The internal link origin is the authored one moved by the morph 'offset_pos' / 'offset_quat' and, on
             a free root link with 'align=True', by the inertial alignment. Defaults to True.
         """
-        from genesis.engine.couplers import IPCCoupler
-
         if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
+            self._solver.coupling._is_coup_type_honored
             and self.material.coup_type is not None
             and self.base_link.is_fixed
         ):
@@ -2378,10 +2365,8 @@ class RigidEntity(KinematicEntity):
             solver. The internal link origin is the authored one moved by the morph 'offset_pos' / 'offset_quat' and, on
             a free root link with 'align=True', by the inertial alignment. Defaults to True.
         """
-        from genesis.engine.couplers import IPCCoupler
-
         if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
+            self._solver.coupling._is_coup_type_honored
             and self.material.coup_type is not None
             and self.base_link.is_fixed
         ):
@@ -2445,9 +2430,7 @@ class RigidEntity(KinematicEntity):
             Whether to zero the velocity of all the entity's dofs. Defaults to True. This is a safety measure after a
             sudden change in entity pose.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "external_articulation":
+        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "external_articulation":
             gs.raise_exception("This method is not supported by `RigidMaterial.coup_type='external_articulation'`.")
         super().set_qpos(qpos, qs_idx_local, envs_idx, zero_velocity=zero_velocity)
 
@@ -2664,9 +2647,7 @@ class RigidEntity(KinematicEntity):
             Whether to zero the velocity of all the entity's dofs. Defaults to True. This is a safety measure after a
             sudden change in entity pose.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "external_articulation":
+        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "external_articulation":
             gs.raise_exception("This method is not supported by `RigidMaterial.coup_type='external_articulation'`.")
         super().set_dofs_position(position, dofs_idx_local, envs_idx, zero_velocity=zero_velocity)
 
@@ -2688,9 +2669,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2710,9 +2689,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2733,9 +2710,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2757,9 +2732,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)

@@ -3,7 +3,7 @@ import functools
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from enum import IntFlag
-from typing import TYPE_CHECKING, ClassVar, overload
+from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, overload
 
 import numpy as np
 import torch
@@ -11,7 +11,7 @@ import torch
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.entities.base_entity import Entity
+from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.force_fields import ForceField, ForceFields
 from genesis.engine.state_change import (
     REFRESH_POLICY,
@@ -26,6 +26,7 @@ from genesis.engine.state_change import (
 )
 from genesis.engine.states import SystemCheckpoint
 from genesis.grad.bridge import RolloutGraph, no_grad
+from genesis.options.solvers import SolverOptions
 from genesis.repr_base import RBC
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
@@ -57,13 +58,14 @@ from genesis.utils.misc import (
     read_indexed_tensor,
     sanitize_index,
 )
-
+from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     from genesis.engine.render_context import ScopedRenderContext
     from genesis.engine.simulator import Simulator
-    from genesis.options import Options
 
+
+OptionsT = TypeVar("OptionsT", bound=SolverOptions)
 
 # The bits of an errno: those of an int32 without its sign bit, the flags being int32 kernel literals
 ERRNO_BITS = 31
@@ -103,6 +105,55 @@ class SimulatorState(Data, kind=DataKind.SCRATCH):
     """
 
     t: qd.Tensor = field(float, shape=(ENVS,))
+
+
+@dataclasses.dataclass(frozen=True)
+class Coupling:
+    """What the coupler of a scene does to the solvers it couples, which every solver knows before it builds.
+
+    A coupler class states it for a scene from its options and the entities of the scene (see
+    'Coupler.resolve_coupling'), so that a solver adapts to any coupler without knowing its class.
+    """
+
+    is_lone_solver_coupled: bool = True
+    """Whether the coupler takes part in a scene with a single active solver able to step alone.
+
+    The steps of such a scene skip the coupler otherwise (see 'Solver.is_standalone').
+    """
+    has_rigid_coupling_forces: bool = False
+    """Whether coupling forces act on the rigid links, waking the links they reach from hibernation."""
+    is_rigid_constraint_solve_deferred: bool = False
+    """Whether the coupler solves the constraints the rigid solver assembled together with its own coupling.
+
+    The rigid solver runs its substep up to the assembly of the constraints before the coupling. 'Coupler.couple' then
+    writes the solution into the state of the constraint solver (`qacc` and `qfrc_constraint`), or into the
+    acceleration and the force of the dofs in a scene with `disable_constraint`. The rigid solver integrates it once the
+    coupling is done.
+    """
+    is_fem_simulated: bool = False
+    """Whether the coupler simulates the FEM entities itself, in place of the FEM solver.
+
+    'Coupler.couple' then writes the velocity of every FEM vertex at the end of the substep (`vertices.vel_next`), which
+    the FEM solver advances the positions with.
+    """
+    is_vertex_constraint_supported: bool = True
+    """Whether the coupler supports constraining the vertices of the FEM entities."""
+
+    # FIXME: The couplers of Genesis alone set the fields below, which take over part of the rigid solver itself instead
+    # of coupling it with others. They go away with 'IPCCoupler' and once 'SAPCoupler' leaves the rigid contacts and
+    # constraints to the rigid solver.
+    # Whether the coupler solves the contacts and the constraints of the rigid entities, in place of the rigid solver,
+    # which then neither detects collisions nor assembles constraints.
+    _is_rigid_constraint_solved: bool = False
+    # Whether the coupler moves the rigid bodies it couples before the rigid solver integrates its substep, which the
+    # rigid solver then runs once the coupling is done.
+    _is_rigid_substep_deferred: bool = False
+    # Whether the coupler couples each rigid entity by the coupling type of its material ('RigidMaterial.coup_type'),
+    # taking over the contacts of the links it couples.
+    _is_coup_type_honored: bool = False
+    # Whether the coupler solves the motion of the FEM vertices from their momentum residual, which spares the free
+    # solve of the implicit FEM solver.
+    _is_fem_free_solve_skipped: bool = False
 
 
 class TimeBasedMixin:
@@ -609,9 +660,25 @@ class GravityMixin(BuildableMixin):
 _FORCE_FIELDS_CACHE = OwnedCache()
 
 
-class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
+# The solver class of each class of solver options, as 'Solver.__init_subclass__' records it
+SOLVERS_MAP: Registry[SolverOptions, "Solver"] = Registry()
+
+
+class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, Generic[OptionsT]):
+    """The solver simulating the entities of one kind in a scene.
+
+    A solver class states the class of the options configuring it as its generic argument, such as
+    ``class SPHSolver(ParticleSolver, Solver[SPHOptions])``. The simulator creates the solver registered for each of the
+    solver options of the scene. A scene given a subclass of these options, which another solver class states, is
+    simulated by that solver instead. Declaring such a solver changes nothing in the other scenes.
+    """
+
     # Whether the solver supports a scene with `requires_grad`, which every active solver of such a scene must
     is_differentiable: bool = False
+    # Whether the solver defines 'substep', advancing its entities over a whole substep without a coupler. The simulator
+    # then runs nothing else in a scene where it is the only active solver, if the coupler has no part in such a scene
+    # (see 'Coupling.is_lone_solver_coupled').
+    is_standalone: bool = False
     # The entity spec class whose entities the solver simulates, which the simulator dispatches on
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
@@ -619,7 +686,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # Argument names of '@mutates' methods holding written item indices (see 'ChangeLog')
     items_args: ClassVar[tuple[str, ...]] = ()
 
-    def __init__(self, sim: "Simulator", options):
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        SOLVERS_MAP.record(cls, Solver)
+
+    def __init__(self, sim: "Simulator", options: OptionsT):
         self._uid = gs.UID()
         self._sim = sim
         self._options = options
@@ -633,6 +704,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         # template. Shared via OwnedCache across live solvers and interactive rebuilds.
         self._added_force_fields: list[ForceField] = []
         self._force_fields: ForceFields | None = None
+
+        # Set by the simulator right before the solver builds, every entity being known
+        self._coupling: Coupling | None = None
+        # 'Coupler.check_entity', which the simulator sets once it created the coupler, before any entity
+        self._check_entity: Callable[[EntityDescription], None] | None = None
 
         # The part of the render context the solver draws, set as it builds
         self.render_context: "ScopedRenderContext | None" = None
@@ -650,6 +726,15 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
         self.changelog.add(*[item.array for item in items if isinstance(item, ArrayItem)], envs_idx=envs_idx)
         return items
+
+    @property
+    def coupling(self) -> Coupling | None:
+        """What the coupler of the scene does to the solvers it couples, None until the scene builds."""
+        return self._coupling
+
+    def check_entity(self, desc: EntityDescription) -> None:
+        """Raise if the coupler of the scene does not support an entity, before it is created."""
+        self._check_entity(desc)
 
     @gs.assert_unbuilt
     def _add_force_field(self, force_field: ForceField) -> None:
@@ -789,6 +874,12 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # The protocol a solver implements to take part in a differentiable scene. The simulator calls it on every active
     # solver alone, so a solver of any origin becomes differentiable by implementing it, and the defaults below fit a
     # solver holding no differentiable state.
+
+    def flush_external_wrenches(self) -> None:
+        """Apply the wrenches the other solvers exerted within the substep that is ending. Does nothing by default."""
+
+    def clear_external_force(self) -> None:
+        """Clear the forces applied for the duration of a step, once it is over. Does nothing by default."""
 
     @property
     def requires_grad(self) -> bool:
@@ -979,7 +1070,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         return self._sim
 
     @property
-    def options(self) -> "Options":
+    def options(self) -> SolverOptions:
         """The options the solver was created with."""
         return self._options
 

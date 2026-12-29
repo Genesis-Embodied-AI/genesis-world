@@ -10,7 +10,7 @@ import torch
 import genesis as gs
 from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
 from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, RolloutGraph
-from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAPCouplerOptions
+from genesis.options.solvers import SolverOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_data, iter_data
 from genesis.utils.misc import (
@@ -27,14 +27,14 @@ from genesis.utils.misc import (
 from genesis.utils.tools import StepTimer
 from genesis.utils.warnings import warn_once
 
-from .couplers import IPCCoupler, LegacyCoupler, SAPCoupler
+from .couplers.base_coupler import COUPLERS_MAP
 from .couplers.rigid_mpm_hybrid import RigidMPMHybrid
 from .entities import HybridEntity
 from .entities.hybrid_entity import HybridEntityDescription
 from .render_context import RenderContext
 from .sensors import SensorManager
-from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 from .solvers.base_solver import (
+    SOLVERS_MAP,
     BoundaryItems,
     CheckpointMixin,
     ErrnoMixin,
@@ -55,6 +55,8 @@ if TYPE_CHECKING:
     from genesis.options.scene import SceneOptions
     from genesis.options.sensors.options import SensorOptions
     from genesis.options.surfaces import Surface
+
+    from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 
 
 def restore_checkpoints(solvers_checkpoints: Iterable[tuple["Solver", SystemCheckpoint]]) -> None:
@@ -121,24 +123,18 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         )
         self._is_forward_ready = True
 
-        # solvers
-        self.rigid_solver = RigidSolver(self, options.rigid)
-        self.kinematic_solver = KinematicSolver(self, options.kinematic)
-        self.mpm_solver = MPMSolver(self, options.mpm)
-        self.sph_solver = SPHSolver(self, options.sph)
-        self.pbd_solver = PBDSolver(self, options.pbd)
-        self.fem_solver = FEMSolver(self, options.fem)
-
-        self._solvers: list["Solver"] = gs.List(
-            [
-                self.rigid_solver,
-                self.kinematic_solver,
-                self.mpm_solver,
-                self.sph_solver,
-                self.pbd_solver,
-                self.fem_solver,
-            ]
-        )
+        # solvers, one for each of the solver options of the scene, keyed by the name of these options
+        self._solvers_by_name: dict[str, "Solver"] = {}
+        for name, solver_options in options:
+            if isinstance(solver_options, SolverOptions):
+                solver_cls = SOLVERS_MAP.lookup(type(solver_options))
+                if solver_cls is None:
+                    gs.raise_exception(
+                        f"No solver class is registered for {type(solver_options).__name__}. Import the module "
+                        "declaring it before creating the scene."
+                    )
+                self._solvers_by_name[name] = solver_cls(self, solver_options)
+        self._solvers: list["Solver"] = gs.List(self._solvers_by_name.values())
         # The solver simulating the entities of each entity spec class, a subclass going where its base goes
         self._solvers_by_spec_cls: dict[type[gs.entities.Spec], "Solver"] = {
             solver.entity_spec_cls: solver for solver in self._solvers
@@ -146,23 +142,23 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         assert len(self._solvers_by_spec_cls) == len(self._solvers)
 
         self._active_solvers: list["Solver"] = gs.List()
+        # The solver advancing the scene without the coupler, None where the coupler takes part
+        self._standalone_solver: "Solver | None" = None
         # What runs in the scene in its own right: the active solvers, then the coupler when one is active
         self._active_systems: list["ErrnoMixin | CheckpointMixin"] = []
         # The soft parts of the hybrid entities following their rigid links, updated after the coupling of every substep
         self._rigid_mpm_hybrid: RigidMPMHybrid | None = None
 
         # coupler
-        if isinstance(options.coupler, SAPCouplerOptions):
-            self._coupler = SAPCoupler(self, options.coupler)
-        elif isinstance(options.coupler, LegacyCouplerOptions):
-            self._coupler = LegacyCoupler(self, options.coupler)
-        elif isinstance(options.coupler, IPCCouplerOptions):
-            self._coupler = IPCCoupler(self, options.coupler)
-        else:
+        coupler_cls = COUPLERS_MAP.lookup(type(options.coupler))
+        if coupler_cls is None:
             gs.raise_exception(
-                f"Coupler options {options.coupler} not supported. Please use SAPCouplerOptions, "
-                "LegacyCouplerOptions, or IPCCouplerOptions."
+                f"No coupler class is registered for {type(options.coupler).__name__}. Import the module declaring it "
+                "before creating the scene."
             )
+        self._coupler = coupler_cls(self, options.coupler)
+        for solver in self._solvers:
+            solver._check_entity = self._coupler.check_entity
 
         # entities
         self._entities: list["Entity"] = gs.List()
@@ -290,19 +286,22 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver._substep_dt = self._substep_dt
             solver._sim_state = self.sim_state
 
+        # What the coupler does to the solvers follows from the entities, which every solver knows before it builds
+        solvers_entities = {type(solver): solver.entities for solver in self._solvers if solver.is_active}
+        coupling = self._coupler.resolve_coupling(self._coupler.options, solvers_entities)
+
         # solvers
-        # IPCCoupler needs full substep flow for pre/post coupling phases
-        self._rigid_only = self.rigid_solver.is_active and not isinstance(self._coupler, (SAPCoupler, IPCCoupler))
-        # The SAP coupler solves every FEM vertex from its momentum residual, which the quadratic energy of the models
-        # of the implicit solver makes exact (see grad_ref in kernel_init_sap_solve of sap_coupler.py).
-        self.fem_solver._is_free_solve_skipped = isinstance(self._coupler, SAPCoupler)
         for solver in self._solvers:
+            solver._coupling = coupling
             solver.build(n_envs)
             if solver.is_active:
                 self._active_solvers.append(solver)
                 self._active_systems.append(solver)
-                if not isinstance(solver, RigidSolver):
-                    self._rigid_only = False
+
+        if len(self._active_solvers) == 1 and not coupling.is_lone_solver_coupled:
+            (solver,) = self._active_solvers
+            if solver.is_standalone:
+                self._standalone_solver = solver
 
         # A coupler exchanges state once per substep, so it is built once the rate that loop runs at is known.
         # The systems are listed as they are built, so that a scene whose build fails frees those built (see 'destroy')
@@ -341,7 +340,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if isinstance(entity, HybridEntity) and entity.mpm_hybrid_part is not None
         ]
         if hybrid_entities:
-            self._rigid_mpm_hybrid = RigidMPMHybrid(hybrid_entities, self.mpm_solver, self.rigid_solver)
+            self._rigid_mpm_hybrid = RigidMPMHybrid(hybrid_entities)
             self._rigid_mpm_hybrid.build()
 
         # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
@@ -570,17 +569,18 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self.check_errno()
 
         with self._step_timer.phase("physics"):
-            if self._rigid_only and not self._requires_grad:  # "Only Advance!" --Thomas Wade :P
+            if self._standalone_solver is not None and not self._requires_grad:  # "Only Advance!" --Thomas Wade :P
                 self._steps += 1
-                # The rigid solver records what each substep writes at once (see 'RigidSolver.substep'), which spares
-                # tracking each of its launches.
+                # The solver records what each substep writes at once (see 'ChangeLog.commit'), which spares tracking
+                # each of its launches.
+                solver = self._standalone_solver
                 with untracked_launches():
                     for _ in range(self._substeps):
                         # See 'substep'
-                        self.rigid_solver.changelog.refresh_states()
-                        self.rigid_solver.substep()
+                        solver.changelog.refresh_states()
+                        solver.substep()
                         self._cur_substep_global += 1
-                self.rigid_solver.changelog.mark_stale(StateChange.INPUT)
+                solver.changelog.mark_stale(StateChange.INPUT)
             elif self._rollout_graph.is_recording:
                 self._rollout_graph.record_step(StepOperation(self))
             else:
@@ -641,8 +641,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 restore_checkpoints(substeps_checkpoints[i_substep])
             with record.replaying(i_substep), LaunchRecorder() as recorder:
                 self.substep()
-                if is_last_substep and self.rigid_solver.is_active:
-                    self.rigid_solver.clear_external_force()
+                if is_last_substep:
+                    for solver in self._active_solvers:
+                        solver.clear_external_force()
             recorder.reverse()
         self._cur_substep_global = substep_start
         self._steps.copy_(steps_start)
@@ -662,8 +663,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
         if self._rigid_mpm_hybrid is not None:
             self._rigid_mpm_hybrid.update_soft_parts()
-        if self.rigid_solver.is_active:
-            self.rigid_solver.flush_external_wrenches()
+        for solver in self._active_solvers:
+            solver.flush_external_wrenches()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
         # records at once (see 'ChangeLog.commit'). A solver whose arrays the others read within the substep commits as
         # soon as its own part is over as well (see 'RigidSolver.substep').
@@ -732,9 +733,35 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         return self.n_envs_
 
     @property
-    def rigid_only(self) -> bool:
-        """Whether the rigid solver alone advances the physics, which lets a step skip the coupling."""
-        return self._rigid_only
+    def standalone_solver(self) -> "Solver | None":
+        """The solver advancing the physics alone, which lets a step skip the coupling, None if there is none."""
+        return self._standalone_solver
+
+    # Shortcuts to the solver of each solver options of the scene (see 'SceneOptions')
+
+    @property
+    def rigid_solver(self) -> "RigidSolver":
+        return self._solvers_by_name["rigid"]
+
+    @property
+    def kinematic_solver(self) -> "KinematicSolver":
+        return self._solvers_by_name["kinematic"]
+
+    @property
+    def mpm_solver(self) -> "MPMSolver":
+        return self._solvers_by_name["mpm"]
+
+    @property
+    def sph_solver(self) -> "SPHSolver":
+        return self._solvers_by_name["sph"]
+
+    @property
+    def pbd_solver(self) -> "PBDSolver":
+        return self._solvers_by_name["pbd"]
+
+    @property
+    def fem_solver(self) -> "FEMSolver":
+        return self._solvers_by_name["fem"]
 
     @property
     def render_context(self) -> RenderContext:

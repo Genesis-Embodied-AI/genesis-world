@@ -19,22 +19,27 @@ from .solvers import (
     RigidVisOptions,
     SAPCouplerOptions,
     SimOptions,
+    SolverOptions,
     SPHOptions,
 )
+from .viewer_plugins import DefaultControlsOptions, ImGuiOverlayOptions, MouseInteractionOptions, ViewerPluginOptions
 from .vis import EntityVisOptions, FisheyeLens, ThinLens, ViewerOptions, VisOptions
 
 __all__ = [
     "BaseCouplerOptions",
     "CoacdOptions",
+    "DefaultControlsOptions",
     "EntityVisOptions",
     "FEMOptions",
     "FEMVisOptions",
     "FoamOptions",
     "Geom",
+    "ImGuiOverlayOptions",
     "IPCCouplerOptions",
     "KinematicOptions",
     "KinematicVisOptions",
     "LegacyCouplerOptions",
+    "MouseInteractionOptions",
     "MPMOptions",
     "MPMVisOptions",
     "ParticleVisOptions",
@@ -46,11 +51,13 @@ __all__ = [
     "SAPCouplerOptions",
     "SceneOptions",
     "SimOptions",
+    "SolverOptions",
     "SPHOptions",
     "ThinLens",
     "FisheyeLens",
     "Vertex",
     "VGeom",
     "ViewerOptions",
+    "ViewerPluginOptions",
     "VisOptions",
 ]

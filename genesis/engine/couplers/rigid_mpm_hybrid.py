@@ -120,10 +120,10 @@ class RigidMPMHybrid(BuildableMixin):
     left the grid.
     """
 
-    def __init__(self, entities: list[HybridEntity], mpm_solver: MPMSolver, rigid_solver: RigidSolver) -> None:
+    def __init__(self, entities: list[HybridEntity]) -> None:
         self._entities = entities
-        self.mpm_solver = mpm_solver
-        self.rigid_solver = rigid_solver
+        self.mpm_solver: MPMSolver = entities[0].part_soft.solver
+        self.rigid_solver: RigidSolver = entities[0].part_rigid.solver
         self.rigid_mpm_hybrid_info: RigidMPMHybridInfo | None = None
 
     @gs.assert_unbuilt

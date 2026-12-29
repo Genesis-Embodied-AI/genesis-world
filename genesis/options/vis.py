@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, InstanceOf, StrictBool, model_validator
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -24,6 +24,7 @@ from genesis.utils.serialization import ignore_invalid_load
 
 from . import lights
 from .options import Options
+from .viewer_plugins import ImGuiOverlayOptions, ViewerPluginOptions
 
 
 if TYPE_CHECKING:
@@ -86,6 +87,11 @@ class ViewerOptions(Options):
         the next refresh of the viewer, which a step triggers. A script calling setters without stepping then leaves
         the window as it is, unresponsive to input when the window has no thread of its own (see ``run_in_thread``).
         Defaults to True.
+    plugins : tuple[ViewerPluginOptions, ...], optional
+        The plugins to attach to the viewer, each given by its options, e.g. ``gs.options.MouseInteractionOptions()``.
+        They are attached every time the scene is loaded from a file, unlike those attached afterwards with
+        ``scene.viewer.add_plugin``. ``gs.options.ImGuiOverlayOptions`` configures the panel of `enable_gui`, which it
+        turns on. Default is none.
     """
 
     res: PositiveVec2IType | None = None
@@ -103,6 +109,7 @@ class ViewerOptions(Options):
     enable_default_keybinds: StrictBool = True
     enable_gui: StrictBool = False
     update_on_setters: StrictBool = True
+    plugins: Annotated[tuple[InstanceOf[ViewerPluginOptions], ...], Field(strict=False)] = ()
     # Deprecated alias for refresh_rate, resolved in model_post_init.
     max_FPS: PositiveInt | None = None
 
@@ -115,6 +122,10 @@ class ViewerOptions(Options):
                 gs.raise_exception("'max_FPS' is deprecated and replaced by 'refresh_rate'; set only one of them.")
             gs.logger.warning("'max_FPS' is deprecated and will be removed; it now maps to 'refresh_rate'.")
             self.refresh_rate = self.max_FPS
+        if any(isinstance(plugin, ImGuiOverlayOptions) for plugin in self.plugins):
+            if not self.enable_gui and "enable_gui" in self.model_fields_set:
+                gs.raise_exception("'enable_gui' must be True when 'plugins' holds 'ImGuiOverlayOptions'.")
+            self.enable_gui = True
         if not self.enable_gui:
             return
         # The GUI overlay renders its own controls and captures keyboard input, so the help-text overlay and default

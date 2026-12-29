@@ -9,7 +9,7 @@ import types
 import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar
 
 import numpy as np
 import torch
@@ -31,6 +31,7 @@ from genesis.utils.misc import (
     qd_to_torch,
     tensor_to_array,
 )
+from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     import trimesh
@@ -598,9 +599,9 @@ def select_view_shapes(shapes: "Iterable[Shape]", view: str) -> tuple[Shape, ...
 OwnerT = TypeVar("OwnerT")
 
 
-# The scoped context class of each class of component drawing in the render context, inherited by its subclasses, as
-# 'ScopedRenderContext.__init_subclass__' records it.
-SCOPED_RENDER_CONTEXTS_MAP: dict[type, type["ScopedRenderContext"]] = {}
+# The scoped context class of each class of component drawing in the render context, as
+# 'ScopedRenderContext.__init_subclass__' records it
+SCOPED_RENDER_CONTEXTS_MAP: Registry[object, "ScopedRenderContext"] = Registry()
 
 
 class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
@@ -617,12 +618,7 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        for base in cls.__orig_bases__:
-            origin = get_origin(base)
-            if origin is not None and issubclass(origin, ScopedRenderContext):
-                (owner_cls,) = get_args(base)
-                if not isinstance(owner_cls, TypeVar):
-                    SCOPED_RENDER_CONTEXTS_MAP[owner_cls] = cls
+        SCOPED_RENDER_CONTEXTS_MAP.record(cls, ScopedRenderContext)
 
     def __init__(self, owner: OwnerT, context: "RenderContext") -> None:
         self.owner = owner
@@ -1269,10 +1265,7 @@ class RenderContext:
         **kwargs : object
             The arguments the component passes down to the constructor of its scoped context.
         """
-        scoped_context_cls = next(
-            (SCOPED_RENDER_CONTEXTS_MAP[cls] for cls in type(owner).__mro__ if cls in SCOPED_RENDER_CONTEXTS_MAP),
-            ScopedRenderContext,
-        )
+        scoped_context_cls = SCOPED_RENDER_CONTEXTS_MAP.lookup(type(owner)) or ScopedRenderContext
         if is_empty or scoped_context_cls is ScopedRenderContext:
             # The base class draws nothing, accepting the debug representations of the class it stands for
             scoped_context = ScopedRenderContext(owner, self)

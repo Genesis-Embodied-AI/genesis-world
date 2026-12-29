@@ -1,5 +1,5 @@
-from collections.abc import Iterator
 import math
+from collections.abc import Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,7 +13,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 from genesis.engine.boundaries import func_impose_cube_boundary
-from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin, SimulatorState
+from genesis.engine.solvers.base_solver import Coupling, SimulatorState
 from genesis.engine.solvers.fem_solver import SURFACES, VERTICES, FEMInfo, FEMState
 from genesis.engine.solvers.mpm_solver import (
     MPMInfo,
@@ -52,7 +52,6 @@ from genesis.engine.solvers.sph_solver import (
 )
 from genesis.grad.bridge import reversed_with
 from genesis.options.solvers import LegacyCouplerOptions
-from genesis.repr_base import RBC
 from genesis.utils.data import (
     ENVS,
     WORKERS,
@@ -82,8 +81,6 @@ from genesis.utils.geom import (
     qd_transform_by_trans_quat,
 )
 from genesis.utils.misc import (
-    BatchedMixin,
-    BuildableMixin,
     get_gpu_core_count,
     qd_from_torch,
     qd_to_numpy,
@@ -111,9 +108,13 @@ from genesis.utils.simt import (
     qd_slot_neighbors,
 )
 
+from .base_coupler import Coupler
+
 if TYPE_CHECKING:
+    from genesis.engine.entities.base_entity import Entity
     from genesis.engine.entities.rigid_entity.rigid_geom import RigidGeom
     from genesis.engine.simulator import Simulator
+    from genesis.engine.solvers.base_solver import Solver
 
 
 PBD_PARTICLES = Size("pbd_particles")
@@ -406,7 +407,7 @@ def clip_triangles(tris_verts_pos: np.ndarray, tris_verts_dist: np.ndarray) -> n
     return np.concatenate([parts_verts_pos[is_kept] for is_kept, parts_verts_pos in clipped_parts])
 
 
-class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
+class LegacyCoupler(Coupler[LegacyCouplerOptions]):
     """
     This class handles all the coupling between different solvers. LegacyCoupler will be deprecated in the future.
     """
@@ -415,13 +416,19 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
     # yields (see 'CheckpointMixin').
     is_checkpointable = True
 
+    @classmethod
+    def resolve_coupling(
+        cls, options: LegacyCouplerOptions, solvers_entities: "Mapping[type[Solver], Sequence[Entity]]"
+    ) -> Coupling:
+        # The coupler exchanges momentum between the entities of different solvers alone
+        return Coupling(is_lone_solver_coupled=False, has_rigid_coupling_forces=len(solvers_entities) > 1)
+
     # ------------------------------------------------------------------------------------
     # --------------------------------- Initialization -----------------------------------
     # ------------------------------------------------------------------------------------
 
     def __init__(self, simulator: "Simulator", options: "LegacyCouplerOptions") -> None:
-        self.sim = simulator
-        self.options = options
+        super().__init__(simulator, options)
 
         self.rigid_solver = self.sim.rigid_solver
         self.mpm_solver = self.sim.mpm_solver
@@ -586,9 +593,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         if self.legacy_coupler_config.has_rigid_mpm and self.mpm_solver.enable_CPIC:
             kernel_reset_mpm_rigid_normal(self.sim.sanitize_envs_idx(None), self.mpm_solver.mpm_state)
         self._is_built = True
-
-    def destroy(self) -> None:
-        self._is_built = False
 
     def _build_sph_boundaries(
         self,
@@ -1179,11 +1183,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             particles_is_active = tensor_to_array(self.sph_solver.get_particles_active()) & ~is_inside.T
             self.sph_solver.set_particles_active(particles_is_active if self.n_envs > 0 else particles_is_active[0])
         return has_rigid_sph, has_fixed_rigid_sph
-
-    def reset(self, envs_idx=None) -> None:
-        # The MPM particles keep the rigid normals they saw in their state, which 'set_state' writes back before the
-        # restart, so the restart leaves them as restored.
-        pass
 
     # ------------------------------------------------------------------------------------
     # ------------------------------ PBD particles on links -------------------------------
