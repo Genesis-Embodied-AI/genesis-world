@@ -65,7 +65,7 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
         Returns
         -------
         handover : Mapping[type[Solver], IntEnum]
-            The stage by solver class, which applies to the subclasses of that class too.
+            The stage by solver class. It applies to the subclasses of that class too, unless they have their own.
         """
         return {}
 

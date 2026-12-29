@@ -289,7 +289,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # solvers
         handover = self._coupler.resolve_handover()
         for solver in self._solvers:
-            stage = next((stage for solver_cls, stage in handover.items() if isinstance(solver, solver_cls)), None)
+            stage = next((handover[cls] for cls in type(solver).__mro__ if cls in handover), None)
             if stage is not None and type(stage) is not solver.stage_cls:
                 gs.raise_exception(f"{type(solver).__name__} cannot hand over to the coupler at {stage!r}.")
             solver._handover_stage = stage
