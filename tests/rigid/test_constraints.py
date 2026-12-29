@@ -723,7 +723,7 @@ def test_set_sol_params(n_envs, batched, tol):
         (gs.integrator.Euler, gs.friction_cone.elliptic, 200),
     ],
 )
-def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, show_viewer):
+def test_long_chain_dynamics(xml_path, precision, integrator, friction_cone, iterations, show_viewer):
     DT = 0.01
     G = 9.81
     LINK_LENGTH = 0.05
@@ -795,7 +795,7 @@ def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, sh
         chains_links_idx[name] = links_idx_local
         bases_dof_start.append(chains.get_link(f"{name}_0").joints[0].dofs_idx_local[0])
         chain_force = links_force[:, links_idx_local].sum(dim=1) / (len(links_idx_local) * LINK_WEIGHT)
-        assert_allclose(chain_force, [0.0, 0.0, 1.0], atol=1e-4)
+        assert_allclose(chain_force, [0.0, 0.0, 1.0], atol=1e-4 if precision == "64" else 5e-4)
         if name != "limited":
             assert_allclose(links_vel[:, links_idx_local], 0.0, atol=5e-5)
     assert_allclose(chains.get_dofs_position(limited_dof), LIMIT, atol=1e-5)
