@@ -1,0 +1,33 @@
+genesis/engine/solvers/kinematic_solver.py
+  s_fbb33011a9d584::t_3ba028fe9426d1 435
+genesis/engine/solvers/rigid/abd/forward_dynamics.py
+  s_93d234ebc15adb::t_3d447931e7ae6f 2638,2831-2848,2853,2855-2857,2872,2874-2889,2892-2893,2895-2900,2919-2920,2931-2933,2964,2995-2996,2999,3209-3213
+genesis/engine/solvers/rigid/constraint/solver.py
+  s_fbb33011a9d584::t_3d8965b4f8e322 1545
+genesis/engine/solvers/rigid/data.py
+  s_fbb33011a9d584::t_8b49ae0659e6c9 627-628,724-728,847-848
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cbfd7a67f1dcf06c4ce7bd2ef83e8c5b988e2a48",
+  "prompts": {},
+  "sessions": {
+    "s_93d234ebc15adb": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a7278c42a42683471",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_fbb33011a9d584": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a84c6861862763c54",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
