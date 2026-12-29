@@ -3546,10 +3546,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         if self._requires_grad:
             gs.raise_exception("Screw constraints are not supported yet when requires_grad is True.")
         if (limit is not None or frictionloss > 0.0) and self._coupling._is_rigid_constraint_solved:
-            gs.raise_exception(
-                "The coupler of the scene does not support the travel limit and the dry friction of a screw constraint "
-                "yet."
-            )
+            gs.raise_exception("The coupler does not support the limit and dry friction of screw constraints yet.")
         axis = np.asarray(axis, dtype=gs.np_float)
         axis_norm = np.linalg.norm(axis)
         anchor_pos = np.zeros(3, dtype=gs.np_float) if pos is None else np.asarray(pos, dtype=gs.np_float)
