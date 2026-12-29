@@ -4,6 +4,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
+
 from OpenGL.GL import GL_RENDERER, glGetString
 
 import genesis as gs

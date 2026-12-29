@@ -7,17 +7,18 @@ import torch
 import trimesh
 
 import av
+import OpenGL.contextdata
 from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSubData
 
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.state_change import StateChange
-from genesis.vis.rasterizer import OffscreenRenderer, Primitive
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
+from genesis.vis.rasterizer import OffscreenRenderer, Primitive
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_VIEWER, TOL_SINGLE
 from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
@@ -1691,25 +1692,31 @@ def test_context_isolation(renderer_type):
     # current context, or None when none is current, so a stranded context surfaces as None here.
     renderer_a = scene_a.visualizer._rasterizer._renderer
     original_make_current = renderer_a.make_current
-    destroyed = False
+    renderer_c = None
     restore_after_destroy = None
+    context_before_create, context_after_create = None, None
 
-    def make_current_then_destroy_b():
-        nonlocal destroyed, restore_after_destroy
+    def make_current_then_interfere():
+        nonlocal renderer_c, restore_after_destroy, context_before_create, context_after_create
         original_make_current()
-        if not destroyed:
-            destroyed = True
+        if renderer_c is None:
             scene_b.destroy()
             restore_after_destroy = renderer_a.save_current_context()
+            # Creating a context makes it current on some platforms, which must not take over the one of scene A either
+            context_before_create = OpenGL.contextdata.getContext()
+            renderer_c = OffscreenRenderer()
+            context_after_create = OpenGL.contextdata.getContext()
 
-    renderer_a.make_current = make_current_then_destroy_b
+    renderer_a.make_current = make_current_then_interfere
     rgb_after = camera_a.render(rgb=True)[0]
+    renderer_c.delete()
 
     assert restore_after_destroy is not None
+    assert context_after_create == context_before_create
     assert_pixel_match(
         rgb_after,
         rgb_reference,
-        err_msg="Scene A rendered differently after scene B was destroyed mid-render (wrong or lost GL context).",
+        err_msg="Scene A rendered differently after another context was destroyed and created mid-render.",
     )
 
 
