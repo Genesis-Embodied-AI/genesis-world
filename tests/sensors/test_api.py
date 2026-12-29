@@ -15,7 +15,7 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-def test_lazy_sensor_discovery(sensor_types_registry, show_viewer, tmp_path):
+def test_lazy_sensor_discovery(sensor_types_registry, show_viewer, tol, tmp_path):
     from genesis.engine.sensors.camera import RasterizerCameraSensor
     from genesis.engine.sensors.contact_force import ContactSensor
     from genesis.engine.sensors.depth_camera import DepthCameraSensor
@@ -109,7 +109,7 @@ def test_lazy_sensor_discovery(sensor_types_registry, show_viewer, tmp_path):
         # Verify it works end-to-end with a scene, the options holding a native object that cannot be copied
         scene = gs.Scene(show_viewer=show_viewer)
         box = scene.add_entity(
-            morph=gs.morphs.Box(
+            gs.morphs.Box(
                 size=(0.1, 0.1, 0.1),
                 fixed=True,
             ),
@@ -130,7 +130,7 @@ def test_lazy_sensor_discovery(sensor_types_registry, show_viewer, tmp_path):
         scene.step()
         data = sensor.read()
         assert data.shape[-1] == 1
-        assert_allclose(imu.read().lin_acc, (0.0, 0.0, 9.81), tol=1e-5)
+        assert_allclose(imu.read().lin_acc, (0.0, 0.0, 9.81), tol=tol)
         assert_equal(scene.read_sensors()[gs.sensors.types.IMU].lin_acc[..., 0, :], imu.read().lin_acc)
     finally:
         sys.path.remove(str(tmp_path))

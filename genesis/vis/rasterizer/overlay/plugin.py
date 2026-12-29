@@ -76,7 +76,7 @@ class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
     the loop just calls ``scene.step()``; the controls take effect there on the stepping thread.
     """
 
-    def __init__(self, options: ImGuiOverlayOptions | None = None, **kwargs):
+    def __init__(self, options: ImGuiOverlayOptions | None = None):
         try:
             import imgui_bundle  # noqa: F401
         except ImportError:
@@ -85,13 +85,8 @@ class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
                 "'render' extras (pip install 'genesis-world[render]')."
             )
 
-        if kwargs:
-            gs.logger.warning(
-                "Passing the options of 'ImGuiOverlayPlugin' one by one is deprecated. Pass "
-                "'gs.options.ImGuiOverlayOptions' to 'ViewerOptions.plugins' instead."
-            )
         if options is None:
-            options = ImGuiOverlayOptions(**kwargs)
+            options = ImGuiOverlayOptions()
         super().__init__(options)
         # InteractiveScene wrapping the current scene, created and owned by this plugin in build(). It backs the
         # scene-editing controls (feature gating + rebuild) so the user never instantiates one manually.
@@ -175,6 +170,10 @@ class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
         # the controlled index to None so downstream code can pass it through unconditionally without branching on the
         # batched/non-batched shape.
         if scene.n_envs == 0:
+            if self._controlled_env_idx:
+                gs.raise_exception(
+                    f"controlled_env_idx={self._controlled_env_idx} is invalid for a scene with n_envs=0."
+                )
             self._controlled_env_idx = None
         elif self._controlled_env_idx is not None and not (0 <= self._controlled_env_idx < scene.n_envs):
             gs.raise_exception(
@@ -607,7 +606,7 @@ class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
         for options_cls, plugin_cls in tuple(VIEWER_PLUGINS_MAP.items()):
             if plugin_cls.overlay_label is None:
                 continue
-            instance = next((plugin for plugin in registered if isinstance(plugin, plugin_cls)), None)
+            instance = next((plugin for plugin in registered if type(plugin) is plugin_cls), None)
             changed, enabled = imgui.checkbox(
                 f"{plugin_cls.overlay_label}##plugin_{plugin_cls.__name__}", instance is not None
             )

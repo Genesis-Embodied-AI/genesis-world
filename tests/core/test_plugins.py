@@ -8,6 +8,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
+from genesis.engine.couplers.base_coupler import COUPLERS_MAP
 from genesis.engine.solvers import RigidSolver
 from genesis.engine.solvers.base_solver import Coupling, Solver
 
@@ -16,7 +17,7 @@ from ..utils.assertions import assert_allclose
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_custom_coupler(n_envs, show_viewer, tmp_path):
+def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
     DT = 0.01
     N_STEPS = 10
     SPEED = 0.5
@@ -25,7 +26,16 @@ def test_custom_coupler(n_envs, show_viewer, tmp_path):
     # The coupler of an extension carries the FEM vertices along x, the rigid solver simulating its entities as usual
     package = f"coupler_plugin_{n_envs}"
     (tmp_path / package).mkdir()
-    (tmp_path / package / "__init__.py").write_text("")
+    (tmp_path / package / "__init__.py").write_text(
+        textwrap.dedent(
+            """\
+            from genesis.options import BaseCouplerOptions
+
+            class PackageConveyorOptions(BaseCouplerOptions["PackageConveyorCoupler"]):
+                pass
+            """
+        )
+    )
     (tmp_path / package / "options.py").write_text(
         textwrap.dedent(
             """\
@@ -53,6 +63,7 @@ def test_custom_coupler(n_envs, show_viewer, tmp_path):
             from genesis.engine.solvers.base_solver import Coupling
             from genesis.utils.data import ENVS, Data, DataKind, field
 
+            from . import PackageConveyorOptions
             from .options import ConveyorOptions, SlippingElastic
 
             class ConveyorState(Data, kind=DataKind.STATE):
@@ -85,12 +96,19 @@ def test_custom_coupler(n_envs, show_viewer, tmp_path):
                             speed = speed * (1.0 - entity.material.slip)
                         vel_next = self.sim.fem_solver.fem_state.vertices.vel_next
                         kernel_carry(entity.v_start, entity.v_start + entity.n_vertices, speed, vel_next)
+
+            class PackageConveyorCoupler(ConveyorCoupler, Coupler[PackageConveyorOptions]):
+                pass
             """
         )
     )
 
     sys.path.insert(0, str(tmp_path))
     try:
+        # Package-level options declared in __init__.py discover sibling modules too
+        pkg_mod = importlib.import_module(package)
+        assert COUPLERS_MAP.lookup(pkg_mod.PackageConveyorOptions).__name__ == "PackageConveyorCoupler"
+
         # The options alone are imported, their coupler being found next to them
         options = importlib.import_module(f"{package}.options")
 
@@ -134,7 +152,7 @@ def test_custom_coupler(n_envs, show_viewer, tmp_path):
                 material=options.SlippingElastic(slip=1.5),
             )
         rigid_box = scene.add_entity(
-            morph=gs.morphs.Box(
+            gs.morphs.Box(
                 size=(0.1, 0.1, 0.1),
                 pos=(0.5, 0.0, 0.5),
             ),
@@ -146,16 +164,29 @@ def test_custom_coupler(n_envs, show_viewer, tmp_path):
             scene.step()
 
         verts_displacement = soft_box.get_verts_pos() - verts_pos_init
-        assert_allclose(verts_displacement, (SPEED * N_STEPS * DT, 0.0, 0.0), tol=1e-6)
+        assert_allclose(verts_displacement, (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
         slipping_displacement = slipping_box.get_verts_pos() - slipping_verts_pos_init
-        assert_allclose(slipping_displacement, ((1.0 - SLIP) * SPEED * N_STEPS * DT, 0.0, 0.0), tol=1e-6)
+        assert_allclose(slipping_displacement, ((1.0 - SLIP) * SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
         # Semi-implicit Euler integration of the free fall
-        assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5 - 0.5 * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)), tol=1e-5)
+        assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5 - 0.5 * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)), tol=tol)
 
         with pytest.raises(gs.GenesisException, match="MissingCoupler"):
             gs.Scene(coupler_options=options.MissingOptions(), show_viewer=False)
         with pytest.raises(gs.GenesisException, match="BaseCouplerOptions"):
             gs.Scene(coupler_options=gs.options.BaseCouplerOptions(), show_viewer=False)
+
+        # Registering another class for the same options raises, while reloading the same qualified name replaces it
+        with pytest.raises(gs.GenesisException, match="both registered"):
+
+            class DuplicateConveyorCoupler(Coupler[options.ConveyorOptions]):
+                def build(self, n_envs):
+                    super().build(n_envs)
+
+                def couple(self):
+                    pass
+
+        coupler_mod = importlib.reload(sys.modules[f"{package}.coupler"])
+        assert COUPLERS_MAP[options.ConveyorOptions] is coupler_mod.ConveyorCoupler
     finally:
         sys.path.remove(str(tmp_path))
         for module_name in list(sys.modules):
@@ -164,7 +195,7 @@ def test_custom_coupler(n_envs, show_viewer, tmp_path):
 
 
 @pytest.mark.required
-def test_custom_coupler_constraint_solve(show_viewer):
+def test_custom_coupler_constraint_solve(plugin_registries, show_viewer, tol):
     DT = 0.01
     N_STEPS = 10
     LIFT = 4.0
@@ -172,21 +203,34 @@ def test_custom_coupler_constraint_solve(show_viewer):
     BOX_RHO = 500.0
 
     @qd.kernel
-    def kernel_lift(lift: float, mass: float, acc_smooth: qd.Tensor, qacc: qd.Tensor, qfrc_constraint: qd.Tensor):
+    def kernel_lift(
+        lift: float,
+        mass: float,
+        dof_z: int,
+        n_rows: qd.Tensor,
+        acc_smooth: qd.Tensor,
+        qacc: qd.Tensor,
+        qfrc_constraint: qd.Tensor,
+    ):
         for i_d, i_b in qd.ndrange(*qacc.shape):
             qacc[i_d, i_b] = acc_smooth[i_d, i_b]
             qfrc_constraint[i_d, i_b] = 0.0
-            if i_d == 2:
+            if i_d == dof_z and n_rows[i_b] > 0:
                 qacc[i_d, i_b] = acc_smooth[i_d, i_b] + lift
                 qfrc_constraint[i_d, i_b] = mass * lift
 
     class LiftOptions(gs.options.BaseCouplerOptions):
         lift: float = 0.0
+        is_differentiable: bool = False
 
     class LiftCoupler(Coupler[LiftOptions]):
         @classmethod
         def resolve_coupling(cls, options, solvers_entities):
             return Coupling(is_rigid_constraint_solve_deferred=True)
+
+        @property
+        def is_differentiable(self) -> bool:
+            return self.options.is_differentiable
 
         def build(self, n_envs):
             super().build(n_envs)
@@ -198,6 +242,8 @@ def test_custom_coupler_constraint_solve(show_viewer):
             kernel_lift(
                 self.options.lift,
                 BOX_RHO * BOX_SIZE**3,
+                rigid_solver.entities[1].dof_start + 2,
+                constraint_state.n_rows,
                 rigid_solver.dyn_state.dofs.acc_smooth,
                 constraint_state.qacc,
                 constraint_state.qfrc_constraint,
@@ -212,11 +258,12 @@ def test_custom_coupler_constraint_solve(show_viewer):
             lift=LIFT,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(1.0, -1.0, 1.0),
-            camera_lookat=(0.0, 0.0, 0.5),
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.5, 0.0, 0.3),
         ),
         show_viewer=show_viewer,
     )
+    scene.add_entity(gs.morphs.Plane())
     box = scene.add_entity(
         morph=gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
@@ -226,16 +273,36 @@ def test_custom_coupler_constraint_solve(show_viewer):
             rho=BOX_RHO,
         ),
     )
+    # Resting into the plane so contact constraints are assembled before 'couple' runs
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(1.0, 0.0, 0.45 * BOX_SIZE),
+        ),
+        material=gs.materials.Rigid(
+            rho=BOX_RHO,
+        ),
+    )
     scene.build(n_envs=2)
     for _ in range(N_STEPS):
         scene.step()
-    # Semi-implicit Euler integration of the acceleration the coupler solved for
+    # Semi-implicit Euler integration of the acceleration the coupler solved for, gated on assembled constraints
     fall = 0.5 * (9.81 - LIFT) * DT**2 * N_STEPS * (N_STEPS + 1)
-    assert_allclose(box.get_pos(), (0.0, 0.0, 0.5 - fall), tol=1e-5)
+    assert_allclose(box.get_pos(), (0.0, 0.0, 0.5 - fall), tol=tol)
+
+    # Deferred rigid constraint solve is refused in a differentiable scene rather than double-integrating
+    grad_scene = gs.Scene(
+        sim_options=gs.options.SimOptions(requires_grad=True),
+        coupler_options=LiftOptions(is_differentiable=True),
+        show_viewer=False,
+    )
+    grad_scene.add_entity(gs.morphs.Box(size=(BOX_SIZE, BOX_SIZE, BOX_SIZE)))
+    with pytest.raises(gs.GenesisException, match="Deferred rigid constraint solve"):
+        grad_scene.build()
 
 
 @pytest.mark.required
-def test_custom_solver(show_viewer):
+def test_custom_solver(plugin_registries, show_viewer, tol):
     DT = 0.01
     N_STEPS = 10
     GRAVITY_SCALE = 0.25
@@ -281,7 +348,7 @@ def test_custom_solver(show_viewer):
         scene.step()
     # Semi-implicit Euler integration of the free fall
     fall = 0.5 * GRAVITY_SCALE * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)
-    assert_allclose(box.get_pos(), (0.0, 0.0, 0.5 - fall), tol=1e-5)
+    assert_allclose(box.get_pos(), (0.0, 0.0, 0.5 - fall), tol=tol)
 
     # Declaring the solver leaves the scenes that do not ask for it to the built-in one
     assert not isinstance(gs.Scene(show_viewer=False).rigid_solver, LightRigidSolver)

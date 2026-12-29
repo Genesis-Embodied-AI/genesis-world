@@ -32,15 +32,10 @@ class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteractionOptions]):
 
     overlay_label = "Mouse Interaction"
 
-    def __init__(self, options: MouseInteractionOptions | None = None, **kwargs) -> None:
-        if kwargs:
-            gs.logger.warning(
-                "Passing the options of 'MouseInteractionPlugin' one by one is deprecated. Pass "
-                "'gs.options.MouseInteractionOptions' to 'scene.viewer.add_plugin' instead."
-            )
+    def __init__(self, options: MouseInteractionOptions | None = None) -> None:
         if options is None:
-            options = MouseInteractionOptions(**kwargs)
-        super().__init__(options.use_visual_geom, options)
+            options = MouseInteractionOptions()
+        super().__init__(options, use_visual_geom=options.use_visual_geom)
 
         self._held_link: RigidLink | None = None
         # Whether the last step advanced the simulation, for the mouse handlers and on_draw, which run off the step loop

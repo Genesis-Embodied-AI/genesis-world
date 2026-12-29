@@ -1,6 +1,5 @@
 import functools
 import threading
-import warnings
 import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -172,19 +171,3 @@ class RecorderManager(BuildableMixin):
     @property
     def is_recording(self) -> bool:
         return self._is_recording
-
-
-def register_recording(options_cls: type["RecorderOptions"]):
-    # Deprecated. A plugin module is typically imported before 'gs.init' creates the logger.
-    warnings.warn(
-        "'register_recording' is deprecated. State the options class as the generic argument of the recorder instead, "
-        f"e.g. 'class MyRecorder(Recorder[{options_cls.__name__}])'.",
-        FutureWarning,
-        stacklevel=2,
-    )
-
-    def _impl(recorder_cls: type["Recorder"]):
-        RecorderManager.RECORDER_TYPES_MAP[options_cls] = recorder_cls
-        return recorder_cls
-
-    return _impl

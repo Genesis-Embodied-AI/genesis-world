@@ -678,7 +678,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # Whether the solver defines 'substep', advancing its entities over a whole substep without a coupler. The simulator
     # then runs nothing else in a scene where it is the only active solver, if the coupler has no part in such a scene
     # (see 'Coupling.is_lone_solver_coupled').
-    is_standalone: bool = False
+    is_standalone: ClassVar[bool] = False
     # The entity spec class whose entities the solver simulates, which the simulator dispatches on
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve

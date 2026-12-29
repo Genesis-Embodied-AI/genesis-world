@@ -12,6 +12,7 @@ import trimesh
 
 import genesis as gs
 from genesis.engine.render_context import ArrayRef, MeshGeometry, Shape, StaticMeshBatch
+from genesis.engine.solvers import KinematicSolver
 from genesis.engine.state_change import StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
 from genesis.options.sensors import BatchRendererCameraOptions, RasterizerCameraOptions, RaytracerCameraOptions
@@ -601,7 +602,7 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
             self.context = scene.visualizer.context
             self.renderer = scene.visualizer.rasterizer
         else:
-            if scene.sim.standalone_solver is None and scene.n_envs > 1:
+            if not all(isinstance(solver, KinematicSolver) for solver in scene.sim.active_solvers) and scene.n_envs > 1:
                 gs.raise_exception("Rasterizer with n_envs > 1, does not work when using non rigid simulation")
             if scene.n_envs > 1:
                 gs.logger.warning(

@@ -238,8 +238,8 @@ class KinematicSolver(Solver[KinematicOptions]):
                     break
             else:
                 gs.raise_exception(f"{type(self).__name__} simulates no entity described by {type(desc).__name__}.")
-        self._has_heterogeneous_entities |= bool(desc.variants)
         entity = entity_cls(self._sim.scene, self, idx, desc)
+        self._has_heterogeneous_entities |= bool(desc.variants)
         self._entities.append(entity)
         self._links.extend(entity.links)
         self._joints.extend(entity.joints)

@@ -44,7 +44,7 @@ def wait_for_viewer_events(viewer, condition_fn, timeout=300.0, sleep_interval=0
 
 @pytest.mark.required
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
-def test_plugin_options(tmp_path):
+def test_plugin_options(plugin_registries, tol, tmp_path):
     # A plugin of an extension, whose options name it, sits next to them in a package imported by its options alone
     package = "viewer_plugin_extension"
     (tmp_path / package).mkdir()
@@ -77,6 +77,13 @@ def test_plugin_options(tmp_path):
         )
     )
 
+    with pytest.raises(gs.GenesisException, match="enable_gui"):
+        gs.options.ViewerOptions(
+            enable_gui=False,
+            plugins=(gs.options.ImGuiOverlayOptions(),),
+        )
+    assert gs.options.ViewerOptions(plugins=(gs.options.ImGuiOverlayOptions(),)).enable_gui
+
     sys.path.insert(0, str(tmp_path))
     try:
         options = importlib.import_module(f"{package}.options")
@@ -94,13 +101,23 @@ def test_plugin_options(tmp_path):
         )
         counter, mouse = scene.viewer.plugins
         assert isinstance(mouse, gs.vis.viewer_plugins.MouseInteractionPlugin)
-        assert mouse.options.spring_slack == pytest.approx(0.05)
+        assert_allclose(mouse.options.spring_slack, 0.05, tol=tol)
         scene.build()
         counter_late = scene.viewer.add_plugin(options.StepCounterOptions())
         scene.step()
         scene.step()
         assert counter.count == 4
         assert counter_late.count == 2
+
+        # Viewer plugin options round-trip through scene export and load, leaving plugins added via add_plugin out
+        export_path = tmp_path / "viewer_plugins.gscene"
+        scene.export(export_path)
+        scene.destroy()
+        loaded_scene = gs.Scene.load(export_path, show_viewer=True)
+        loaded_counter, loaded_mouse = loaded_scene.viewer.plugins
+        assert isinstance(loaded_mouse, gs.vis.viewer_plugins.MouseInteractionPlugin)
+        assert_allclose(loaded_mouse.options.spring_slack, 0.05, tol=tol)
+        assert loaded_counter.options.increment == 2
     finally:
         sys.path.remove(str(tmp_path))
         for module_name in list(sys.modules):

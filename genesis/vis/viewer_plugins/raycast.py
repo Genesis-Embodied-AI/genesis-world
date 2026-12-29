@@ -141,17 +141,17 @@ class RaycasterViewerPlugin[OptionsT: ViewerPluginOptions](ViewerPlugin[OptionsT
 
     Parameters
     ----------
+    options : ViewerPluginOptions | None, optional
+        The options creating the plugin (see `ViewerPlugin`). Default is None.
     use_visual_geom : bool, optional
         Cast against the visual meshes rather than the collision meshes, so picking follows what is drawn on screen and
         reaches entities carrying visual geometry alone. The cost is re-scanning every visual triangle whenever they
         move, several times the price of the collision meshes on detailed geometry, and the geometry reported back is
         the visual one, which the physics ignores. Only entities whose spec sets use_visual_raycasting=True are visible
         to the cast. Default is False.
-    options : ViewerPluginOptions | None, optional
-        The options creating the plugin (see `ViewerPlugin`). Default is None.
     """
 
-    def __init__(self, use_visual_geom: bool = False, options: OptionsT | None = None) -> None:
+    def __init__(self, options: OptionsT | None = None, *, use_visual_geom: bool = False) -> None:
         super().__init__(options)
         self.use_visual_geom = use_visual_geom
         self._raycaster: "Raycaster | None" = None

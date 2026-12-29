@@ -6,6 +6,7 @@ import genesis as gs
 from genesis.engine.solvers.base_solver import CheckpointMixin, Coupling, ErrnoMixin
 from genesis.options.solvers import BaseCouplerOptions
 from genesis.repr_base import RBC
+from genesis.typing import IndexType
 from genesis.utils.misc import BatchedMixin, BuildableMixin
 from genesis.utils.registry import Registry
 
@@ -100,7 +101,7 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
         """Release what the coupler holds outside its data, a coupler whose build failed or never ran included."""
         self._is_built = False
 
-    def reset(self, envs_idx=None) -> None:
+    def reset(self, envs_idx: IndexType | None = None) -> None:
         """Restart what the coupler holds outside its data in the given environments, all of them if None.
 
         The state of a checkpointable coupler is written back beforehand by 'set_state'. Does nothing by default.

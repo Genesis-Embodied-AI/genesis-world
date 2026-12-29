@@ -11,7 +11,7 @@ import genesis as gs
 from genesis.options.options import Options
 
 
-def get_stated_args(cls: type, base_cls: type) -> tuple:
+def get_stated_args(cls: type, base_cls: type) -> tuple[object, ...]:
     """Return the generic arguments a class states itself for a generic base class, empty if it states none.
 
     Parameters
@@ -88,9 +88,15 @@ class Registry[KeyT, ValueT](dict[type[KeyT], type[ValueT]]):
         # A module lacking an optional dependency is skipped, and reported if no other one records the class. Any other
         # import error is logged and skipped as well, so that a broken extension never stops Genesis.
         skipped_errors = []
-        package = sys.modules.get(options_cls.__module__.rpartition(".")[0])
-        if package is not None:
-            for _, module_name, _ in pkgutil.iter_modules(package.__path__, f"{package.__name__}."):
+        options_module = sys.modules.get(options_cls.__module__)
+        package = (
+            sys.modules.get(options_module.__package__)
+            if options_module is not None and options_module.__package__
+            else None
+        )
+        package_path = package.__dict__.get("__path__") if package is not None else None
+        if package_path is not None:
+            for _, module_name, _ in pkgutil.iter_modules(package_path, f"{package.__name__}."):
                 if module_name not in sys.modules:
                     try:
                         importlib.import_module(module_name)

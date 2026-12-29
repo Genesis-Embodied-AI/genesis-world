@@ -1425,3 +1425,30 @@ def load_trajectory_snapshot(request):
         return gs.Scene.load_trajectory(path, show_viewer=show_viewer)
 
     return load
+
+
+@pytest.fixture
+def plugin_registries():
+    """Restore every plugin registry after a test declaring custom plugins, so they stay its own."""
+    from genesis.engine.couplers.base_coupler import COUPLERS_MAP
+    from genesis.engine.render_context import SCOPED_RENDER_CONTEXTS_MAP
+    from genesis.engine.sensors.sensor_manager import SensorManager
+    from genesis.engine.solvers.base_solver import SOLVERS_MAP
+    from genesis.options.entities import ENTITY_SPECS_MAP
+    from genesis.recorders.recorder_manager import RecorderManager
+    from genesis.vis.viewer_plugins import VIEWER_PLUGINS_MAP
+
+    registries = (
+        SOLVERS_MAP,
+        COUPLERS_MAP,
+        ENTITY_SPECS_MAP,
+        VIEWER_PLUGINS_MAP,
+        RecorderManager.RECORDER_TYPES_MAP,
+        SCOPED_RENDER_CONTEXTS_MAP,
+        SensorManager.SENSOR_TYPES_MAP,
+    )
+    snapshots = [dict(registry) for registry in registries]
+    yield
+    for registry, snapshot in zip(registries, snapshots):
+        registry.clear()
+        registry.update(snapshot)
