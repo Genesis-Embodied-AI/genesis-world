@@ -60,6 +60,7 @@ class CGLContext(GLContext):
         self._context = None
 
     def create(self) -> None:
+        # The compatibility profile caps the software renderer at GLSL 1.20, which cannot compile the shaders
         base_attrs = (_PFA_OPENGL_PROFILE, _PROFILE_3_2_CORE, _PFA_DEPTH_SIZE, 24)
         pixel_format = ctypes.c_void_p()
         num_formats = ctypes.c_int()
@@ -88,7 +89,7 @@ class CGLContext(GLContext):
     def make_current(self) -> None:
         if _set_current_context(self._context) != 0:
             gs.raise_exception("Unable to make the CGL context current.")
-        # Invalidate pyglet's cached current-context tracking so a subsequent viewer context switch never short-circuits.
+        # Invalidate pyglet's cached current-context tracking, or the next context switch of a viewer would be skipped.
         pyglet.gl.current_context = None
         pyglet.gl.gl_info.remove_active_context()
 
@@ -103,6 +104,7 @@ class CGLContext(GLContext):
 
     def destroy(self) -> None:
         if self._context is not None:
+            # Release the current context only when it is this one, or a renderer that is mid-render would be stranded
             if _get_current_context() == self._context.value:
                 OpenGL.contextdata.cleanupContext(OpenGL.contextdata.getContext())
                 _set_current_context(None)

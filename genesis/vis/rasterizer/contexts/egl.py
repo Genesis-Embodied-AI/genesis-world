@@ -206,6 +206,7 @@ class EGLContext(GLContext):
         if self._display is None:
             return
         if self._context is not None:
+            # Release the current context only when it is this one, or a renderer that is mid-render would be stranded.
             # Compare raw pointer addresses because PyOpenGL wraps each eglGetCurrentContext call in a fresh handle.
             active_addr = ctypes.cast(egl.eglGetCurrentContext(), ctypes.c_void_p).value
             own_addr = ctypes.cast(self._context, ctypes.c_void_p).value

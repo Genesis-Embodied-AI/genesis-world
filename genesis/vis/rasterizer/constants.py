@@ -16,6 +16,10 @@ MIN_OPEN_GL_MAJOR = 3
 """The major version of the oldest OpenGL context accepted."""
 MIN_OPEN_GL_MINOR = 3
 """The minor version of the oldest OpenGL context accepted."""
+MAX_CAMERA_SAMPLES = 4
+"""The number of samples per pixel smoothing the edges in the images of the cameras, where the GPU supports as many."""
+VIEWER_SAMPLES = (2, 0)
+"""The numbers of samples per pixel to request for the window of the viewer, in order of preference."""
 SOFTWARE_RENDERERS = ("llvmpipe", "Apple Software Renderer")
 """The names of the OpenGL renderers running on the CPU, which make rendering slow."""
 FLOAT_SZ = 4
@@ -61,25 +65,45 @@ class RenderFlags:
     """Bitmask flags controlling pass selection and rendering options."""
 
     NONE = 0
+    """Normal PBR Render."""
     DEPTH_ONLY = 1 << 0
+    """Only render the depth buffer."""
     OFFSCREEN = 1 << 1
+    """Render offscreen and return the depth and (optionally) color buffers."""
     FLIP_WIREFRAME = 1 << 2
+    """Invert the status of wireframe rendering for each mesh."""
     ALL_WIREFRAME = 1 << 3
+    """Render all meshes as wireframes."""
     ALL_SOLID = 1 << 4
+    """Render all meshes as solids."""
     SHADOWS_DIRECTIONAL = 1 << 5
+    """Render shadows for directional lights."""
     SHADOWS_POINT = 1 << 6
+    """Render shadows for point lights."""
     SHADOWS_SPOT = 1 << 7
+    """Render shadows for spot lights."""
     SHADOWS_ALL = SHADOWS_DIRECTIONAL | SHADOWS_POINT | SHADOWS_SPOT
+    """Render shadows for all lights."""
     VERTEX_NORMALS = 1 << 8
+    """Render vertex normals."""
     FACE_NORMALS = 1 << 9
+    """Render face normals."""
     NORMAL = 1 << 12
+    """Render the normal of the surfaces in world space, encoded as a color."""
     SEG = 1 << 13
+    """Render segmentation."""
     RET_DEPTH = 1 << 14
+    """Return depth."""
     SKIP_FLOOR = 1 << 15
+    """Skip the floor."""
     REFLECTIVE_FLOOR = 1 << 16
+    """Render the reflection of floor."""
     ENV_SEPARATE = 1 << 17
+    """Render each environment separately."""
     SKIP_MARKERS = 1 << 18
+    """Skip rendering marker nodes (debug arrows, frames, etc.)."""
     MARKER_XRAY = 1 << 19
+    """Render occluded markers with darkened transparency (X-ray mode)."""
 
 
 class TexChannels(IntEnum):

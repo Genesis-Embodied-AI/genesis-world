@@ -1,7 +1,6 @@
 """Single-atlas ASCII glyph rasterization and OpenGL text rendering."""
 
 import ctypes
-import os
 from pathlib import Path
 
 import freetype
@@ -18,7 +17,6 @@ from OpenGL.GL import (
     GL_FLOAT,
     GL_FRONT_AND_BACK,
     GL_LINEAR,
-    GL_NEAREST,
     GL_ONE_MINUS_SRC_ALPHA,
     GL_SRC_ALPHA,
     GL_TEXTURE0,
@@ -56,7 +54,6 @@ def _rasterize_ascii_atlas(font_path: Path, pixel_height: int):
     """Rasterize the 128 ASCII glyphs into a single padded texture atlas plus glyph metrics."""
     face = freetype.Face(str(font_path))
     face.set_pixel_sizes(0, pixel_height)
-    deterministic = "PYTEST_VERSION" in os.environ
 
     glyph_bitmaps = []
     sizes = np.zeros((_ASCII_COUNT, 2), dtype=np.int32)
@@ -64,22 +61,9 @@ def _rasterize_ascii_atlas(font_path: Path, pixel_height: int):
     advances = np.zeros(_ASCII_COUNT, dtype=np.int32)
 
     for code in range(_ASCII_COUNT):
-        if deterministic:
-            # Bit-exact 1-bit monochrome glyphs keep snapshot tests invariant across FreeType versions.
-            face.load_char(
-                chr(code),
-                freetype.FT_LOAD_RENDER
-                | freetype.FT_LOAD_MONOCHROME
-                | freetype.FT_LOAD_NO_HINTING
-                | freetype.FT_LOAD_NO_AUTOHINT,
-            )
-            bm = face.glyph.bitmap
-            packed = np.asarray(bm.buffer, dtype=np.uint8)
-            img = np.unpackbits(packed).reshape(bm.rows, bm.pitch * 8)[:, : bm.width].astype(np.float32)
-        else:
-            face.load_char(chr(code))
-            bm = face.glyph.bitmap
-            img = (np.asarray(bm.buffer, dtype=np.float32) / 255.0).reshape((bm.rows, bm.width))
+        face.load_char(chr(code))
+        bm = face.glyph.bitmap
+        img = (np.asarray(bm.buffer, dtype=np.float32) / 255.0).reshape((bm.rows, bm.width))
 
         glyph_bitmaps.append(img)
         sizes[code] = (bm.width, bm.rows)
@@ -103,8 +87,7 @@ def _rasterize_ascii_atlas(font_path: Path, pixel_height: int):
         # Texture upload flips image rows vertically, so row y maps to v = 1 - y / atlas_h.
         uv_boxes[code] = (x0 / atlas_w, 1.0 - (y0 + h) / atlas_h, (x0 + w) / atlas_w, 1.0 - y0 / atlas_h)
 
-    filt = GL_NEAREST if deterministic else GL_LINEAR
-    sampler = Sampler(mag_filter=filt, min_filter=filt, wrap_s=GL_CLAMP_TO_EDGE, wrap_t=GL_CLAMP_TO_EDGE)
+    sampler = Sampler(mag_filter=GL_LINEAR, min_filter=GL_LINEAR, wrap_s=GL_CLAMP_TO_EDGE, wrap_t=GL_CLAMP_TO_EDGE)
     texture = Texture(sampler=sampler, source=atlas, source_channels=TexChannels.R)
     return texture, sizes, bearings, advances, uv_boxes
 

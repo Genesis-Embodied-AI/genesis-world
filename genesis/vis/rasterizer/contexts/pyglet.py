@@ -62,7 +62,10 @@ class PygletContext(GLContext):
                     pyglet.gl.xlib.glx.glXMakeContextCurrent(self._window.context.x_display, 0, 0, None)
                 except Exception:
                     pass
-        # Keep pyglet's current-context and gl_info state synchronized across all platforms (macOS Cocoa, Windows WGL).
+        # Clear the record that pyglet keeps of the current context, so that 'capture_current' never takes this context
+        # for one to restore, and the next 'make_current' binds it again rather than short-circuiting. 'gl_info' is
+        # cleared in lockstep, as pyglet does itself: were it to report a context while none is current, matching pixel
+        # formats on Windows would call WGL extension functions, which only resolve with a context current.
         pyglet.gl.current_context = None
         pyglet.gl.gl_info.remove_active_context()
 

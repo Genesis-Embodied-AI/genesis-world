@@ -1,6 +1,5 @@
 """The renderer of the rasterizer, which draws a scene with OpenGL."""
 
-import os
 import sys
 from typing import NamedTuple
 
@@ -96,6 +95,7 @@ import genesis.utils.geom as gu
 from .camera import FisheyeCamera
 from .constants import (
     LIGHT_KIND_AREA,
+    MAX_CAMERA_SAMPLES,
     N_SPOT_WIDE_MAPS,
     BufFlags,
     LightType,
@@ -831,8 +831,10 @@ class Renderer:
             and not flags & RenderFlags.SEG
         ):
             vertex_shader, fragment_shader = "mesh.vert", "mesh.frag"
+            # The floor alone samples the mirror image of the scene (see REFLECTIVE_FLOOR in mesh.frag)
             if flags & RenderFlags.REFLECTIVE_FLOOR and primitive.is_floor:
                 defines["REFLECTIVE_FLOOR"] = 1
+        # A primitive without normals is left out of the pass drawing them, and takes the program of a depth pass
         elif (
             program_flags & (ProgramFlags.VERTEX_NORMALS | ProgramFlags.FACE_NORMALS)
             and primitive.buf_flags & BufFlags.NORMAL
@@ -853,6 +855,9 @@ class Renderer:
                 geometry_shader = "point_shadow.geom"
                 defines["POINT_SHADOW"] = 1
 
+        # A transparent surface casts a shadow as dark as it is opaque, for every kind of light (see mesh_depth.frag).
+        # The layer that a texture array shows may change after the program is built, so a texture array always samples
+        # its alpha.
         material = primitive.material
         base_color_defines = {}
         if material.tex_flags & TexFlags.BASE_COLOR:
@@ -896,8 +901,10 @@ class Renderer:
                 defines["AREA_LIGHT_SHADOWS"] = 1
         if flags & (RenderFlags.SHADOWS_SPOT | RenderFlags.SHADOWS_POINT):
             defines["POSITIONED_LIGHT_SHADOWS"] = 1
+        # The transmittance maps are blank without a transparent caster, so opaque scenes skip sampling them
         if flags & RenderFlags.SHADOWS_ALL and has_transparent_caster:
             defines["HAS_TRANSPARENT_CASTER"] = 1
+        # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
         for macro, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),
             ("MAX_POINT_LIGHTS", LightType.POINT),
@@ -1030,39 +1037,30 @@ class Renderer:
         glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, self._main_cb)
         glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self._main_db)
 
-        # Disable MSAA during pytest runs so driver-specific sample patterns do not cause cross-platform pixel drift.
-        samples = 0 if "PYTEST_VERSION" in os.environ else min(glGetIntegerv(GL_MAX_SAMPLES), 4)
-        if samples > 0:
-            self._main_cb_ms, self._main_db_ms = glGenRenderbuffers(2)
-            glBindRenderbuffer(GL_RENDERBUFFER, self._main_cb_ms)
-            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA, w, h)
-            glBindRenderbuffer(GL_RENDERBUFFER, self._main_db_ms)
-            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h)
+        samples = min(glGetIntegerv(GL_MAX_SAMPLES), MAX_CAMERA_SAMPLES)
+        self._main_cb_ms, self._main_db_ms = glGenRenderbuffers(2)
+        glBindRenderbuffer(GL_RENDERBUFFER, self._main_cb_ms)
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA, w, h)
+        glBindRenderbuffer(GL_RENDERBUFFER, self._main_db_ms)
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h)
 
-            self._main_fb_ms = glGenFramebuffers(1)
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self._main_fb_ms)
-            glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, self._main_cb_ms)
-            glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self._main_db_ms)
-        else:
-            self._main_fb_ms = self._main_fb
-            self._main_cb_ms = self._main_db_ms = None
+        self._main_fb_ms = glGenFramebuffers(1)
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self._main_fb_ms)
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, self._main_cb_ms)
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self._main_db_ms)
         self._main_fb_dims = dims
 
     def _delete_main_framebuffer(self):
         if self._main_fb is not None:
-            if self._main_fb_ms != self._main_fb:
-                glDeleteFramebuffers(2, [self._main_fb, self._main_fb_ms])
-                glDeleteRenderbuffers(4, [self._main_cb, self._main_cb_ms, self._main_db, self._main_db_ms])
-            else:
-                glDeleteFramebuffers(1, [self._main_fb])
-                glDeleteRenderbuffers(2, [self._main_cb, self._main_db])
+            glDeleteFramebuffers(2, [self._main_fb, self._main_fb_ms])
+            glDeleteRenderbuffers(4, [self._main_cb, self._main_cb_ms, self._main_db, self._main_db_ms])
         self._main_fb = self._main_cb = self._main_db = None
         self._main_fb_ms = self._main_cb_ms = self._main_db_ms = None
         self._main_fb_dims = (None, None)
 
     def _resolve_main_framebuffer(self, flags):
         """Resolve the multisampled image of a color pass into the main framebuffer, with its depth if the flags ask."""
-        if self._main_fb_ms == self._main_fb or flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY):
+        if flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY):
             return
         width, height = self._main_fb_dims
         glBindFramebuffer(GL_READ_FRAMEBUFFER, self._main_fb_ms)

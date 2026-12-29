@@ -267,6 +267,7 @@ class Scene:
         assert node in self._node_order and node.light is None
         node.matrix = pose
         if node.mesh is not None:
+            # Moving a mesh changes what every renderer draws, while moving a camera changes the viewpoint only
             self._bounds = None
             self._revision += 1
             self._nodes_revision += 1

@@ -12,6 +12,8 @@ import genesis as gs
 from .base import GLContext
 
 
+# PyOpenGL binds every OpenGL function to the library of the platform selected when it is first imported, so the
+# bindings below only exist when OSMesa was selected upfront, and every context of the process is then an OSMesa one
 if not isinstance(OpenGL.platform.PLATFORM, OpenGL.platform.osmesa.OSMesaPlatform):
     gs.raise_exception("PYOPENGL_PLATFORM='osmesa' must be set before importing genesis.")
 
@@ -71,12 +73,15 @@ class OSMesaContext(GLContext):
         cur_ctx = OSMesaGetCurrentContext()
         if not cur_ctx:
             return None
+        # A context is made current together with its color buffer, so both are needed to restore it
         width, height, _, buf = OSMesaGetColorBuffer(cur_ctx)
         return functools.partial(OSMesaMakeCurrent, cur_ctx, buf, gl.GL_UNSIGNED_BYTE, width, height)
 
     def destroy(self) -> None:
         if self._context is None:
             return
+        # Release the current context only when it is this one, or a renderer that is mid-render would be stranded.
+        # Handles are compared by address since PyOpenGL returns a fresh pointer object on every query.
         active_addr = ctypes.cast(OSMesaGetCurrentContext(), ctypes.c_void_p).value
         own_addr = ctypes.cast(self._context, ctypes.c_void_p).value
         if active_addr == own_addr:

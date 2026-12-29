@@ -512,8 +512,9 @@ class JITRenderer:
         self._lights_texels_revision = None
         # The number of tiles along the sides of the shadow maps of each light in the grid pass, as of that revision
         self._lights_grid_n_tiles = None
-        # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.
-        # The context is shared by every renderer of the scene, so the bookkeeping lives here rather than per renderer.
+        # Meshes and textures held in the GL context, and the (topology revision, lights revision, shadow flags) they
+        # were last synced for (see 'update_context'). The context is shared by every renderer of the scene, so the
+        # bookkeeping lives here rather than per renderer.
         self._meshes = set()
         self._mesh_textures = set()
         self._shadow_textures = set()
@@ -629,8 +630,8 @@ class JITRenderer:
     def update_context(self, flags):
         """Add to the GL context the meshes and textures the scene holds and free the ones it dropped.
 
-        Runs once per nodes revision and set of shadow flags, which decide the lights given a shadow texture. The
-        meshes, their textures and the set of lights change with the nodes alone (see 'Scene.nodes_revision').
+        Runs once per topology revision, lights revision and set of shadow flags, which decide the lights given a shadow
+        texture. The meshes and their textures change with the nodes added and removed alone, never with their poses.
 
         Parameters
         ----------

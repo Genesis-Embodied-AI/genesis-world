@@ -8,8 +8,8 @@ import genesis as gs
 from .base import GLContext
 
 
-def create_offscreen_context() -> GLContext:
-    """Create and initialize an offscreen OpenGL context for the active platform."""
+def get_offscreen_context() -> GLContext:
+    """Return the offscreen OpenGL context of the active platform, whose 'create' method is left to the caller."""
     default_backend = {"linux": "egl", "darwin": "cgl"}.get(sys.platform, "pyglet")
     backend = os.environ.get("PYOPENGL_PLATFORM", default_backend)
     if backend not in ("cgl", "egl", "osmesa", "pyglet"):
@@ -36,8 +36,7 @@ def create_offscreen_context() -> GLContext:
 
         ctx = PygletContext()
 
-    ctx.create()
     return ctx
 
 
-__all__ = ["GLContext", "create_offscreen_context"]
+__all__ = ["GLContext", "get_offscreen_context"]

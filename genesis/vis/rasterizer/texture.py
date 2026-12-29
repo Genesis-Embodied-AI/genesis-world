@@ -98,7 +98,11 @@ class Texture:
         self.source = source
 
         self._texid: int | None = None
+        # The layers written by 'set_layers' and not uploaded yet, held only on the host until the next upload
         self._pending_layers: dict[int, np.ndarray] = {}
+        # The layers of a texture array that some primitive samples, None standing for every layer. 'is_transparent'
+        # reads the alpha of these alone, since a layer left unshown may hold any image, such as the blank batched
+        # variant of a dynamic texture before its first write.
         self.layers_shown: np.ndarray | None = None
 
     @property
@@ -114,6 +118,9 @@ class Texture:
         else:
             self._source = format_texture_source(value, self.source_channels)
 
+        # The lowest alpha of each layer, in the scale of the source, which 'set_layers' keeps up to date since the host
+        # drops the layers it writes once they are uploaded. Texels of zero alpha count, since filtering blends them
+        # with their neighbours into partial alpha.
         self._layers_alpha_min = None
         if self.source_channels == TexChannels.RGBA and self._source is not None:
             self._layers_alpha_min = self._source[..., 3].min(axis=(-2, -1))
@@ -134,8 +141,14 @@ class Texture:
     @property
     def _gl_internal_format(self) -> int:
         fmt = self._gl_format
+        # A 16-bit depth texture halves what sampling a shadow map reads, which bounds the cost of the shadow
+        # comparisons, and its quantization stays below their depth bias wherever the depth is linear. A float depth
+        # texture serves the shadow maps of the positioned lights, which pack the distances of whatever lies far from
+        # the light close to 0 (see mesh_depth.frag). A 24-bit one receives the depth buffer of a framebuffer, whose
+        # format a copy must match.
         if fmt == GL_DEPTH_COMPONENT:
             return _DEPTH_INTERNAL_FORMATS.get(self.data_format, GL_DEPTH_COMPONENT32F)
+        # An unsized format would let the driver store floats at 8 bits per channel
         if self.data_format == GL_HALF_FLOAT:
             return GL_RGBA16F if fmt == GL_RGBA else GL_RGB16F
         return fmt
@@ -154,6 +167,7 @@ class Texture:
             return
         height, width = self._source.shape[1:3]
         glBindTexture(self.tex_type, self._texid)
+        # The layers are tightly packed (see '_add_to_context')
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
         for layer, pixels in self._pending_layers.items():
             glTexSubImage3D(self.tex_type, 0, 0, 0, layer, width, height, 1, self._gl_format, self.data_format, pixels)
@@ -181,6 +195,8 @@ class Texture:
 
         self._texid = glGenTextures(1)
         glBindTexture(self.tex_type, self._texid)
+        # The source rows are tightly packed, while OpenGL reads each row from a 4-byte boundary by default, shifting
+        # every row after the first where a row is no multiple of 4 bytes, as an odd width of RGB half floats does
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
 
         if is_array:
@@ -197,6 +213,8 @@ class Texture:
         else:
             glTexImage2D(self.tex_type, 0, internal_fmt, width, height, 0, fmt, self.data_format, pixels)
 
+        # A texture array has no mipmaps, since generating them covers every layer, which would make the upload of a
+        # single layer cost as much as the whole array
         if has_source and not is_array:
             glGenerateMipmap(self.tex_type)
 
@@ -217,6 +235,7 @@ class Texture:
         glTexParameteri(self.tex_type, GL_TEXTURE_WRAP_S, self.sampler.wrap_s)
         glTexParameteri(self.tex_type, GL_TEXTURE_WRAP_T, self.sampler.wrap_t)
 
+        # A texture of floating-point values reads its border as given, while the others scale it to [0, 1]
         border = (
             np.ones(4, dtype=np.float32)
             if fmt == GL_DEPTH_COMPONENT or self.data_format == GL_HALF_FLOAT
@@ -233,6 +252,8 @@ class Texture:
             glTexParameteri(self.tex_type, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER)
             glTexParameteri(self.tex_type, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER)
 
+        # Anisotropic filtering serves the images of surfaces seen at grazing angles. A texture that a pass renders into
+        # is read in light or screen space, where anisotropic lookups differ between GPUs and software renderers.
         if has_source:
             if texture_filter_anisotropic.glInitTextureFilterAnisotropicEXT():
                 max_aniso = glGetFloat(texture_filter_anisotropic.GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT)
