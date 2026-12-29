@@ -28,14 +28,15 @@ from genesis.utils.geom import (
     transform_by_trans_quat,
     transform_quat_by_quat,
 )
-from genesis.utils.misc import indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
+from genesis.utils.misc import indices_to_mask, qd_to_torch, tensor_to_array
 from genesis.vis.batch_renderer import BatchRenderer
 from genesis.vis.rasterizer import Rasterizer, RasterizerContext
 
 from .base_sensor import (
     ArrayT,
     KinematicSensorArrayMixin,
-    LinkPoseSensorMixin,
+    OffsettableSensorArrayMixin,
+    OffsettableSensorMixin,
     OptionsT,
     Sensor,
     SensorArray,
@@ -115,40 +116,26 @@ class RasterizerCameraWrapper(BaseCameraWrapper):
 class BatchRendererCameraWrapper(BaseCameraWrapper):
     """Wrapper object used by the batch renderer backend."""
 
-    def __init__(self, sensor: "BatchRendererCameraSensor", n_envs: int):
+    def __init__(self, sensor: "BatchRendererCameraSensor"):
         super().__init__(sensor)
-        self.n_envs = n_envs
         self.model = sensor.options.model
-
-        pos = torch.tensor(sensor.options.pos, dtype=gs.tc_float, device=gs.device)
-        lookat = torch.tensor(sensor.options.lookat, dtype=gs.tc_float, device=gs.device)
-        up = torch.tensor(sensor.options.up, dtype=gs.tc_float, device=gs.device)
-        self._pos = pos
-        self.transform = pos_lookat_up_to_T(pos, lookat, up)
-
-    def set_transform(self, camera_T: torch.Tensor) -> None:
-        """Set the world pose of the camera, which the batch renderer reads at its next render."""
-        self.transform = camera_T
-        self._pos = T_to_trans(camera_T)
+        self.transform: torch.Tensor | None = None
 
     def get_pos(self) -> torch.Tensor:
         """Return the camera position the batch renderer reads, per environment."""
-        if self._pos.ndim > 1 or self.n_envs == 0:
-            return self._pos
-        return self._pos[None].expand((self.n_envs, -1))
+        return T_to_trans(self.transform)
 
     def get_quat(self) -> torch.Tensor:
         """Return the camera quaternion the batch renderer reads, per environment."""
-        quat = T_to_quat(self.transform)
-        if quat.ndim > 1 or self.n_envs == 0:
-            return quat
-        return quat[None].expand((self.n_envs, -1))
+        return T_to_quat(self.transform)
 
 
 # ========================== Base Camera Array and Handle ==========================
 
 
-class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraReturnType]):
+class CameraSensorArray(
+    OffsettableSensorArrayMixin, KinematicSensorArrayMixin, SensorArray[OptionsT, CameraReturnType]
+):
     """
     Array of the cameras of one backend, rendering an RGB frame per environment on read and keeping the frames between
     reads.
@@ -174,28 +161,6 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         super().build(n_envs)
 
         n_envs_ = self.n_envs_
-        # Populate the inherited pose-offset tables from each camera's offset_T or (pos, lookat, up) so get_pos,
-        # get_quat, move_to_attach, and set_pos_offset / set_quat_offset share one source of truth.
-        offsets_pos_list: list[torch.Tensor] = []
-        offsets_quat_list: list[torch.Tensor] = []
-        for sensor in self._sensors:
-            options = sensor.options
-            if sensor.link is not None and options.offset_T is not None:
-                offset_T = torch.as_tensor(options.offset_T, dtype=gs.tc_float, device=gs.device)
-                offset_pos = offset_T[:3, 3]
-                offset_quat = T_to_quat(offset_T)
-            else:
-                offset_pos = torch.as_tensor(options.pos, dtype=gs.tc_float, device=gs.device)
-                lookat = torch.as_tensor(options.lookat, dtype=gs.tc_float, device=gs.device)
-                up = torch.as_tensor(options.up, dtype=gs.tc_float, device=gs.device)
-                offset_quat = T_to_quat(pos_lookat_up_to_T(offset_pos, lookat, up))
-            offsets_pos_list.append(offset_pos)
-            offsets_quat_list.append(offset_quat)
-        offsets_pos = torch.stack(offsets_pos_list, dim=0)[:, None].expand(-1, n_envs_, -1).contiguous()
-        offsets_quat = torch.stack(offsets_quat_list, dim=0)[:, None].expand(-1, n_envs_, -1).contiguous()
-        qd_from_torch(self.attachment_info.offsets_pos, offsets_pos)
-        qd_from_torch(self.attachment_info.offsets_quat, offsets_quat)
-
         # The frames of each camera, written by the renders and served by the reads
         for sensor in self._sensors:
             w, h = sensor.options.res
@@ -210,6 +175,27 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
             to=frozenset((StateChange.VISUAL,)), callback=lambda *args, **kwargs: self.forget_frames()
         )
         self._sim.render_context.subscribe(self._visual_subscriber)
+
+    def _init_pose_offsets(self) -> tuple[torch.Tensor, torch.Tensor]:
+        # A camera states its pose relative to its link (or the world if static) with offset_T, or else with (pos,
+        # lookat, up), so that get_pos, get_quat, move_to_attach, and set_pos_offset / set_quat_offset share the offsets
+        # of the attachment info.
+        offsets_pos_list: list[torch.Tensor] = []
+        offsets_quat_list: list[torch.Tensor] = []
+        for sensor in self._sensors:
+            options = sensor.options
+            if options.offset_T is not None:
+                offset_T = torch.as_tensor(options.offset_T, dtype=gs.tc_float, device=gs.device)
+                offset_pos = offset_T[:3, 3]
+                offset_quat = T_to_quat(offset_T)
+            else:
+                offset_pos = torch.as_tensor(options.pos, dtype=gs.tc_float, device=gs.device)
+                lookat = torch.as_tensor(options.lookat, dtype=gs.tc_float, device=gs.device)
+                up = torch.as_tensor(options.up, dtype=gs.tc_float, device=gs.device)
+                offset_quat = T_to_quat(pos_lookat_up_to_T(offset_pos, lookat, up))
+            offsets_pos_list.append(offset_pos)
+            offsets_quat_list.append(offset_quat)
+        return torch.stack(offsets_pos_list, dim=0), torch.stack(offsets_quat_list, dim=0)
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -554,7 +540,7 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         return CameraReturnType(rgb=rgb)
 
 
-class CameraSensor(LinkPoseSensorMixin, Sensor[OptionsT, ArrayT]):
+class CameraSensor(OffsettableSensorMixin, Sensor[OptionsT, ArrayT]):
     """Handle of one camera: `read` renders its RGB frame from the current state of the scene."""
 
     @gs.assert_built
@@ -821,7 +807,8 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
         if len({sensor.options.use_rasterizer for sensor in self._sensors}) > 1:
             gs.raise_exception("All BatchRendererCameraSensor instances must have the same 'use_rasterizer'.")
 
-        self._camera_wrappers = [BatchRendererCameraWrapper(sensor, self.n_envs) for sensor in self._sensors]
+        self._camera_wrappers = [BatchRendererCameraWrapper(sensor) for sensor in self._sensors]
+        self._apply_world_poses(list(range(self.n_sensors)))
         br_options = BatchRendererOptions(use_rasterizer=self._sensors[0].options.use_rasterizer)
         vis_options = VisOptions(
             show_world_frame=False,
@@ -871,7 +858,7 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
             images.copy_(arr)
 
     def _apply_camera_transform(self, i_s: int, camera_T: torch.Tensor) -> None:
-        self._camera_wrappers[i_s].set_transform(camera_T)
+        self._camera_wrappers[i_s].transform = camera_T
 
 
 class BatchRendererCameraSensor(CameraSensor[BatchRendererCameraOptions, BatchRendererCameraSensorArray]):

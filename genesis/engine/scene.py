@@ -64,7 +64,7 @@ from genesis.options.lights import DEFAULT_LIGHT, LightOptions
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
-from genesis.options.sensors import KinematicSensorOptionsMixin, RaytracerCameraOptions
+from genesis.options.sensors import KinematicSensorOptionsMixin
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -744,17 +744,22 @@ class Scene(BuildableMixin, RBC):
                     "The anchor designates what the sensor is attached to, which the deprecated 'entity_idx' and "
                     "'link_idx_local' would designate a second time. Leave them unset."
                 )
-        elif isinstance(options, KinematicSensorOptionsMixin) and options.entity_idx >= 0:
-            # FIXME: Legacy path designating the link of the sensor by the deprecated 'entity_idx' and 'link_idx_local',
-            # to remove along with them.
+        elif options.entity_idx >= 0:
+            # FIXME: Legacy path designating the entity of the sensor and its link by the deprecated 'entity_idx' and
+            # 'link_idx_local', to remove along with them.
             if options.entity_idx >= len(self.entities) or not isinstance(
                 self.entities[options.entity_idx], KinematicEntity
             ):
                 gs.raise_exception(f"No entity at index {options.entity_idx} takes sensors.")
-            entity = self.entities[options.entity_idx]
-            if options.link_idx_local >= entity.n_links:
-                gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{entity.name}'.")
-            anchor = entity.links[options.link_idx_local]
+            anchor = self.entities[options.entity_idx]
+            if isinstance(options, KinematicSensorOptionsMixin):
+                if options.link_idx_local >= anchor.n_links:
+                    gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{anchor.name}'.")
+                anchor = anchor.links[options.link_idx_local]
+        elif isinstance(options, KinematicSensorOptionsMixin) and options.link_idx_local != 0:
+            gs.raise_exception(
+                "'link_idx_local' needs an entity. Attach the sensor with 'link.add_sensor(...)' instead."
+            )
         with namespace(self._namespace):
             sensor = self._sim.add_sensor(options, anchor)
         if sensor.entity is not None:
@@ -1922,11 +1927,6 @@ class Scene(BuildableMixin, RBC):
         ]
         if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
             surfaces.append(self.options.renderer.env_surface)
-        surfaces += [
-            sensor.options.env_surface
-            for sensor in self.sensors
-            if isinstance(sensor.options, RaytracerCameraOptions) and sensor.options.env_surface is not None
-        ]
         omitted_kinds.update(name for surface in surfaces for name in pixel_less_textures(surface))
         # Visual vertices and dynamic textures set at runtime live in the render context, and a file carries what a
         # scene was authored from.

@@ -1,6 +1,6 @@
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -43,6 +43,7 @@ from genesis.utils.misc import (
     BuildableMixin,
     assign_indexed_tensor,
     broadcast_tensor,
+    data_to_array,
     drop_repeated_index,
     indices_to_mask,
     qd_from_torch,
@@ -278,18 +279,46 @@ def _write_imperfection_leaf(
     )
 
 
-def _may_be_nonzero(value: Any, *, use_abs: bool = False) -> bool:
+def sanitize_sensor_value(
+    value: Any, name: str, *, lower_bound: float | None = None, is_bound_excluded: bool = False
+) -> Any:
+    """
+    Return a value given to a setter in a form ready to be written, once checked to be finite and within its bound.
+
+    A Python scalar is returned as it is and a sequence as a new array. A tensor is returned as it is too, unchecked if
+    it is not in host memory, since reading it back would wait on its device.
+    """
+    if isinstance(value, torch.Tensor):
+        if value.device.type != "cpu":
+            return value
+        value_np = tensor_to_array(value, dtype=gs.np_float)
+    else:
+        # A list, since 'data_to_array' rebuilds a sequence from a generator and turns a named tuple into a dict
+        value_np = np.array(data_to_array([*value] if isinstance(value, Sequence) else value), dtype=gs.np_float)
+        if not isinstance(value, NumericType):
+            value = value_np
+    if not np.isfinite(value_np).all():
+        gs.raise_exception(f"Sensor {name} must be finite. Got: {value}")
+    if lower_bound is not None:
+        is_invalid = value_np <= lower_bound if is_bound_excluded else value_np < lower_bound
+        if is_invalid.any():
+            requirement = "greater than" if is_bound_excluded else "at least"
+            gs.raise_exception(f"Sensor {name} must be {requirement} {lower_bound}. Got: {value}")
+    return value
+
+
+def _may_be_nonzero(value: Any) -> bool:
     if value is None:
         return False
     if isinstance(value, NumericType):
-        return (abs(float(value)) if use_abs else float(value)) > gs.EPS
+        return float(value) != 0.0
     if isinstance(value, torch.Tensor):
         # Conservative zero-sync latch for device tensors so setters never stall on a GPU->CPU readback.
         return True
-    if isinstance(value, tuple) and any(v is None or isinstance(v, torch.Tensor) for v in value):
-        return any(_may_be_nonzero(v, use_abs=use_abs) for v in value)
+    if isinstance(value, tuple):
+        return any(_may_be_nonzero(v) for v in value)
     arr = np.asarray(value, dtype=gs.np_float)
-    return bool(np.any((np.abs(arr) if use_abs else arr) > gs.EPS))
+    return bool(np.any(arr != 0.0))
 
 
 def _alloc_field_tensor(layout: _FieldLayout, n_envs: int, depth: int | None = None) -> torch.Tensor | None:
@@ -345,7 +374,6 @@ def _kernel_apply_hardware_imperfections(
     noise: qd.types.ndarray(ndim=3),
     bias: qd.types.ndarray(ndim=3),
     resolution: qd.types.ndarray(ndim=3),
-    eps: float,
     is_env_first: qd.template(),
     has_rw: qd.template(),
     has_noise: qd.template(),
@@ -374,7 +402,7 @@ def _kernel_apply_hardware_imperfections(
                 val = val + bias[i_0, i_1, i_c]
             if qd.static(has_res):
                 res = resolution[i_0, i_1, i_c]
-                if res > eps:
+                if res > 0.0:
                     val = qd.round(val / res) * res
             leaf[i_0, i_1, i_c] = val
 
@@ -490,7 +518,7 @@ RETURN_DEPTH = Size("return_depth")
 
 
 class SensorAttachmentInfo(Data, kind=DataKind.INFO):
-    """Link attachment indices and per-environment local pose offsets of a link-attached sensor array."""
+    """Link attachment indices of a link-attached sensor array, and its pose offsets if it takes any."""
 
     links_idx: qd.Tensor = field(int, shape=(SENSORS,), kind=DataKind.CONSTANT)
     offsets_pos: qd.Tensor = field((float, 3), shape=(SENSORS, ENVS))
@@ -612,7 +640,6 @@ def func_apply_field_imperfections(
     rng_step: int,
     val,
     imp_data: qd.template(),
-    eps: float,
     has_rw: qd.template(),
     has_noise: qd.template(),
     has_bias: qd.template(),
@@ -640,7 +667,7 @@ def func_apply_field_imperfections(
             res_v = imp_data.resolution[i_e, i_b]
             for i_c in qd.static(range(val.n)):
                 res = res_v[i_c]
-                if res > eps:
+                if res > 0.0:
                     v_m[i_c] = qd.round(v_m[i_c] / res) * res
     else:
         k3_base = (i_field * 0x10000 + i_e) << 3
@@ -655,7 +682,7 @@ def func_apply_field_imperfections(
             v_m = v_m + imp_data.bias[i_e, i_b]
         if qd.static(has_res):
             res = imp_data.resolution[i_e, i_b]
-            if res > eps:
+            if res > 0.0:
                 v_m = qd.round(v_m / res) * res
     return v_m
 
@@ -694,7 +721,6 @@ def func_finalize_float_field(
     imp_data: qd.template(),
     counters: SensorStepCounters,
     delay_info: SensorDelayInfo,
-    eps: float,
     copy_from_gt: qd.template(),
     has_rw: qd.template(),
     has_noise: qd.template(),
@@ -726,7 +752,6 @@ def func_finalize_float_field(
             rng_step,
             v_m,
             imp_data,
-            eps=eps,
             has_rw=has_rw,
             has_noise=has_noise,
             has_bias=has_bias,
@@ -1867,12 +1892,11 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         """Write into a per-environment batch-first Torch tensor or zero-copy view."""
         n_items = target.shape[1]
         n_trailing = target.ndim - 2
-        is_scalar_env = isinstance(envs_idx, (int, np.integer))
         is_scalar_item = isinstance(items_idx, (int, np.integer))
         if is_scalar_item and not -n_items <= int(items_idx) < n_items:
             gs.raise_exception(f"`sensors_idx` out of range: {items_idx} not in [{-n_items}, {n_items}).")
         dim_names = (
-            *(() if is_scalar_env else ("envs_idx",)),
+            "envs_idx",
             *(() if is_scalar_item else ("sensors_idx",)),
             *("" for _ in range(n_trailing)),
         )
@@ -1894,21 +1918,18 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             self._write_torch_field(value, view, items_idx, envs_idx)
             return
         elem_shape = target.element_shape if isinstance(target, (qd.VectorTensor, qd.MatrixTensor)) else ()
-        is_scalar_env = isinstance(envs_idx, (int, np.integer))
         items_idx_san, envs_idx_san, is_scalar_item = self._sanitize_field_indices(target.shape[0], items_idx, envs_idx)
         dim_names = (
-            *(() if is_scalar_env else ("envs_idx",)),
+            "envs_idx",
             *(() if is_scalar_item else ("sensors_idx",)),
             *("" for _ in range(len(elem_shape))),
         )
         target_shape = (
-            *(() if is_scalar_env else (len(envs_idx_san),)),
+            len(envs_idx_san),
             *(() if is_scalar_item else (len(items_idx_san),)),
             *elem_shape,
         )
         values = broadcast_tensor(value, gs.tc_float, target_shape, dim_names)
-        if is_scalar_env:
-            values = values.unsqueeze(0)
         if is_scalar_item:
             values = values.unsqueeze(1)
         items_idx_san, (values,) = drop_repeated_index(
@@ -1926,13 +1947,18 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         *,
         col_idx: IndexType | None = None,
     ) -> None:
-        """Write into selected items of a per-environment table and record a model change."""
+        """Write a sanitized value into selected items of a per-environment table and record a model change."""
         self._check_envs_idx(envs_idx)
         target_idx = (slice(None) if sensors_idx is None else sensors_idx) if col_idx is None else col_idx
+        # An integer becomes the slice of its environment, since the value may hold one row for it
+        envs_sel = envs_idx
+        if isinstance(envs_idx, (int, np.integer)):
+            i_b = int(envs_idx) % self.n_envs_
+            envs_sel = slice(i_b, i_b + 1)
         if isinstance(target, torch.Tensor):
-            self._write_torch_field(value, target, target_idx, envs_idx)
+            self._write_torch_field(value, target, target_idx, envs_sel)
         else:
-            self._write_qd_field(value, target, target_idx, envs_idx)
+            self._write_qd_field(value, target, target_idx, envs_sel)
             if gs.use_zerocopy and gs.backend == gs.metal:
                 torch.mps.synchronize()
         self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
@@ -1958,9 +1984,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         if not self.has_ring_pipeline:
             gs.raise_exception(f"{type(self).__name__} does not support read jitter.")
         resolved = self._resolve_sensors_idx(sensors_idx)
-        jitter_np = tensor_to_array(jitter, dtype=gs.np_float)
-        if np.any(jitter_np < 0):
-            gs.raise_exception(f"Sensor jitter must be non-negative; got jitter={jitter_np.tolist()}.")
+        jitter_np = sanitize_sensor_value(tensor_to_array(jitter, dtype=gs.np_float), "jitter", lower_bound=0.0)
         if np.any(jitter_np >= self._dt + gs.EPS):
             gs.raise_exception(
                 f"Sensor jitter must not exceed the simulation step dt={self._dt}; got jitter={jitter_np.tolist()}."
@@ -1995,7 +2019,7 @@ def func_sensor_link_pose(i_l: int, i_b: int, links_state: LinksState):
 
 @qd.func
 def func_sensor_link_vel(i_l: int, i_b: int, pos: qd.types.vector(3), links_state: LinksState):
-    """Return the classical world linear and angular velocity of a sensor's link at a world point, or zeros when static."""
+    """Return the classical linear and angular velocity of a sensor's link at a world point, zeros when static."""
     vel = qd.Vector.zero(gs.qd_float, 3)
     ang = qd.Vector.zero(gs.qd_float, 3)
     if i_l >= 0:
@@ -2005,34 +2029,51 @@ def func_sensor_link_vel(i_l: int, i_b: int, pos: qd.types.vector(3), links_stat
 
 
 class LinkAttachedSensorArrayMixin:
-    """Array of sensors attached to a link, holding their attachment links and pose offsets per environment."""
+    """Array of sensors attached to a link."""
+
+    # Whether the sensors of the array take a pose offset from their link (see OffsettableSensorArrayMixin)
+    _has_pose_offsets: ClassVar[bool] = False
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
         n_envs_ = self.n_envs_
-        offsets_pos = torch.as_tensor(
-            [sensor.options.pos_offset for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
+        self.attachment_info = SensorAttachmentInfo(
+            sizes={"sensors": self.n_sensors, "envs": n_envs_},
+            unused={(SensorAttachmentInfo.offsets_pos, SensorAttachmentInfo.offsets_quat): not self._has_pose_offsets},
         )
-        offsets_quat = torch.as_tensor(
-            euler_to_quat([sensor.options.euler_offset for sensor in self._sensors]),
-            dtype=gs.tc_float,
-            device=gs.device,
-        )
-        self.attachment_info = SensorAttachmentInfo(sizes={"sensors": self.n_sensors, "envs": n_envs_})
         links_idx = np.array([sensor.link_idx for sensor in self._sensors], dtype=gs.np_int)
-        offsets_pos_env = offsets_pos[:, None].expand(-1, n_envs_, -1).contiguous()
-        offsets_quat_env = offsets_quat[:, None].expand(-1, n_envs_, -1).contiguous()
         self.attachment_info.links_idx.from_numpy(links_idx)
-        qd_from_torch(self.attachment_info.offsets_pos, offsets_pos_env)
-        qd_from_torch(self.attachment_info.offsets_quat, offsets_quat_env)
-        if gs.use_zerocopy and gs.backend == gs.metal:
-            torch.mps.synchronize()
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from super().data
         yield from iter_data(self, "attachment_info")
+
+
+class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
+    """Array of sensors mounted at a pose offset from their link, writable per sensor and environment."""
+
+    _has_pose_offsets: ClassVar[bool] = True
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        n_envs_ = self.n_envs_
+        offsets_pos, offsets_quat = self._init_pose_offsets()
+        qd_from_torch(self.attachment_info.offsets_pos, offsets_pos[:, None].expand(-1, n_envs_, -1).contiguous())
+        qd_from_torch(self.attachment_info.offsets_quat, offsets_quat[:, None].expand(-1, n_envs_, -1).contiguous())
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+    def _init_pose_offsets(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the position and quaternion offset of each sensor that its options state, shared by every env."""
+        offsets_pos = torch.tensor(
+            [sensor.options.pos_offset for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
+        )
+        offsets_euler = [sensor.options.euler_offset for sensor in self._sensors]
+        offsets_quat = torch.as_tensor(euler_to_quat(offsets_euler), dtype=gs.tc_float, device=gs.device)
+        return offsets_pos, offsets_quat
 
     def set_pos_offset(
         self,
@@ -2040,6 +2081,7 @@ class LinkAttachedSensorArrayMixin:
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
+        pos_offset = sanitize_sensor_value(pos_offset, "position offset")
         self._set_field(pos_offset, self.attachment_info.offsets_pos, sensors_idx, envs_idx)
 
     def set_quat_offset(
@@ -2048,7 +2090,20 @@ class LinkAttachedSensorArrayMixin:
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        self._set_field(quat_offset, self.attachment_info.offsets_quat, sensors_idx, envs_idx)
+        quat_offset = sanitize_sensor_value(quat_offset, "quaternion offset")
+        if isinstance(quat_offset, NumericType) or quat_offset.shape[-1:] != (4,):
+            gs.raise_exception(f"Sensor quaternion offset must hold 4 components (w, x, y, z). Got: {quat_offset}")
+        if isinstance(quat_offset, torch.Tensor):
+            # The norm of torch refuses a tensor of integers
+            quat_offset = quat_offset.to(dtype=gs.tc_float)
+            quat_norm = torch.linalg.vector_norm(quat_offset, dim=-1, keepdim=True)
+        else:
+            quat_norm = np.linalg.norm(quat_offset, axis=-1, keepdims=True)
+        # The norm of components too large for the precision overflows, which would write a zero quaternion
+        quat_norm = sanitize_sensor_value(
+            quat_norm, "quaternion offset norm", lower_bound=gs.EPS, is_bound_excluded=True
+        )
+        self._set_field(quat_offset / quat_norm, self.attachment_info.offsets_quat, sensors_idx, envs_idx)
 
 
 class SensorArrayScopedRenderContext(ScopedRenderContext[SensorArray]):
@@ -2116,24 +2171,44 @@ class LinkAttachedSensorMixin:
         return entity.links[self._link_idx - entity.link_start]
 
 
-class LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
-    """Handle of a link-attached sensor exposing pose-offset setters."""
+class OffsettableSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
+    """Handle of a sensor mounted at a pose offset from its link, exposing the setters of the offset."""
 
     @gs.assert_built
-    @property
-    def data(self) -> Iterator[DataItem | ConfigItem]:
-        yield from super().data
-        yield from iter_data(self, "attachment_info")
-
     def set_pos_offset(self, pos_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the position of the sensor in the frame of its link, or in the world frame for a static sensor.
+
+        A non-finite value raises, unless it is given as a tensor on a device other than the CPU, which is not checked.
+
+        Parameters
+        ----------
+        pos_offset : array-like
+            The position, shared by the selected environments or one per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_pos_offset(pos_offset, self._idx_local, envs_idx)
 
     @gs.assert_built
     def set_quat_offset(self, quat_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the orientation of the sensor in the frame of its link, or in the world frame for a static sensor.
+
+        The quaternion is normalized. A null or non-finite one raises, unless it is given as a tensor on a device other
+        than the CPU, which is not checked.
+
+        Parameters
+        ----------
+        quat_offset : array-like
+            The quaternion (w, x, y, z), shared by the selected environments or one per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_quat_offset(quat_offset, self._idx_local, envs_idx)
 
 
-class RigidSensorMixin(LinkPoseSensorMixin):
+class RigidSensorMixin(LinkAttachedSensorMixin):
     """Handle of a sensor attached to a RigidEntity (or static)."""
 
     _anchor_entity_cls = frozenset({None, RigidEntity})
@@ -2155,6 +2230,13 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
     elementwise to every floating-point intermediate field, leaving integer/boolean fields untouched.
     """
 
+    def _sanitize_imperfection(self, value: Any, name: str, *, lower_bound: float | None = 0.0) -> Any:
+        if self._int_data_cls is not None and isinstance(value, self._int_data_cls):
+            return self._int_data_cls(
+                *(None if v is None else sanitize_sensor_value(v, name, lower_bound=lower_bound) for v in value)
+            )
+        return sanitize_sensor_value(value, name, lower_bound=lower_bound)
+
     def _set_imperfection(
         self,
         value: Any,
@@ -2175,9 +2257,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
             ]
             if not active:
                 continue
-            if isinstance(value, NumericType) or (
-                isinstance(value, (np.ndarray, np.generic, torch.Tensor)) and value.ndim == 0
-            ):
+            if isinstance(value, NumericType) or (isinstance(value, (np.ndarray, torch.Tensor)) and value.ndim == 0):
                 for _, leaf, layout in active:
                     _write_imperfection_leaf(leaf, layout, i_s, value, envs_idx)
             elif self._int_data_cls is not None and isinstance(value, self._int_data_cls):
@@ -2271,15 +2351,20 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         has_float_leaf = any(leaf is not None for leaf in self._noise)
         for i_s, sensor in enumerate(self._sensors):
             opts = sensor.options
-            self._set_imperfection(opts.resolution, self._resolution, i_s, record_change=False)
-            self._set_imperfection(opts.bias, self._bias, i_s, record_change=False)
-            self._set_imperfection(opts.random_walk, self._random_walk, i_s, record_change=False)
-            self._set_imperfection(opts.noise, self._noise, i_s, record_change=False)
+            # A finite option may still overflow the precision of the simulation
+            resolution = self._sanitize_imperfection(opts.resolution, "resolution")
+            bias = self._sanitize_imperfection(opts.bias, "bias", lower_bound=None)
+            random_walk = self._sanitize_imperfection(opts.random_walk, "random walk")
+            noise = self._sanitize_imperfection(opts.noise, "noise")
+            self._set_imperfection(resolution, self._resolution, i_s, record_change=False)
+            self._set_imperfection(bias, self._bias, i_s, record_change=False)
+            self._set_imperfection(random_walk, self._random_walk, i_s, record_change=False)
+            self._set_imperfection(noise, self._noise, i_s, record_change=False)
             if has_float_leaf:
-                self.has_any_resolution |= _may_be_nonzero(opts.resolution)
-                self.has_any_bias |= _may_be_nonzero(opts.bias, use_abs=True)
-                self.has_any_random_walk |= _may_be_nonzero(opts.random_walk)
-                self.has_any_noise |= _may_be_nonzero(opts.noise)
+                self.has_any_resolution |= _may_be_nonzero(resolution)
+                self.has_any_bias |= _may_be_nonzero(bias)
+                self.has_any_random_walk |= _may_be_nonzero(random_walk)
+                self.has_any_noise |= _may_be_nonzero(noise)
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
@@ -2316,6 +2401,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
+        resolution = self._sanitize_imperfection(resolution, "resolution")
         self._set_imperfection(resolution, self._resolution, sensors_idx, envs_idx)
         if _may_be_nonzero(resolution):
             self.has_any_resolution = True
@@ -2326,8 +2412,9 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
+        bias = self._sanitize_imperfection(bias, "bias", lower_bound=None)
         self._set_imperfection(bias, self._bias, sensors_idx, envs_idx)
-        if _may_be_nonzero(bias, use_abs=True):
+        if _may_be_nonzero(bias):
             self.has_any_bias = True
 
     def set_random_walk(
@@ -2336,6 +2423,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
+        random_walk = self._sanitize_imperfection(random_walk, "random walk")
         self._set_imperfection(random_walk, self._random_walk, sensors_idx, envs_idx)
         if _may_be_nonzero(random_walk):
             self.has_any_random_walk = True
@@ -2346,6 +2434,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
+        noise = self._sanitize_imperfection(noise, "noise")
         self._set_imperfection(noise, self._noise, sensors_idx, envs_idx)
         if _may_be_nonzero(noise):
             self.has_any_noise = True
@@ -2444,7 +2533,6 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
                 noise_v,
                 bias_v,
                 res_v,
-                eps=gs.EPS,
                 is_env_first=is_env_first,
                 has_rw=self.has_any_random_walk,
                 has_noise=self.has_any_noise,
@@ -2463,18 +2551,70 @@ class SimpleSensor(Sensor[OptionsT, ArrayT]):
 
     @gs.assert_built
     def set_resolution(self, resolution: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the step to which the readings of the sensor are rounded.
+
+        A negative or non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        resolution : array-like
+            The steps, 0 for none: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_resolution(resolution, self._idx_local, envs_idx)
 
     @gs.assert_built
     def set_bias(self, bias: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the constant offset added to the readings of the sensor.
+
+        A non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        bias : array-like
+            The offsets: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_bias(bias, self._idx_local, envs_idx)
 
     @gs.assert_built
     def set_random_walk(self, random_walk: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the standard deviation of the random walk, which accumulates as a drift of the readings of the sensor.
+
+        A negative or non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        random_walk : array-like
+            The standard deviations, 0 for none: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_random_walk(random_walk, self._idx_local, envs_idx)
 
     @gs.assert_built
     def set_noise(self, noise: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the standard deviation of the white noise added to the readings of the sensor.
+
+        A negative or non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        noise : array-like
+            The standard deviations, 0 for none: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_noise(noise, self._idx_local, envs_idx)
 
     @gs.assert_built

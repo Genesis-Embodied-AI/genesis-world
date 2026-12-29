@@ -4,6 +4,8 @@ Camera sensor options for Rasterizer, Raytracer, and Batch Renderer backends.
 
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
+
 from pydantic import Field, StrictBool
 
 import genesis as gs
@@ -16,6 +18,7 @@ from genesis.typing import (
     ValidFloat,
     Vec3FType,
 )
+from genesis.utils.warnings import warn_once
 
 from ..surfaces import Surface
 from ..vis import FisheyeLens
@@ -38,14 +41,14 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
         Camera position offset. If attached to a link, this is relative to the link frame.
         If not attached, this is relative to the world origin. Default is (3.5, 0.0, 1.5).
     lookat : array-like[float, float, float]
-        Point the camera looks at in world frame.
+        Point the camera looks at, in the same frame as pos. Default is (0, 0, 0).
     up : array-like[float, float, float]
         Up vector for camera orientation. Default is (0, 0, 1).
     fov : float
         Vertical field of view in degrees. Default is 60.0.
     offset_T : array-like, shape (4, 4), optional
-        4x4 transformation matrix specifying the camera's pose relative to the attached link.
-        If provided, this takes priority over pos_offset and euler_offset. Default is None.
+        4x4 transformation matrix specifying the camera's pose relative to the link it is attached to, or to the world
+        origin for a static camera. It takes priority over pos, lookat and up. Default is None.
     """
 
     res: PositiveVec2IType = (512, 512)
@@ -62,6 +65,13 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
                 "Camera sensors do not support `history_length`. The camera read path renders lazily on read() "
                 "and bypasses the shared sensor cache that backs the history buffer."
             )
+        if self.offset_T is not None:
+            offset_T = np.array(self.offset_T)
+            R = offset_T[:3, :3]
+            # The tolerance leaves room for a matrix written by hand with three decimals
+            is_rotation = np.allclose(R @ R.T, np.eye(3), atol=2e-3) and np.linalg.det(R) > 0.0
+            if not is_rotation or not np.allclose(offset_T[3], (0.0, 0.0, 0.0, 1.0)):
+                gs.raise_exception(f"offset_T must be a rigid transform, without scale or reflection. Got: {offset_T}")
 
 
 class RasterizerCameraOptions(BaseCameraOptions["RasterizerCameraSensor"]):
@@ -127,38 +137,47 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
         Whether to apply denoising. Default is False.
     aperture : float
         The f-number of the lens of a thin-lens camera: its focal length over the diameter of its opening. A smaller
-        f-number widens the opening and blurs more what lies away from the focus distance. Default is 2.8.
+        f-number widens the opening and blurs more what lies away from the focus distance. Defaults to None, for 2.8.
     focal_len : float
         The focal length of the lens of a thin-lens camera in meters. At the same f-number, a longer focal length
         widens the opening and blurs more what lies away from the focus distance, while `fov` alone sets what the
-        camera sees. Default is 0.05.
+        camera sees. Defaults to None, for 0.05.
     focus_dist : float
-        Focus distance in meters for thinlens camera. Default is 3.0.
-    env_surface : gs.surfaces.Surface | None
-        Environment surface for skybox. Default is None.
-    env_radius : float
-        Environment sphere radius. Default is 15.0.
-    env_pos : tuple[float, float, float]
-        Environment sphere position. Default is (0, 0, 0).
-    env_quat : tuple[float, float, float, float]
-        Environment sphere quaternion (w, x, y, z). Default is (1, 0, 0, 0).
+        Focus distance in meters for a thin-lens camera. It also sets how far the debug drawing of the view extends, for
+        both camera models. Default is 3.0.
     """
 
     model: Literal["pinhole", "thinlens"] = "pinhole"
     spp: PositiveInt = 256
     denoise: StrictBool = False
-    aperture: PositiveFloat = 2.8
-    focal_len: PositiveFloat = 0.05
+    aperture: PositiveFloat | None = None
+    focal_len: PositiveFloat | None = None
     focus_dist: PositiveFloat = 3.0
-    env_surface: Surface | None = None
-    env_radius: PositiveFloat = 15.0
-    env_pos: Vec3FType = (0.0, 0.0, 0.0)
-    env_quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
+
+    # Deprecated (see 'gs.renderers.RayTracer', whose environment every camera of the scene shares)
+    env_surface: Surface | None = Field(default=None, exclude=True, repr=False)
+    env_radius: PositiveFloat = Field(default=15.0, exclude=True, repr=False)
+    env_pos: Vec3FType = Field(default=(0.0, 0.0, 0.0), exclude=True, repr=False)
+    env_quat: UnitVec4FType = Field(default=(1.0, 0.0, 0.0, 0.0), exclude=True, repr=False)
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
-        if self.env_surface is not None:
-            self.env_surface.update_texture()
+        if self.model == "thinlens":
+            if self.aperture is None:
+                self.aperture = 2.8
+            if self.focal_len is None:
+                self.focal_len = 0.05
+        elif self.aperture is not None or self.focal_len is not None:
+            gs.raise_exception(
+                "aperture and focal_len apply to the thinlens camera model alone. Set `model='thinlens'`, or remove them."
+            )
+        for name in ("env_surface", "env_radius", "env_pos", "env_quat"):
+            if name in self.model_fields_set:
+                msg = (
+                    f"'{name}' is deprecated and has no effect on a camera sensor. Set it on the renderer of the scene "
+                    f"with 'gs.renderers.RayTracer({name}=...)' instead."
+                )
+                warn_once(type(self), msg)
 
 
 class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"]):
@@ -169,11 +188,13 @@ class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"])
 
     Parameters
     ----------
+    model : str
+        Camera model: "pinhole" or "fisheye". Default is "pinhole".
     use_rasterizer : bool
         Whether to use rasterizer mode. Default is True.
     """
 
-    model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
+    model: Literal["pinhole", "fisheye"] = "pinhole"
     near: PositiveFloat = 0.01
     far: PositiveFloat = 100.0
     use_rasterizer: StrictBool = True

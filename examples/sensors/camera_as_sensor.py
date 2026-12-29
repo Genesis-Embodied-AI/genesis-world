@@ -197,15 +197,6 @@ for backend_name, options_class, enabled in backends:
                     "denoise": False,
                 }
             )
-            if attachment is None:  # Only add env surface for non-attached cameras
-                options_kwargs.update(
-                    {
-                        "env_surface": gs.surfaces.Emission(
-                            emissive_texture=gs.textures.ColorTexture(color=(0.2, 0.3, 0.5)),
-                        ),
-                        "env_radius": 20.0,
-                    }
-                )
         elif options_class is BatchRendererCameraOptions:
             options_kwargs.update({"use_rasterizer": True})
 

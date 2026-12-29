@@ -286,19 +286,19 @@ def test_pipeline_contract(sensor_types_registry, tol):
         (5.0, 0.0, 1.0, 0.0),  # physics imperfection compounds through transform recurrence
         (5.0, 5.0, 1.0, 100.0),  # all four together
     ]
-    P = np.array([row[0] for row in paths], dtype=np.float32)
-    M = np.array([row[1] for row in paths], dtype=np.float32)
-    A = np.array([row[2] for row in paths], dtype=np.float32)
-    H = np.array([row[3] for row in paths], dtype=np.float32)
+    P = np.array([row[0] for row in paths], dtype=gs.np_float)
+    M = np.array([row[1] for row in paths], dtype=gs.np_float)
+    A = np.array([row[2] for row in paths], dtype=gs.np_float)
+    H = np.array([row[3] for row in paths], dtype=gs.np_float)
 
     # Companion simple sensor for the ring-allocation paths. No knobs, no overrides beyond raw write - the read
     # just echoes the shared per-class step counter.
     class FakeSimpleOptions(SimpleSensorOptions["FakeSimpleSensor"]):
-        pass
+        n_values: int = 1
 
     class FakeSimpleSensorArray(SimpleSensorArray[FakeSimpleOptions]):
         def _get_field_specs(self, sensor):
-            return FieldSpec((1,))
+            return FieldSpec((sensor.options.n_values,))
 
         def build(self, n_envs):
             super().build(n_envs)
@@ -334,7 +334,13 @@ def test_pipeline_contract(sensor_types_registry, tol):
             hardware_imp=tuple(H.tolist()),
         )
     )
-    s_baseline = scene.add_sensor(FakeSimpleOptions())
+    # A sensor of three values shifts the values of the others in the storage of the array, so that each sensor must
+    # read its own jitter rather than the one at its index among the values.
+    s_baseline = scene.add_sensor(
+        FakeSimpleOptions(
+            n_values=3,
+        )
+    )
     s_history = scene.add_sensor(
         FakeSimpleOptions(
             history_length=HISTORY_LEN,
@@ -375,21 +381,23 @@ def test_pipeline_contract(sensor_types_registry, tol):
     with pytest.raises(Exception, match="read delay"):
         s_baseline.set_jitter(DT)
 
-    n_steps = 8
-    gt_observed = np.zeros((n_steps, len(paths)), dtype=np.float32)
-    measured_observed = np.zeros((n_steps, len(paths)), dtype=np.float32)
-    baseline_observed = np.zeros(n_steps, dtype=np.float32)
-    history_observed = np.zeros((n_steps, HISTORY_LEN), dtype=np.float32)
-    delay_observed = np.zeros(n_steps, dtype=np.float32)
-    both_observed = np.zeros((n_steps, HISTORY_LEN), dtype=np.float32)
-    jitter_observed = np.zeros(n_steps, dtype=np.float32)
-    late_jitter_observed = np.zeros(n_steps, dtype=np.float32)
-    substep_delay_observed = np.zeros(n_steps, dtype=np.float32)
+    # A jittered read past its delay lands one slot late with probability 1/2. Over this many reads, a seed under which
+    # no read is late, which the check of the jitter below rejects, has a probability below 1e-8.
+    n_steps = 32
+    gt_observed = np.zeros((n_steps, len(paths)), dtype=gs.np_float)
+    measured_observed = np.zeros((n_steps, len(paths)), dtype=gs.np_float)
+    baseline_observed = np.zeros((n_steps, 3), dtype=gs.np_float)
+    history_observed = np.zeros((n_steps, HISTORY_LEN), dtype=gs.np_float)
+    delay_observed = np.zeros(n_steps, dtype=gs.np_float)
+    both_observed = np.zeros((n_steps, HISTORY_LEN), dtype=gs.np_float)
+    jitter_observed = np.zeros(n_steps, dtype=gs.np_float)
+    late_jitter_observed = np.zeros(n_steps, dtype=gs.np_float)
+    substep_delay_observed = np.zeros(n_steps, dtype=gs.np_float)
     for i in range(n_steps):
         scene.step()
         gt_observed[i] = tensor_to_array(sensor.read_ground_truth()).reshape(-1)
         measured_observed[i] = tensor_to_array(sensor.read()).reshape(-1)
-        baseline_observed[i] = s_baseline.read().item()
+        baseline_observed[i] = tensor_to_array(s_baseline.read())
         history_observed[i] = tensor_to_array(s_history.read()).reshape(-1)
         delay_observed[i] = s_delay.read().item()
         both_observed[i] = tensor_to_array(s_both.read()).reshape(-1)
@@ -404,8 +412,8 @@ def test_pipeline_contract(sensor_types_registry, tol):
     # Measured:   meas[k] = m[k] + H                             (working buffer adds H; no compounding into m)
     gt_expected = np.zeros_like(gt_observed)
     measured_expected = np.zeros_like(measured_observed)
-    gt_prev = np.zeros(len(paths), dtype=np.float32)
-    m_prev = np.zeros(len(paths), dtype=np.float32)
+    gt_prev = np.zeros(len(paths), dtype=gs.np_float)
+    m_prev = np.zeros(len(paths), dtype=gs.np_float)
     for k in range(1, n_steps + 1):
         gt_k = k + A * gt_prev
         m_k = (k + P + M) + A * m_prev
@@ -422,16 +430,16 @@ def test_pipeline_contract(sensor_types_registry, tol):
     # additional delay shift. A sensor that configures both `delay > 0` and `history_length > 0` therefore sees
     # undelayed history alongside a delayed non-history read; this matches the implementation and is what the
     # combined test asserts.
-    raw = np.arange(1, n_steps + 1, dtype=np.float32)
+    raw = np.arange(1, n_steps + 1, dtype=gs.np_float)
     expected_baseline = raw
     expected_delay = np.where(raw - DELAY_STEPS >= 1, raw - DELAY_STEPS, 0.0)
-    expected_history = np.zeros((n_steps, HISTORY_LEN), dtype=np.float32)
+    expected_history = np.zeros((n_steps, HISTORY_LEN), dtype=gs.np_float)
     for k in range(1, n_steps + 1):
         for h in range(HISTORY_LEN):
             past_step = k - h
             expected_history[k - 1, h] = past_step if past_step >= 1 else 0.0
 
-    assert_allclose(baseline_observed, expected_baseline, tol=tol)
+    assert_allclose(baseline_observed, expected_baseline[:, None], tol=tol)
     # A delay under half a step rounds to zero slots, so the read is undelayed.
     assert_allclose(substep_delay_observed, expected_baseline, tol=tol)
     assert_allclose(delay_observed, expected_delay, tol=tol)
@@ -445,6 +453,7 @@ def test_pipeline_contract(sensor_types_registry, tol):
         hi = np.where(raw - delay_steps >= 1, raw - delay_steps, 0.0)
         lo = np.where(raw - delay_steps - 1 >= 1, raw - delay_steps - 1, 0.0)
         assert ((observed >= lo) & (observed <= hi)).all()
+        assert (observed < hi).any()
 
 
 @pytest.mark.required
@@ -540,7 +549,11 @@ def test_registered_sensors_compatibility():
         sensor_kwargs = {}
         if issubclass(option_cls, gs.sensors.BaseCameraOptions):
             continue  # skip camera options
-        anchor = box if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin) else None
+        anchor = (
+            box
+            if issubclass(option_cls, (gs.sensors.RigidSensorOptionsMixin, gs.sensors.RigidEntitySensorOptionsMixin))
+            else None
+        )
         if issubclass(option_cls, gs.sensors.Raycaster):
             sensor_kwargs.update(
                 pattern=gs.sensors.raycaster.DepthCameraPattern(),
@@ -700,7 +713,17 @@ def test_shared_context(show_viewer):
 
 
 @pytest.mark.required
-def test_imperfection_setter_input_forms(show_viewer, tol):
+def test_ineffective_options():
+    for probe_gain in (1.0, 2.0):
+        with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
+            gs.sensors.ContactDepthProbe(probe_gain=probe_gain, probe_gain_resample_range=(0.5, 1.5))
+    for name in ("aperture", "focal_len"):
+        with pytest.raises(gs.GenesisException, match=name):
+            gs.sensors.RaytracerCameraOptions(**{name: 1.0})
+
+
+@pytest.mark.required
+def test_imperfection_setters(show_viewer, tol):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.6, -0.6, 0.4),
@@ -717,11 +740,18 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
             pos=(0.0, 0.0, 0.049),
         ),
     )
-    imu = box.add_sensor(gs.sensors.IMU())
+    # A bias in Tesla lies far below the rounding error of a unit value
+    imu = box.add_sensor(
+        gs.sensors.IMU(
+            mag_bias=(1e-8, 2e-8, -3e-8),
+            magnetic_field=(0.0, 0.0, 0.0),
+        )
+    )
     probe = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             probe_local_pos=((0.0, 0.0, -0.05),),
             probe_radius=0.01,
+            bias=-0.01,
         )
     )
     # A grid of probes, one row of two
@@ -729,9 +759,22 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         gs.sensors.ContactDepthProbe(
             probe_local_pos=(((0.02, 0.0, -0.05), (-0.02, 0.0, -0.05)),),
             probe_radius=0.01,
+            probe_gain=(1.0, 2.0),
         )
     )
     scene.build(n_envs=2)
+
+    scene.step()
+    assert_allclose(imu.read().mag, (1e-8, 2e-8, -3e-8), atol=0.0, rtol=1e-5)
+    assert_allclose(probe.read() - probe.read_ground_truth(), -0.01, tol=tol)
+    assert (probes_grid.read_ground_truth() > 0.0).all()
+    assert_allclose(probes_grid.read(), torch.tensor((1.0, 2.0)) * probes_grid.read_ground_truth().cpu(), tol=tol)
+
+    # One value per element, in a list holding tensors on the device
+    imu.set_bias([torch.tensor(0.1 * (i + 1), dtype=gs.tc_float, device=gs.device) for i in range(9)])
+    scene.step()
+    for i, (measured, ground_truth) in enumerate(zip(imu.read(), imu.read_ground_truth())):
+        assert_allclose(measured - ground_truth, (0.3 * i + 0.1, 0.3 * i + 0.2, 0.3 * i + 0.3), tol=tol)
 
     # A scalar of any type sets every element of a sensor with several fields
     for bias in (0.1, np.float32(0.2), torch.tensor(0.3, dtype=gs.tc_float, device=gs.device)):
@@ -744,7 +787,7 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         imu.set_bias((1.0,) * 10)
     scene.step()
     assert_allclose(imu.read().lin_acc - imu.read_ground_truth().lin_acc, 0.3, tol=tol)
-    # A device tensor is checked like any other value: a jitter longer than the step is refused
+    # A jitter longer than the step is refused, even as a tensor on the device
     with pytest.raises(gs.GenesisException, match="simulation step"):
         imu.set_jitter(torch.tensor(2.0 * scene.dt, device=gs.device))
 
@@ -752,6 +795,26 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     probe.set_bias((0.01, 0.02))
     scene.step()
     assert_allclose(probe.read() - probe.read_ground_truth(), ((0.01,), (0.02,)), tol=tol)
+    probe.set_bias(0.0)
+
+    # A selection of environments leaves the others as they were. Every reading of the selected one is quantized to a
+    # multiple of the resolution, and a noise or a random walk makes only its readings leave the ground truth.
+    depth = probe.read_ground_truth()
+    probe.set_resolution(1.0, envs_idx=1)
+    scene.step()
+    assert_allclose(probe.read()[0], probe.read_ground_truth()[0], tol=tol)
+    assert (depth > 0.0).all()
+    assert_equal(probe.read()[1], 0.0)
+    probe.set_resolution(0.0)
+    for setter in (probe.set_noise, probe.set_random_walk):
+        setter(1.0, envs_idx=1)
+        scene.step()
+        error = probe.read() - probe.read_ground_truth()
+        assert_allclose(error[0], 0.0, tol=tol)
+        assert (error[1].abs() > 1e-4).all()
+        setter(0.0)
+        scene.reset()
+        scene.step()
 
     # The gain scales the measured depth of each probe: a scalar of any type, or a grid per environment
     probes_grid.set_probe_gain(np.float32(2.0))

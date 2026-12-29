@@ -93,6 +93,18 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             far=100.0,
         )
     )
+    # The pose of a static camera given as a transform
+    raster_cam_static_offset_T = scene.add_sensor(
+        gs.sensors.RasterizerCameraOptions(
+            res=(256, 256),
+            offset_T=pos_lookat_up_to_T(
+                np.array((0.0, 3.0, 2.0)),
+                np.array((0.0, 0.0, 1.0)),
+                np.array((0.0, 0.0, 1.0)),
+            ),
+            fov=45.0,
+        )
+    )
     raster_cam1 = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(256, 256),
@@ -171,6 +183,11 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         if pose.ndim == 3:
             pose = pose[0]
         return pose.copy()
+
+    # The plane crosses the border of the view, where the Apple Software Renderer turns the rounding of the pose into
+    # visible differences between the images, so the poses that the renderer draws from are compared instead.
+    raster_cam_static_offset_T.read()
+    assert_allclose(_get_camera_world_T(raster_cam_static_offset_T), _get_camera_world_T(raster_cam1), tol=1e-5)
 
     # Debug cameras of one array share one StaticMeshBatch, with a translucent view frustum per camera posed where
     # each renders from and rays between its clipping planes matching fov and aspect ratio.
@@ -464,6 +481,19 @@ def test_batch_renderer(n_envs, png_snapshot):
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
     )
+    # The pose of the first camera given as a transform
+    camera_3 = scene.add_sensor(
+        gs.sensors.BatchRendererCameraOptions(
+            res=CAM_RES,
+            fov=70.0,
+            use_rasterizer=True,
+            offset_T=pos_lookat_up_to_T(
+                np.array((-2.0, 0.0, 1.5)),
+                np.array((0.0, 0.0, 1.0)),
+                np.array((0.0, 0.0, 1.5)),
+            ),
+        )
+    )
     scene.add_sensor(
         gs.sensors.BatchRendererCameraOptions(
             res=CAM_RES,
@@ -484,6 +514,8 @@ def test_batch_renderer(n_envs, png_snapshot):
                 assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
         else:
             assert rgb_array_to_png_bytes(data.rgb) == png_snapshot
+    # The camera poses differ by rounding, allow rgb value difference so not flaky
+    assert_allclose(camera_3.read().rgb, camera_1.read().rgb, atol=5.0)
 
     # The view of a rasterized fisheye is the disk inscribed in its image: its rays reach half its field of view in
     # every direction, between its clipping planes
@@ -583,12 +615,6 @@ def test_raytracer(n_envs, png_snapshot, tol):
     camera_1 = scene.add_sensor(
         gs.sensors.RaytracerCameraOptions(
             **camera_common_options,
-            env_surface=gs.surfaces.Emission(
-                emissive_texture=gs.textures.ColorTexture(
-                    color=(0.2, 0.3, 0.5),
-                ),
-            ),
-            env_radius=20.0,
         )
     )
     camera_2 = sphere.add_sensor(
@@ -682,7 +708,7 @@ def test_raytracer_thin_lens(show_viewer):
         intensity=1.0,
     )
     sensors = []
-    for model, focal_len in (("pinhole", 0.05), ("thinlens", 0.05), ("thinlens", 0.3)):
+    for model, aperture, focal_len in (("pinhole", None, None), ("thinlens", 2.0, 0.05), ("thinlens", 2.0, 0.3)):
         sensor = scene.add_sensor(
             gs.sensors.RaytracerCameraOptions(
                 res=(320, 240),
@@ -692,7 +718,7 @@ def test_raytracer_thin_lens(show_viewer):
                 model=model,
                 spp=64,
                 denoise=False,
-                aperture=2.0,
+                aperture=aperture,
                 focal_len=focal_len,
                 focus_dist=np.linalg.norm(np.subtract(CAMERA_LOOKAT, CAMERA_POS)),
             )

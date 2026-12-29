@@ -19,6 +19,8 @@ from genesis.utils.misc import qd_from_torch, qd_to_torch
 from .base_sensor import (
     SENSORS,
     FieldSpec,
+    OffsettableSensorArrayMixin,
+    OffsettableSensorMixin,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
@@ -29,6 +31,7 @@ from .base_sensor import (
     SimpleSensorArray,
     Vec3FieldPipelineState,
     Vec3ImperfectionData,
+    sanitize_sensor_value,
     _StructuredTimeline,
     _uniform_or_tensor,
     _view_3d_contiguous,
@@ -155,7 +158,6 @@ def _kernel_imu_step_graph(
     attachment_info: SensorAttachmentInfo,
     imu_info: IMUInfo,
     delay_info: SensorDelayInfo,
-    eps: float,
     has_align: qd.template(),
     has_rw: qd.template(),
     has_noise: qd.template(),
@@ -178,7 +180,6 @@ def _kernel_imu_step_graph(
         acc_imp,
         counters,
         delay_info,
-        eps=eps,
         copy_from_gt=True,
         has_rw=has_rw,
         has_noise=has_noise,
@@ -199,7 +200,6 @@ def _kernel_imu_step_graph(
         gyro_imp,
         counters,
         delay_info,
-        eps=eps,
         copy_from_gt=True,
         has_rw=has_rw,
         has_noise=has_noise,
@@ -220,7 +220,6 @@ def _kernel_imu_step_graph(
         mag_imp,
         counters,
         delay_info,
-        eps=eps,
         copy_from_gt=True,
         has_rw=has_rw,
         has_noise=has_noise,
@@ -286,7 +285,7 @@ class IMUReturnType(NamedTuple):
     mag: torch.Tensor  # added magnetometer to complete 9-axis IMU
 
 
-class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMUReturnType]):
+class IMUSensorArray(OffsettableSensorArrayMixin, RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMUReturnType]):
     """Array of all IMU sensors in the scene."""
 
     is_checkpointable: bool = True
@@ -347,6 +346,7 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         *,
         instrument: _INSTRUMENT,
     ) -> None:
+        cross_axis_coupling = sanitize_sensor_value(cross_axis_coupling, "cross-axis coupling")
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
         alignment_fields = (self.imu_info.alignment_acc, self.imu_info.alignment_gyro, self.imu_info.alignment_mag)
         self._set_field(rot_matrix, alignment_fields[instrument], sensors_idx, envs_idx)
@@ -371,7 +371,6 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
                 self.attachment_info,
                 self.imu_info,
                 self._delay_info,
-                eps=gs.EPS,
                 has_align=self.has_any_alignment,
                 has_rw=self.has_any_random_walk,
                 has_noise=self.has_any_noise,
@@ -519,7 +518,7 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         return markers
 
 
-class IMUSensor(RigidSensorMixin, SimpleSensor[IMUOptions, IMUSensorArray]):
+class IMUSensor(OffsettableSensorMixin, RigidSensorMixin, SimpleSensor[IMUOptions, IMUSensorArray]):
     """Handle of an IMU sensor."""
 
     @gs.assert_built

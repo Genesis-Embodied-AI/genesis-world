@@ -571,7 +571,6 @@ def _kernel_temperature_post_fft_graph(
         imp_data,
         counters,
         delay_info,
-        eps=eps,
         copy_from_gt=not has_rc,
         has_rw=has_rw,
         has_noise=has_noise,

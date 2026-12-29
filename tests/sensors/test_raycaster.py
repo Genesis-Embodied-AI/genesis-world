@@ -76,13 +76,14 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     )
     grid_res = RAYCAST_GRID_SIZE_X / (NUM_RAYS_XY[0] - 1)
     grid_size_y = grid_res * (NUM_RAYS_XY[1] - 1)
+    grid_pattern = gs.sensors.raycaster.GridPattern(
+        resolution=grid_res,
+        size=(RAYCAST_GRID_SIZE_X, grid_size_y),
+        direction=(0.0, 0.0, -1.0),  # pointing downwards to ground
+    )
     grid_raycaster = grid_sensor.add_sensor(
         gs.sensors.Raycaster(
-            pattern=gs.sensors.raycaster.GridPattern(
-                resolution=grid_res,
-                size=(RAYCAST_GRID_SIZE_X, grid_size_y),
-                direction=(0.0, 0.0, -1.0),  # pointing downwards to ground
-            ),
+            pattern=grid_pattern,
             pos_offset=(0.0, 0.0, -0.5 * RAYCAST_BOX_SIZE),
             return_world_frame=True,
             draw_debug=show_viewer,
@@ -90,6 +91,18 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             debug_ray_hit_color=(0.0, 1.0, 0.0, 1.0),
         )
     )
+    # The top of the obstacle is closer than min_range, while the ground is farther
+    grid_raycaster_min_range = grid_sensor.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=grid_pattern,
+            pos_offset=(0.0, 0.0, -0.5 * RAYCAST_BOX_SIZE),
+            min_range=RAYCAST_HEIGHT - 0.5 * BOX_SIZE,
+            no_hit_value=-1.0,
+            return_points=False,
+        )
+    )
+    with pytest.raises(gs.GenesisException, match="Jitter"):
+        gs.sensors.Raycaster(pattern=gs.sensors.raycaster.GridPattern(), jitter=0.01)
     depth_camera = spherical_sensor.add_sensor(
         gs.sensors.DepthCamera(
             pattern=gs.sensors.raycaster.DepthCameraPattern(
@@ -137,6 +150,29 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             max_range=2.0 * GRAZE_RANGE,
             no_hit_value=-1.0,
         )
+    )
+    # A box only the visual target holds lies nearer than min_range, above the ground the collision target holds
+    near_raycaster = graze_sensor.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=gs.sensors.raycaster.GridPattern(
+                resolution=1.0,
+                size=(0.0, 0.0),
+                direction=(0.0, 0.0, -1.0),
+            ),
+            min_range=0.5 * GRAZE_FACE_Z,
+            no_hit_value=-1.0,
+        )
+    )
+    scene.add_entity(
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+                pos=(-(GRAZE_RANGE + 0.5 * BOX_SIZE), -RAYCAST_GRID_SIZE_X, 0.5 * GRAZE_FACE_Z),
+                collision=False,
+                fixed=True,
+            ),
+            use_visual_raycasting=True,
+        ),
     )
 
     obstacle_1 = scene.add_entity(
@@ -202,7 +238,14 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
         grid_distances_ref[(..., *hit_ij)] = RAYCAST_HEIGHT - obstacle_pos[..., 2] - 0.5 * BOX_SIZE
         assert_allclose(grid_distances, grid_distances_ref, tol=gs.EPS)
 
+        # A hit closer than min_range reads as a miss, and still hides the ground behind it
+        grid_distances_ref[(..., *hit_ij)] = -1.0
+        assert_allclose(grid_raycaster_min_range.read().distances, grid_distances_ref, tol=gs.EPS)
+
     assert_allclose(graze_raycaster.read().distances, GRAZE_RANGE, tol=gs.EPS)
+    # The closest hit over both targets reads as a miss, its point included
+    assert_equal(near_raycaster.read().distances, -1.0)
+    assert_equal(near_raycaster.read().points, 0.0)
 
     # Validate spherical raycast
     spherical_distances = spherical_raycaster.read().distances
@@ -262,6 +305,26 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     grid_distances_ref[(..., *hit_ij)] = RAYCAST_HEIGHT - BOX_SIZE
     grid_distances_ref += offset[..., 2].reshape((*(-1 for e in batch_shape), 1, 1))
     assert_allclose(grid_distances, grid_distances_ref, tol=1e-3)
+
+
+@pytest.mark.required
+def test_depth_camera_intrinsics():
+    # A given focal length is kept, and a focal length set by nothing equals the other one
+    for intrinsics, focal_lengths in (
+        (dict(), (4.0, 4.0)),
+        (dict(fov_horizontal=90.0), (4.0, 4.0)),
+        (dict(fov_vertical=90.0), (3.0, 3.0)),
+        (dict(fov_horizontal=90.0, fov_vertical=90.0), (4.0, 3.0)),
+        (dict(fx=5.0), (5.0, 5.0)),
+        (dict(fx=5.0, fy=7.0), (5.0, 7.0)),
+        (dict(fx=5.0, fov_vertical=90.0), (5.0, 3.0)),
+    ):
+        depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), **intrinsics)
+        assert_allclose((depth_pattern.fx, depth_pattern.fy), focal_lengths, tol=gs.EPS)
+    with pytest.raises(gs.GenesisException, match="fov_horizontal"):
+        gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
+    with pytest.raises(gs.GenesisException, match="fov_vertical"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
 
 
 @pytest.mark.required("sparse")
@@ -931,7 +994,8 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     static_ray.set_pos_offset((1.0, 0.0, 3.5))
     attached_ray.set_pos_offset((0.75, -0.25, 1.25))
     if n_envs > 0:
-        static_ray.set_pos_offset((1.0, 0.0, 4.0), envs_idx=1)
+        # One row for the environment selected
+        static_ray.set_pos_offset(((1.0, 0.0, 4.0),), envs_idx=1)
     expected_z = np.array([[[3.5]], [[4.0]]]) if n_envs > 0 else np.array([[3.5]])
     expected_pts = np.zeros((*expected_z.shape, 3))
     expected_pts[..., 2] = -expected_z
@@ -945,11 +1009,19 @@ def test_pose_offsets(show_viewer, n_envs, tol):
 
     # Rotating by 60 degrees around X tilts the downward ray (hit distance doubles) while local points stay along -Z.
     cos30, sin30 = np.cos(np.deg2rad(30.0)), np.sin(np.deg2rad(30.0))
-    static_ray.set_quat_offset((cos30, sin30, 0.0, 0.0))
-    scene.step()
-    static_data = static_ray.read()
-    assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
-    assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
+    # The quaternion is normalized whatever the container it is given in.
+    scaled_quat = (3.0 * cos30, 3.0 * sin30, 0.0, 0.0)
+    for quat_offset in (scaled_quat, torch.tensor(scaled_quat)):
+        static_ray.set_quat_offset((1.0, 0.0, 0.0, 0.0))
+        static_ray.set_quat_offset(quat_offset)
+        scene.step()
+        static_data = static_ray.read()
+        assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
+        assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
+    if n_envs > 0:
+        static_ray.set_quat_offset((1.0, 0.0, 0.0, 0.0), envs_idx=1)
+        scene.step()
+        assert_allclose(static_ray.read().distances, np.array([[[2.0]], [[1.0]]]) * expected_z, tol=tol)
 
     # Compose the mount offset in the link frame (link * offset): rotating the link +90 deg around Z and the sensor +60
     # deg around the link's X tilts the downward ray along world -X (not +Y as offset * link would).

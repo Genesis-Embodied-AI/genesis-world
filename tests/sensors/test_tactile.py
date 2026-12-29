@@ -583,7 +583,7 @@ def test_contact_depth_probe_hysteresis_gain_and_dead_resample(show_viewer, tol)
         ),
     )
     common = dict(
-        probe_local_pos=((0.0, 0.0, PROBE_LOCAL_Z),),
+        probe_local_pos=((0.02, 0.0, PROBE_LOCAL_Z), (-0.02, 0.0, PROBE_LOCAL_Z)),
         probe_radius=PROBE_RADIUS,
         draw_debug=show_viewer,
     )
@@ -1437,6 +1437,20 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()  # sanity: in contact
     assert_allclose(gained_meas, gained_gt * GAIN, tol=tol)
 
+    gained_sensor.set_probe_gain(2.0 * GAIN)
+    scene.step()
+    gained_gt = gained_sensor.read_ground_truth().force
+    assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()
+    assert_allclose(gained_sensor.read().force, gained_gt * 2.0 * GAIN, tol=tol)
+
+    if n_envs > 0:
+        gained_sensor.set_probe_gain(GAIN, envs_idx=1)
+        scene.step()
+        gained_meas = gained_sensor.read().force
+        gained_gt = gained_sensor.read_ground_truth().force
+        assert_allclose(gained_meas[0], gained_gt[0] * 2.0 * GAIN, tol=tol)
+        assert_allclose(gained_meas[1], gained_gt[1] * GAIN, tol=tol)
+
     taxel_box.set_pos((0.0, 0.0, BOX_SIZE + BOX_SIZE / 2 + 0.2))
     scene.step()
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
@@ -1555,8 +1569,13 @@ def test_elastomer_sensor_sphere_ground_dilate_shear(show_viewer, tol, n_envs):
     assert torch.linalg.norm(gained_gt, dim=-1).max() > tol  # sanity: in contact
     assert_allclose(gained_meas, gained_gt * GAIN, tol=tol)
 
+    gained_sensor.set_probe_gain(2.0 * GAIN)
     sphere.set_pos((LATERAL_SHIFT, 0.0, sphere_init_pos[2]))
     scene.step()
+
+    gained_gt = gained_sensor.read_ground_truth()
+    assert torch.linalg.norm(gained_gt, dim=-1).max() > tol
+    assert_allclose(gained_sensor.read(), gained_gt * 2.0 * GAIN, tol=tol)
 
     dilate_data = dilate_sensor.read_ground_truth()
     shear_data = shear_sensor.read_ground_truth()

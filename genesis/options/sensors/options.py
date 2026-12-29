@@ -9,10 +9,11 @@ import genesis as gs
 from genesis.typing import (
     FArrayType,
     Grid3DFloatType,
+    LaxNonNegativeVec3FType,
     LaxVec3FType,
+    NonNegativeFArrayType,
     NonNegativeFloat,
     NonNegativeInt,
-    OptionalIArrayType,
     PositiveFArrayType,
     PositiveFGridType,
     PositiveFloat,
@@ -24,6 +25,7 @@ from genesis.typing import (
     UnitVec3FArrayType,
     UnitVec3FGridType,
     UnitVec3FType,
+    ValidFloat,
     Vec2FType,
     Vec3FArrayType,
     Vec3FGridType,
@@ -54,7 +56,7 @@ else:
         BeforeValidator(lambda v: v if is_sequence(v) else (v,) * 3),
         Field(strict=False),
     ]
-CrossCouplingAxisType = RotationMatrixType | UnitIntervalVec3Type | float
+CrossCouplingAxisType = RotationMatrixType | UnitIntervalVec3Type | ValidFloat
 
 
 def _coerce_link_idx(item: Any) -> Any:
@@ -143,6 +145,12 @@ class SensorOptions[SensorT: "Sensor"](Options):
     def model_post_init(self, context: Any) -> None:
         if self.jitter > self.delay:
             gs.raise_exception(f"{type(self).__name__}: Jitter must be less than or equal to read delay.")
+        if self.model_fields_set.intersection(("entity_idx", "link_idx_local")):
+            msg = (
+                "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)', with "
+                "'link.add_sensor(...)' if it attaches to a link, or with 'scene.add_sensor(...)' if it is static."
+            )
+            warn_once(type(self), msg)
 
 
 class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -151,50 +159,49 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
 
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
+    """
 
-    The offsets of the sensor are taken in the frame of the link it is attached to (see ``Scene.add_sensor``), so the
-    same options attach the same sensor to the same link of any identical entity.
+    # Deprecated (see 'Scene.add_sensor')
+    link_idx_local: NonNegativeInt = Field(default=0, exclude=True, repr=False)
+
+
+class OffsettableSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
+    """
+    Options for sensors that measure in a frame of their own, offset from the link they are attached to.
+
+    The offsets are taken in the frame of the link the sensor is attached to (see ``Scene.add_sensor``), so the same
+    options attach the same sensor to the same link of any identical entity, and in the world frame for a static sensor.
+    They set the initial pose of the sensor, which ``set_pos_offset`` and ``set_quat_offset`` of the sensor change per
+    environment after the scene is built.
 
     Parameters
     ----------
     pos_offset : array-like[float, float, float], optional
-        The positional offset of the sensor from the link.
+        The positional offset of the sensor from the link, or from the world origin for a static sensor.
     euler_offset : array-like[float, float, float], optional
-        The rotational offset of the sensor from the link in degrees.
+        The rotational offset of the sensor from the link in degrees, or from the world frame for a static sensor.
     """
 
-    link_idx_local: NonNegativeInt = Field(default=0, exclude=True, repr=False)
     pos_offset: Vec3FType = (0.0, 0.0, 0.0)
     euler_offset: Vec3FType = (0.0, 0.0, 0.0)
-
-    def model_post_init(self, context: Any) -> None:
-        super().model_post_init(context)
-        if self.model_fields_set.intersection(("entity_idx", "link_idx_local")):
-            msg = (
-                "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)' or "
-                "'link.add_sensor(...)' instead."
-            )
-            warn_once(type(self), msg)
 
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
     """
-    Options for sensors that require a RigidEntity specifically (e.g. contact, contact force, IMU, tactile).
+    Options for sensors attached to one link of a RigidEntity, or static where the sensor allows it (e.g. IMU).
 
     Any sensor whose output depends on physics quantities (contact pairs, friction, inertial dynamics) belongs
     here.
     """
 
 
-class RigidEntitySensorOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[SensorT]):
+class RigidEntitySensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     """
     Options for a sensor that measures nothing without a RigidEntity.
 
     The attachment is mandatory: the sensor is attached to a RigidEntity or one of its links, static sensors are not
     allowed. Such are the joint-space sensors, bound to a whole entity, and the sensors measuring a quantity of their
-    link (contacts, contact force, temperature).
-
-    The link offset parameters are inherited from RigidSensorOptionsMixin but ignored by joint-space sensors.
+    link (contacts, contact force, temperature), which combine this mixin with RigidSensorOptionsMixin.
     """
 
 
@@ -238,10 +245,10 @@ class SimpleSensorOptions[SensorT: "Sensor"](SensorOptions[SensorT]):
         The standard deviation of the random walk, which acts as accumulated bias drift.
     """
 
-    resolution: FArrayType | float = 0.0
-    bias: FArrayType | float = 0.0
-    noise: FArrayType | float = 0.0
-    random_walk: FArrayType | float = 0.0
+    resolution: NonNegativeFArrayType | NonNegativeFloat = 0.0
+    bias: FArrayType | ValidFloat = 0.0
+    noise: NonNegativeFArrayType | NonNegativeFloat = 0.0
+    random_walk: NonNegativeFArrayType | NonNegativeFloat = 0.0
 
 
 class ProbeSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -383,7 +390,7 @@ class ContactForce(
         The scale factor for the debug force arrow. Defaults to 0.01.
     """
 
-    resolution: LaxVec3FType = 0.0
+    resolution: LaxNonNegativeVec3FType = 0.0
 
     min_force: LaxNonNegativeUnboundedVec3FType = 0.0
     max_force: LaxNonNegativeUnboundedVec3FType = np.inf
@@ -423,7 +430,9 @@ class TemperatureProperties(NamedTuple):
 
 
 class TemperatureGrid(
-    RigidEntitySensorOptionsMixin["TemperatureGridSensor"], SimpleSensorOptions["TemperatureGridSensor"]
+    RigidEntitySensorOptionsMixin["TemperatureGridSensor"],
+    RigidSensorOptionsMixin["TemperatureGridSensor"],
+    SimpleSensorOptions["TemperatureGridSensor"],
 ):
     """
     Sensor that returns the temperature in Celsius of the associated RigidLink in its local frame.
@@ -483,7 +492,7 @@ class TemperatureGrid(
             warn_once(type(self), "The key -1 of 'properties_dict' is deprecated. Set 'default_properties' instead.")
 
 
-class IMU(RigidSensorOptionsMixin["IMUSensor"], SensorOptions["IMUSensor"]):
+class IMU(OffsettableSensorOptionsMixin["IMUSensor"], RigidSensorOptionsMixin["IMUSensor"], SensorOptions["IMUSensor"]):
     """
     IMU sensor returns the linear acceleration (accelerometer) and angular velocity (gyroscope)
     of the associated entity link.
@@ -542,25 +551,25 @@ class IMU(RigidSensorOptionsMixin["IMUSensor"], SensorOptions["IMUSensor"]):
     """
 
     # Accelerometer
-    acc_resolution: LaxVec3FType = 0.0
+    acc_resolution: LaxNonNegativeVec3FType = 0.0
     acc_cross_axis_coupling: CrossCouplingAxisType = 0.0
-    acc_noise: LaxVec3FType = 0.0
+    acc_noise: LaxNonNegativeVec3FType = 0.0
     acc_bias: LaxVec3FType = 0.0
-    acc_random_walk: LaxVec3FType = 0.0
+    acc_random_walk: LaxNonNegativeVec3FType = 0.0
 
     # Gyroscope
-    gyro_resolution: LaxVec3FType = 0.0
+    gyro_resolution: LaxNonNegativeVec3FType = 0.0
     gyro_cross_axis_coupling: CrossCouplingAxisType = 0.0
-    gyro_noise: LaxVec3FType = 0.0
+    gyro_noise: LaxNonNegativeVec3FType = 0.0
     gyro_bias: LaxVec3FType = 0.0
-    gyro_random_walk: LaxVec3FType = 0.0
+    gyro_random_walk: LaxNonNegativeVec3FType = 0.0
 
     # Magnetometer
-    mag_resolution: LaxVec3FType = 0.0
+    mag_resolution: LaxNonNegativeVec3FType = 0.0
     mag_cross_axis_coupling: CrossCouplingAxisType = 0.0
-    mag_noise: LaxVec3FType = 0.0
+    mag_noise: LaxNonNegativeVec3FType = 0.0
     mag_bias: LaxVec3FType = 0.0
-    mag_random_walk: LaxVec3FType = 0.0
+    mag_random_walk: LaxNonNegativeVec3FType = 0.0
     magnetic_field: LaxVec3FType = (0.0, 0.0, 0.5)
 
     debug_acc_color: UnitIntervalVec4Type = (1.0, 0.0, 0.0, 0.6)
@@ -618,7 +627,7 @@ class SurfaceDistanceProbe(
     track_link_idx: LinksIdxType = ()
 
 
-class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOptions["RaycasterSensor"]):
+class Raycaster(OffsettableSensorOptionsMixin["RaycasterSensor"], SimpleSensorOptions["RaycasterSensor"]):
     """
     Raycaster sensor that performs ray casting to get distance measurements and point clouds.
 
@@ -627,13 +636,16 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
     pattern: RaycastPatternOptions
         The raycasting pattern for the sensor.
     min_range : float, optional
-        The minimum sensing range in meters. Defaults to 0.0.
+        The minimum sensing range in meters. A ray whose closest hit is nearer reads as a miss: its distance is
+        ``no_hit_value`` and its point is zero. The near surface still hides what lies behind it, as in the blind zone
+        of a real range sensor. Defaults to 0.0.
     max_range : float, optional
         The maximum sensing range in meters. Defaults to 20.0.
     no_hit_value : float, optional
         The value to return for no hit. Defaults to max_range if not specified.
     return_world_frame : bool, optional
-        Whether to return points in the world frame. Defaults to False (sensor local frame).
+        Whether to return points in the world frame. Defaults to False, where each point is the hit relative to its ray
+        start, along the axes of the sensor frame (the link frame rotated by the orientation offset of the sensor).
     return_points : bool, optional
         Whether to return the per-ray hit points. Defaults to True. When False, ``read().points`` is None and only
         the hit distances are measured, cutting the sensor's memory footprint and per-step cost to about a quarter.

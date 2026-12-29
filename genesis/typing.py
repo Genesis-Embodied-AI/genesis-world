@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     IArrayType = Sequence[StrictInt] | np.ndarray
     OptionalIArrayType = Sequence[StrictInt] | np.ndarray
     FArrayType = Sequence[ValidFloat] | np.ndarray
+    NonNegativeFArrayType = FArrayType
     PositiveFArrayType = FArrayType
     Vec2IType = IArrayType
     PositiveVec2IType = IArrayType
@@ -119,6 +120,7 @@ if TYPE_CHECKING:
     PositiveVec3FType = FArrayType
     Vec3FType = FArrayType
     LaxVec3FType = FArrayType | ValidFloat
+    LaxNonNegativeVec3FType = LaxVec3FType
     UnitVec3FType = FArrayType
     UnitVec4FType = FArrayType
     UnitInterval = ValidFloat
@@ -162,6 +164,7 @@ else:
     IArrayType = Annotated[tuple[StrictInt, ...], Field(min_length=1, strict=False)]
     OptionalIArrayType = Annotated[tuple[StrictInt, ...], Field(min_length=0, strict=False)]
     FArrayType = Annotated[tuple[ValidFloat, ...], Field(min_length=1, strict=False)]
+    NonNegativeFArrayType = Annotated[tuple[NonNegativeFloat, ...], Field(min_length=1, strict=False)]
     PositiveFArrayType = Annotated[tuple[PositiveFloat, ...], Field(min_length=1, strict=False)]
     Vec2IType = Annotated[tuple[StrictInt, StrictInt], Field(strict=False)]
     PositiveVec2IType = Annotated[tuple[PositiveInt, PositiveInt], Field(strict=False)]
@@ -172,6 +175,11 @@ else:
     Vec3FType = Annotated[tuple[ValidFloat, ValidFloat, ValidFloat], Field(strict=False)]
     LaxVec3FType = Annotated[
         tuple[ValidFloat, ValidFloat, ValidFloat],
+        BeforeValidator(lambda v: v if is_sequence(v) else (v,) * 3),
+        Field(strict=False),
+    ]
+    LaxNonNegativeVec3FType = Annotated[
+        tuple[NonNegativeFloat, NonNegativeFloat, NonNegativeFloat],
         BeforeValidator(lambda v: v if is_sequence(v) else (v,) * 3),
         Field(strict=False),
     ]
