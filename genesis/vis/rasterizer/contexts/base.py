@@ -29,8 +29,9 @@ class GLContext(ABC):
         The returned callable must remain valid after this instance is destroyed so tearing down one renderer never
         strands another renderer that was current on the same thread.
 
-        Every use of a context ends with 'release', so the context captured is never the one of this instance, which
-        restoring after its destruction would leave dangling. It must be captured before 'create' for the same reason.
+        A caller that destroys this instance before restoring must capture while the context of this instance is not
+        current, or the callable would restore a destroyed context. Capture before 'create' for the same reason, since
+        some backends leave the context they create current.
         """
         return None
 

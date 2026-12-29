@@ -37,7 +37,8 @@ def _preprocess_glsl(source_path: Path, macros: dict[str, int]) -> str:
         active = is_defined if match.group(1) == "ifdef" else not is_defined
         return "#if 1" if active else "#if 0"
 
-    # The directives testing a macro are resolved here, which leaves the macros free of any '#define'
+    # Resolve the directives testing a macro before replacing the macros by their values, which would otherwise replace
+    # the names that these directives test
     src = _IFDEF_PATTERN.sub(_eval_directive, src)
     for name, value in macros.items():
         src = src.replace(name, str(value))
