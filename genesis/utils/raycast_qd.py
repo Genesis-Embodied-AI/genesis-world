@@ -696,8 +696,8 @@ class RayQuery:
     ) -> float:
         """Cast a ray against the meshes of an environment, and return the distance of its closest hit.
 
-        The distance is `max_range` without hit, or for a direction too short to define a ray. `i_query` is the index
-        of the data that the visitor owns (see RayTriangles).
+        The distance is `max_range` without hit, or for a direction too short to define a ray. `i_query` is the query
+        index handed to the visitor, which gives it its meaning (see RayTriangles).
         """
         distance = max_range
         axes, shear, is_valid = ray_projection(ray_dir, self.EPS[None])

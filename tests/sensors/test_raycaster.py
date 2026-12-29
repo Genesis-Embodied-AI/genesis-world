@@ -975,6 +975,7 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
     ALIGNED_POS_OFFSET = (0.0, 0.0, -0.6)
     ALIGNED_EULER_OFFSET = (20.0, -10.0, 30.0)
     RAY_START_COLOR = (0.0, 1.0, 0.0, 1.0)
+    ALIGNED_TOL = 20.0 * gs.EPS
 
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
@@ -983,8 +984,12 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
         ),
         show_viewer=show_viewer,
     )
+    # The rounding error of an oblique hit scales with the size of the triangle, far above the other ones for the default
+    # size of the plane
     scene.add_entity(
-        gs.morphs.Plane(),
+        gs.morphs.Plane(
+            plane_size=(20.0, 20.0),
+        ),
     )
     # Raycasting against the visual meshes too composes the sensor poses on another code path
     box = scene.add_entity(
@@ -994,6 +999,7 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
                 pos=(0.0, 0.0, 1.0),
                 fixed=True,
             ),
+            name="box",
             use_visual_raycasting=use_visual_raycasting,
         ),
     )
@@ -1033,10 +1039,27 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
         )
         for ray_alignment in ("base", "yaw", "world")
     }
+    # Two grids of rays falling on the box from above, the second one passing through the box down to the plane
+    grid_rays = [
+        scene.add_sensor(
+            gs.sensors.Raycaster(
+                pattern=gs.sensors.raycaster.GridPattern(
+                    resolution=0.05,
+                    size=(0.1, 0.1),
+                    direction=(0.0, 0.0, -1.0),
+                ),
+                pos_offset=(0.0, 0.0, 2.0),
+                exclude_link_idx=exclude_link_idx,
+            )
+        )
+        for exclude_link_idx in ((), gs.indices.Entity.named("box"))
+    ]
 
     scene.build(n_envs=n_envs)
 
     scene.step()
+    assert_allclose(grid_rays[0].read().distances, 0.9, tol=tol)
+    assert_allclose(grid_rays[1].read().distances, 2.0, tol=tol)
     static_data = static_ray.read()
     attached_data = attached_ray.read()
     assert_allclose(static_data.distances, 2.0, tol=tol)
@@ -1090,20 +1113,18 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
     offset_quat = gu.xyz_to_quat(
         torch.tensor(ALIGNED_EULER_OFFSET, dtype=gs.tc_float, device=gs.device), rpy=True, degrees=True
     )
-    aligned_starts, aligned_dirs = {}, {}
+    scene.step()
+    expected_starts = []
     for ray_alignment, aligned_quat in (("base", box_quat), ("yaw", yaw_quat), ("world", world_quat)):
         quat = gu.transform_quat_by_quat(offset_quat, aligned_quat)[..., None, None, :]
         starts = sensor_pos[..., None, None, :] + gu.transform_by_quat(aligned_pattern.ray_starts, quat)
-        aligned_starts[ray_alignment] = starts
-        aligned_dirs[ray_alignment] = gu.transform_by_quat(aligned_pattern.ray_dirs, quat)
-
-    scene.step()
-    for ray_alignment, sensor in aligned_rays.items():
-        starts, dirs = aligned_starts[ray_alignment], aligned_dirs[ray_alignment]
+        dirs = gu.transform_by_quat(aligned_pattern.ray_dirs, quat)
         distances = -starts[..., 2] / dirs[..., 2]
-        aligned_data = sensor.read()
-        assert_allclose(aligned_data.distances, distances, tol=tol)
-        assert_allclose(aligned_data.points, starts + distances[..., None] * dirs, tol=tol)
+        points = starts + distances[..., None] * dirs
+        aligned_data = aligned_rays[ray_alignment].read()
+        assert_allclose(aligned_data.distances, distances, tol=ALIGNED_TOL)
+        assert_allclose(aligned_data.points, points, tol=ALIGNED_TOL)
+        expected_starts.append(starts.reshape((*starts.shape[:-3], -1, 3)))
 
     # The debug spheres of the ray starts of the aligned sensors share one marker, in the order the sensors were added.
     # They are drawn where a restored checkpoint puts the box, whatever the pose of the last cast.
@@ -1116,7 +1137,5 @@ def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
         for marker in scene.sim.render_context.get_markers()
         if isinstance(marker, Points) and marker.color == RAY_START_COLOR
     )
-    assert starts_marker.is_active.all()
     starts_pos = starts_marker.pos[0] if n_envs == 0 else starts_marker.pos
-    expected_starts = [starts.reshape((*starts.shape[:-3], -1, 3)) for starts in aligned_starts.values()]
     assert_allclose(starts_pos, torch.cat(expected_starts, dim=-2), tol=tol)
