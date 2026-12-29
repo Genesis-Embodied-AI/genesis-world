@@ -1,0 +1,41 @@
+tests/rigid/test_serialization.py
+  s_4b12fa100f1679::t_1000fb48b8e877 601-605
+genesis/engine/entities/mpm_entity.py
+  s_4b12fa100f1679::t_e30fde71ce0e0e 43,48-49,107,114-118,129-131,147-148,150-167,171-173,175-181,184,186-188,190
+  s_4b12fa100f1679::t_d7ab93260d6c6f 12,125-126
+genesis/engine/couplers/legacy_coupler.py
+  s_4b12fa100f1679::t_e30fde71ce0e0e 297-298,615-617,624,626,1297,1310,1516,2111,2138,2197-2218,2233-2240
+  s_4b12fa100f1679::t_d7ab93260d6c6f 1
+  s_4b12fa100f1679::t_12724c27447668 53,91,654
+  s_4b12fa100f1679::t_bb4902072949d0 450-451,640-653
+tests/particles/test_mpm.py
+  s_4b12fa100f1679::t_54ba076344fbf1 1-2,201-212,214,268-269,310-338,359-362,375-376,416-426
+genesis/utils/morph_generator.py
+  s_4b12fa100f1679::t_e30fde71ce0e0e 14,70-71,99,116-123,137
+  s_4b12fa100f1679::t_d7ab93260d6c6f 95-98
+genesis/engine/solvers/mpm_solver.py
+  s_4b12fa100f1679::t_d7ab93260d6c6f 699-705
+genesis/engine/interactive_scene.py
+  s_4b12fa100f1679::t_d7ab93260d6c6f 346-351
+  s_4b12fa100f1679::t_2317c5fe7d4d17 8
+genesis/options/entities.py
+  s_4b12fa100f1679::t_d7ab93260d6c6f 682
+genesis/utils/mesh.py
+  s_4b12fa100f1679::t_d7ab93260d6c6f 254-275
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3e03772a02b38d9082a9bb2faef51a786583dfd3",
+  "prompts": {},
+  "sessions": {
+    "s_4b12fa100f1679": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d311a5c9-4244-4a1e-8149-df3349f0efe2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
