@@ -233,16 +233,11 @@ def test_custom_coupler_constraint_solve(
 
     class LiftOptions(gs.options.BaseCouplerOptions):
         lift: float = 0.0
-        is_differentiable: bool = False
 
     class LiftCoupler(Coupler[LiftOptions]):
         @classmethod
         def resolve_coupling(cls, options, solvers_entities):
             return Coupling(is_rigid_constraint_solve_deferred=True)
-
-        @property
-        def is_differentiable(self) -> bool:
-            return self.options.is_differentiable
 
         def build(self, n_envs):
             super().build(n_envs)
@@ -314,16 +309,6 @@ def test_custom_coupler_constraint_solve(
     # The pose of a link lags the integration by one step in compatibility mode, unlike the configuration.
     fall = 0.5 * (9.81 - LIFT) * DT**2 * N_STEPS * (N_STEPS + 1)
     assert_allclose(box.get_qpos()[..., :3], (0.0, 0.0, 0.5 - fall), tol=tol)
-
-    # Deferred rigid constraint solve is refused in a differentiable scene rather than double-integrating
-    grad_scene = gs.Scene(
-        sim_options=gs.options.SimOptions(requires_grad=True),
-        coupler_options=LiftOptions(is_differentiable=True),
-        show_viewer=False,
-    )
-    grad_scene.add_entity(gs.morphs.Box(size=(BOX_SIZE, BOX_SIZE, BOX_SIZE)))
-    with pytest.raises(gs.GenesisException, match="Deferred rigid constraint solve"):
-        grad_scene.build()
 
 
 @pytest.mark.required

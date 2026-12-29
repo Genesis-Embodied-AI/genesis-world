@@ -318,10 +318,10 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
         assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
 
     # Taking the kinematic sphere out in one environment shows it in the image of that environment alone
-    ghost.set_pos([[1.0, -0.8, 0.8]], envs_idx=[1])
+    ghost.set_pos((1.0, -0.8, 0.8), envs_idx=1)
     scene.step()
-    rgb = camera.read().rgb.int()
-    ghost_px = ((rgb[..., 2] - rgb[..., 0]) > 100).sum(dim=(-2, -1))
+    rgb = camera.read().rgb
+    ghost_px = ((rgb[..., 2] > rgb[..., 0]) & (rgb[..., 2] - rgb[..., 0] > 100)).sum(dim=(-2, -1))
     assert ghost_px[0] == 0
     assert ghost_px[1] > 20
 
