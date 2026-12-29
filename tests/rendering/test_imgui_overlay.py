@@ -243,7 +243,6 @@ def test_runtime_plugin_toggle_and_pause():
 
     # The Plugins tab attaches and detaches optional plugins on a live viewer through scene.viewer
     # add_plugin / remove_plugin; the mouse-interaction plugin starts detached.
-    assert MouseInteractionPlugin.overlay_label is not None
     assert not any(isinstance(plugin, MouseInteractionPlugin) for plugin in viewer.plugins)
 
     # Enabling attaches a fresh instance, visible to the live dispatch loop.

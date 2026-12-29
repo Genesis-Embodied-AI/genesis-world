@@ -603,10 +603,19 @@ class ImGuiOverlayPlugin(ViewerPlugin[ImGuiOverlayOptions]):
         imgui = self._imgui
         viewer = self.scene.viewer
         registered = self.viewer.plugins
+        plugins_cls = set(VIEWER_PLUGINS_MAP.values())
         for options_cls, plugin_cls in tuple(VIEWER_PLUGINS_MAP.items()):
             if plugin_cls.overlay_label is None:
                 continue
-            instance = next((plugin for plugin in registered if type(plugin) is plugin_cls), None)
+            # A plugin whose class has no options of its own counts as the nearest base having some
+            instance = next(
+                (
+                    plugin
+                    for plugin in registered
+                    if next((cls for cls in type(plugin).__mro__ if cls in plugins_cls), None) is plugin_cls
+                ),
+                None,
+            )
             changed, enabled = imgui.checkbox(
                 f"{plugin_cls.overlay_label}##plugin_{plugin_cls.__name__}", instance is not None
             )

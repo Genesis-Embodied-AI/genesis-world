@@ -850,14 +850,18 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         # The factorization along the kinematic trees (see func_factor_mass_tree_aba in abd/forward_dynamics.py)
         # takes one thread per tree, while the lanes of a block share the dense one on GPU. The bound is the chain
         # length from which it is faster over a motion that includes impacts, higher on GPU with the pyramidal cone,
-        # which converges in fewer iterations. The backward pass reverses the dense factorization alone, and a coupler
-        # solving the rigid constraints itself writes `qfrc_constraint` directly (see func_resolve_post).
+        # which converges in fewer iterations. The backward pass reverses the dense factorization alone. With Newton, the
+        # constraint forces are derived again after the solve (see func_resolve_post), which would overwrite those of a
+        # coupler solving the rigid constraints itself.
         max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
         chain_dofs_min = 30 if gs.backend == gs.cpu or self._options.friction_cone == gs.friction_cone.elliptic else 60
         enable_tree_factor = (
             max_chain_dofs >= chain_dofs_min
             and not self._requires_grad
-            and not self._coupling.is_rigid_constraint_solve_deferred
+            and not (
+                self._coupling.is_rigid_constraint_solve_deferred
+                and self._options.constraint_solver == gs.constraint_solver.Newton
+            )
         )
         enable_tree_hessian = enable_tree_factor and self._options.constraint_solver == gs.constraint_solver.Newton
         # The dense factor pays off on short coupled chains on GPU alone, where the lanes of a block share it while

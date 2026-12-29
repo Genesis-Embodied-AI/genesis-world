@@ -8,7 +8,6 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
-from genesis.engine.couplers.base_coupler import COUPLERS_MAP
 from genesis.engine.solvers import RigidSolver
 from genesis.engine.solvers.base_solver import Coupling, Solver
 
@@ -105,9 +104,10 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
 
     sys.path.insert(0, str(tmp_path))
     try:
-        # Package-level options declared in __init__.py discover sibling modules too
-        pkg_mod = importlib.import_module(package)
-        assert COUPLERS_MAP.lookup(pkg_mod.PackageConveyorOptions).__name__ == "PackageConveyorCoupler"
+        # The coupler of options declared in the '__init__.py' of a package is found in the modules of that package
+        package_options = importlib.import_module(package).PackageConveyorOptions()
+        package_scene = gs.Scene(coupler_options=package_options, show_viewer=False)
+        assert type(package_scene.sim.coupler).__name__ == "PackageConveyorCoupler"
 
         # The options alone are imported, their coupler being found next to them
         options = importlib.import_module(f"{package}.options")
@@ -186,7 +186,8 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
                     pass
 
         coupler_mod = importlib.reload(sys.modules[f"{package}.coupler"])
-        assert COUPLERS_MAP[options.ConveyorOptions] is coupler_mod.ConveyorCoupler
+        reloaded_scene = gs.Scene(coupler_options=options.ConveyorOptions(), show_viewer=False)
+        assert isinstance(reloaded_scene.sim.coupler, coupler_mod.ConveyorCoupler)
     finally:
         sys.path.remove(str(tmp_path))
         for module_name in list(sys.modules):
@@ -195,7 +196,18 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
 
 
 @pytest.mark.required
-def test_custom_coupler_constraint_solve(plugin_registries, show_viewer, tol):
+@pytest.mark.parametrize("model_name", ["long_chain"])
+@pytest.mark.parametrize(
+    "constraint_solver, enable_mujoco_compatibility",
+    [
+        # The compatibility mode integrates the forces the coupler solved for, and the default one its accelerations
+        (gs.constraint_solver.Newton, True),
+        (gs.constraint_solver.CG, False),
+    ],
+)
+def test_custom_coupler_constraint_solve(
+    xml_path, constraint_solver, enable_mujoco_compatibility, plugin_registries, show_viewer, tol
+):
     DT = 0.01
     N_STEPS = 10
     LIFT = 4.0
@@ -257,6 +269,11 @@ def test_custom_coupler_constraint_solve(plugin_registries, show_viewer, tol):
         coupler_options=LiftOptions(
             lift=LIFT,
         ),
+        rigid_options=gs.options.RigidOptions(
+            constraint_solver=constraint_solver,
+            integrator=gs.integrator.implicitfast,
+            enable_mujoco_compatibility=enable_mujoco_compatibility,
+        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.5, -1.5, 1.0),
             camera_lookat=(0.5, 0.0, 0.3),
@@ -283,12 +300,20 @@ def test_custom_coupler_constraint_solve(plugin_registries, show_viewer, tol):
             rho=BOX_RHO,
         ),
     )
+    # The rigid solver factors the mass matrix of a scene holding a long chain in another way
+    scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+            pos=(-1.0, 0.0, 1.5),
+        ),
+    )
     scene.build(n_envs=2)
     for _ in range(N_STEPS):
         scene.step()
-    # Semi-implicit Euler integration of the acceleration the coupler solved for, gated on assembled constraints
+    # Semi-implicit Euler integration of the acceleration the coupler solved for, gated on assembled constraints.
+    # The pose of a link lags the integration by one step in compatibility mode, unlike the configuration.
     fall = 0.5 * (9.81 - LIFT) * DT**2 * N_STEPS * (N_STEPS + 1)
-    assert_allclose(box.get_pos(), (0.0, 0.0, 0.5 - fall), tol=tol)
+    assert_allclose(box.get_qpos()[..., :3], (0.0, 0.0, 0.5 - fall), tol=tol)
 
     # Deferred rigid constraint solve is refused in a differentiable scene rather than double-integrating
     grad_scene = gs.Scene(
