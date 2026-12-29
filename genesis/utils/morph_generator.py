@@ -65,8 +65,9 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     'thickness' and 'thickness', up to the spacing of the grid it is computed on, a third of 'thickness'. Every vertex
     of its inner surface lies outside the meshes of the geoms, which must be watertight. The mesh of a curved primitive
     is inscribed in it, so a very thin shell can enter a sphere, an ellipsoid, a capsule or a cylinder by the gap
-    between the two. The shell stands where the links stand at the neutral configuration of their entities. Add the entity of the particles
-    after the rigid entities, and attach each particle to the link nearest to it with ``MPMEntity.attach``.
+    between the two. The shell stands where the links stand at the neutral configuration of their entities. Add the
+    entity of the particles after the rigid entities, and attach each particle to the link nearest to it with
+    ``MPMEntity.attach``.
 
     The time and the memory grow with the volume of the boxes spanning the geoms over the cube of 'thickness'. A shell
     too thin for the size of the links is refused, with a thickness that is accepted.
@@ -89,6 +90,14 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
         gs.raise_exception("Expecting a sequence of links of rigid entities.")
     links_geoms_mesh = get_links_neutral_geometry(links)
     geoms_mesh = [geom_mesh for geoms_mesh in links_geoms_mesh for geom_mesh in geoms_mesh]
+    for link, link_geoms_mesh in zip(links, links_geoms_mesh):
+        for verts, faces in link_geoms_mesh:
+            geom_tmesh = trimesh.Trimesh(verts, faces, process=False)
+            if not geom_tmesh.is_watertight:
+                # The seams of a closed mesh may hold several copies of a vertex
+                geom_tmesh.merge_vertices()
+            if not geom_tmesh.is_watertight:
+                gs.raise_exception(f"Link '{link.name}' holds a collision geom whose mesh is not watertight.")
 
     # The shell is the level set of the distance to the geoms offset by the thickness, cut a node off the geoms. Each
     # vertex of the inner surface lies on an edge of the grid ending at a node farther than a node from the geoms, so it
@@ -118,7 +127,7 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
                     is_merged = True
                     break
 
-        # The count is a floating-point number, which a box spanning many nodes along each axis cannot overflow
+        # The count stays a floating-point number, since that of a thin shell can exceed the range of an integer
         n_nodes = sum((np.floor((upper - lower) / spacing) + 1.0).prod() for lower, upper, _ in clusters)
         if n_nodes > N_NODES_MAX:
             # The nodes padding the boxes and the merges of clusters make the count fall slower than the cube of the

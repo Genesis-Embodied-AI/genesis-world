@@ -607,6 +607,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
         # FIXME: SIM-767 - The reaction of the springs on the links is explicit, so a skin much heavier than its links
         # can diverge.
+
         # Attach the particles of the MPM entities to their rigid links, the same way in every environment.
         rigid_entities = {entity.name: entity for entity in self.rigid_solver.entities}
         for entity in self.mpm_solver.entities:
@@ -1201,7 +1202,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 closed_tris_verts_pos.reshape((-1, 3)).astype(np.float64),
                 np.arange(closed_tris_verts_pos.size // 3, dtype=np.int64).reshape((-1, 3)),
             )
-            is_displaced = (particles_dist < 0.0) | (particles_dist + distance_tol < offset)
+            is_displaced = particles_dist + distance_tol < offset
             is_inside[:, envs_tris_group.reshape(-1) == i_group] = is_displaced[:, None]
         for entity in self.sph_solver.entities:
             n_inside = np.count_nonzero(

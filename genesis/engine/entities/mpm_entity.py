@@ -126,7 +126,7 @@ class MPMEntity(ParticleEntity):
         parent_links_name : str | Sequence[str], optional
             The names of the links the particles are attached to, each holding a collision geom. Defaults to every link
             of the parent entity holding one.
-        particles_idx_local : int | array_like, optional
+        particles_idx_local : int | slice | array_like, optional
             The indices of the particles to attach, relative to this entity, or a boolean mask over them. Defaults to
             every particle.
         stiffness : float | array_like, optional

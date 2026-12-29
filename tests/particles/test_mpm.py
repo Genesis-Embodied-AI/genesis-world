@@ -237,10 +237,11 @@ def test_link_shell():
         (3.0 - far_shell_half_size, 3.0 + far_shell_half_size),
         tol=gs.EPS,
     )
-    # The inner surface of the shell stays outside the geoms
+    # The inner surface of the shell stays outside the geoms, a third of the thickness away from their faces
     far_shell_verts_pos = shell_verts[shell_verts[:, 0] > 2.0]
     far_box_dist = np.abs(far_shell_verts_pos - (3.0, 0.45, 0.2)).max(axis=-1) - 0.5 * BOX_SIZE
     assert (far_box_dist > 0.0).all()
+    assert_allclose(far_box_dist[far_box_dist < 0.5 * THICKNESS].max(), THICKNESS / 3, tol=gs.EPS)
 
 
 @pytest.mark.required
@@ -451,6 +452,14 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
             particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
             assert_allclose(particles_dist, links_dist[i_l, particles_link == i_l], atol=1e-2)
 
+    # Resetting the scene restores the stiffness the springs of the first block were built with in every environment
+    scene.reset()
+    for _ in range(10):
+        scene.step()
+    block_pos = blocks[0].get_particles_pos()
+    assert (block_pos[..., 2] < torch.from_numpy(blocks[0].init_particles[:, 2]).to(block_pos)).all()
+    assert_equal(block_pos[1], block_pos[0])
+
     # Rebuilding the scene is refused as long as it cannot keep the attachments, the scene staying as it is
     if gs.use_ndarray:
         interactive_scene = InteractiveScene(scene)
@@ -464,7 +473,7 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
             with pytest.raises(gs.GenesisException, match="attached to their rigid links"):
                 scene.step()
             interactive_scene.rebuild(scene_kwargs=dict(options=options), entities_kwargs=specs)
-        assert_equal(skin.get_particles_pos(), particles_pos)
+        assert_equal(blocks[0].get_particles_pos(), block_pos)
 
         # With other scene options, and another material for the entity holding the links, the attachments hold
         specs[anchor_box.name] = {
