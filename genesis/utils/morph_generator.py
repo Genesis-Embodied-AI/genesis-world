@@ -63,9 +63,10 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
 
     The shell holds the points whose distance to the nearest collision geom of the links lies between a third of
     'thickness' and 'thickness', up to the spacing of the grid it is computed on, a third of 'thickness'. Every vertex
-    of its inner surface lies outside the geoms, whose meshes must be watertight. The shell stands where the links stand
-    at the neutral configuration of their entities. Add the entity of the particles after the rigid entities, and attach
-    each particle to the link nearest to it with ``MPMEntity.attach``.
+    of its inner surface lies outside the meshes of the geoms, which must be watertight. The mesh of a curved primitive
+    is inscribed in it, so a very thin shell can enter a sphere, a capsule or a cylinder by the gap between the two. The
+    shell stands where the links stand at the neutral configuration of their entities. Add the entity of the particles
+    after the rigid entities, and attach each particle to the link nearest to it with ``MPMEntity.attach``.
 
     The time and the memory grow with the volume of the boxes spanning the geoms over the cube of 'thickness'. A shell
     too thin for the size of the links is refused, with a thickness that is accepted.
