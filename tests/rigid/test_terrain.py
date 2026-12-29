@@ -463,6 +463,9 @@ def test_height_fields(show_viewer):
         terrain.SampledHeightField(heights=np.full((5, 5), np.nan))
     with pytest.raises(gs.GenesisException, match="positive and finite"):
         gs.morphs.Terrain(height_field=np.zeros((5, 5)), vertical_scale=0.0)
+    for name, match in (("amplitud", "amplitud"), ("platform_size", "does not take 'platform_size'")):
+        with pytest.raises(gs.GenesisException, match=match):
+            gs.morphs.Terrain(subterrain_types="wave_terrain", subterrain_parameters={"wave_terrain": {name: 1.0}})
     for height_field in (Row(), terrain.TiledHeightField(((Row(),),))):
         with pytest.raises(gs.GenesisException, match="sampled heights of shape"):
             tu.parse_terrain(gs.morphs.Terrain(height_field=height_field), gs.surfaces.Default())

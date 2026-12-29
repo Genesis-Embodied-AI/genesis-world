@@ -1592,7 +1592,6 @@ class Terrain(Morph):
             unknown_types = subterrain_names - set(height_field_types)
             if unknown_types:
                 gs.raise_exception(f"Unsupported subterrain types {sorted(unknown_types)}.")
-            # The parameters a subterrain does not take are ignored rather than refused
             height_fields_by_type = {}
             for name in subterrain_names:
                 parameters = subterrain_parameters.get(name, {})
@@ -1602,20 +1601,10 @@ class Terrain(Morph):
                         **parameters,
                         "downsampled_scale": data.get("cell_size", cls.model_fields["cell_size"].default),
                     }
-                height_field_cls = height_field_types[name]
-                parameters_known = set(height_field_cls.model_fields)
-                # Only the stepping stones take a platform size, the other subterrains keeping the default one
-                if name != "stepping_stones_terrain":
-                    parameters_known.discard("platform_size")
-                unknown_parameters = sorted(set(parameters) - parameters_known)
-                if unknown_parameters:
-                    gs.logger.warning(
-                        f"Ignoring the parameters {unknown_parameters} of '{name}', which the deprecated subterrains do "
-                        "not take."
-                    )
-                height_fields_by_type[name] = height_field_cls(
-                    **{key: value for key, value in parameters.items() if key in parameters_known}
-                )
+                # Refused since the other subterrains used to ignore it, while their height fields take it
+                if name != "stepping_stones_terrain" and "platform_size" in parameters:
+                    gs.raise_exception(f"The deprecated subterrain '{name}' does not take 'platform_size'.")
+                height_fields_by_type[name] = height_field_types[name](**parameters)
             data["height_field"] = terrain.TiledHeightField(
                 tuple(tuple(height_fields_by_type[name] for name in row) for row in subterrain_types)
             )
