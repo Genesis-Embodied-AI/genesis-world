@@ -946,6 +946,47 @@ def func_exit_island(
 
 
 @qd.func
+def func_exit_island_before_factor(
+    i_island: int,
+    i_b: int,
+    tid: int,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    n_lanes: qd.template(),
+) -> bool:
+    """Stop one island that converged on a criterion of func_exit_decision which needs no Newton direction.
+
+    Most islands stop on a flat gradient or a stalled line search, and testing these first spares them the factorization
+    of a Hessian that nothing else reads. The n_lanes lanes of a subgroup stride over the dofs.
+
+    Returns whether the island iterates on.
+    """
+    LOG2_N_LANES = qd.static(n_lanes.bit_length() - 1)
+    is_improved = True
+    if qd.static(not rigid_config.enable_signorini_contact):
+        n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+        i_d_start = island_state.dof_slices.start[i_island, i_b]
+        i_d_range_start = island_state.dof_range_start[i_island, i_b]
+        grad_sq = gs.qd_float(0.0)
+        for i_chunk_ in range((n_dofs + n_lanes - 1) // n_lanes):
+            i_d_ = i_chunk_ * n_lanes + tid % n_lanes
+            if i_d_ < n_dofs:
+                i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
+                grad_sq = grad_sq + constraint_state.grad[i_d, i_b] ** 2
+        grad_sq = su.qd_block_sum(grad_sq, LOG2_N_LANES)
+        tol_scaled = island_state.inertia[i_island, i_b] * rigid_info.tolerance[None]
+        improvement = constraint_state.island.ls_improvement[i_island, i_b]
+        is_improved = not (qd.sqrt(grad_sq) <= tol_scaled or (improvement > 0.0 and improvement < tol_scaled))
+        # Every lane reads is_improved to enter, before the first one clears it
+        qd.simt.block.sync()
+        if tid == 0 and not is_improved:
+            constraint_state.island.is_improved[i_island, i_b] = False
+    return is_improved
+
+
+@qd.func
 def func_linesearch_islands_serial_per_env(
     i_b: int,
     dyn_state: DynState,
