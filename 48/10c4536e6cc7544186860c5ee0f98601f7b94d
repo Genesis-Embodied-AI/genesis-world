@@ -1,0 +1,29 @@
+genesis/engine/solvers/rigid/abd/forward_dynamics.py
+  s_2c23854b53b906::t_a0d4517f085c8a 2517,2519-2531,2533,2538,2542,2591-2592,2605,2632,2635-2642,2832-2888,2895-2899,2909-2915,2940-2942,2944,2978-2980
+genesis/engine/solvers/rigid/constraint/linesearch.py
+  s_2c23854b53b906::t_a96416e5b5dbc9 491-495,542-546,563-566,676,865,1443
+genesis/engine/solvers/rigid/constraint/solver.py
+  s_2c23854b53b906::t_fc65ff58a58fbd 6431,6608
+genesis/engine/solvers/rigid/data.py
+  s_2c23854b53b906::t_3b5887b505babe 840-842
+pyproject.toml
+  s_2c23854b53b906::t_bebc4c40387bc8 30,106-107
+tests/utils/mujoco_parity.py
+  s_2c23854b53b906::t_e30541e59fe2a9 739,743-744
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4810c4536e6cc7544186860c5ee0f98601f7b94d",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

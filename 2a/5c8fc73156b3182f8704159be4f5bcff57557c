@@ -1,0 +1,21 @@
+genesis/engine/solvers/rigid/constraint/solver.py
+  s_2c23854b53b906::t_fc65ff58a58fbd 6431,6608
+genesis/engine/solvers/rigid/constraint/linesearch.py
+  s_2c23854b53b906::t_712939f3ff0701 665
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2a5c8fc73156b3182f8704159be4f5bcff57557c",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

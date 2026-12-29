@@ -1,0 +1,34 @@
+tests/parsers/test_mesh.py
+  s_2c23854b53b906::t_0d4f1b2303fb87 14
+tests/parsers/test_mjcf.py
+  s_2c23854b53b906::t_844f94f518d21e 130-135,137,142,144,149,152,154,292,295,300-304,328-337,423-424,491-496
+tests/utils/mujoco_parity.py
+  s_2c23854b53b906::t_a35086783ab43d 441-448,461
+  s_2c23854b53b906::t_e30541e59fe2a9 739,743-744
+genesis/engine/solvers/rigid/abd/forward_dynamics.py
+  s_2c23854b53b906::t_a0d4517f085c8a 2517,2519-2531,2533,2538,2542,2591-2592,2605,2632,2635-2642,2832-2888,2895-2899,2909-2915,2940-2942,2944,2978-2980
+genesis/engine/solvers/rigid/constraint/linesearch.py
+  s_2c23854b53b906::t_a96416e5b5dbc9 491-495,542-546,563-566,676,865,1443
+genesis/engine/solvers/rigid/constraint/solver.py
+  s_2c23854b53b906::t_fc65ff58a58fbd 6431,6608
+genesis/engine/solvers/rigid/data.py
+  s_2c23854b53b906::t_3b5887b505babe 840-842
+pyproject.toml
+  s_2c23854b53b906::t_bebc4c40387bc8 30,106-107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9f6cd7f55950fdc0741df82524027a86bceba012",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
