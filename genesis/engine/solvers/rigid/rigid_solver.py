@@ -1406,14 +1406,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.rigid_info.dofs_link_idx.from_numpy(dofs_link_idx)
         self.rigid_info.dofs_joint_idx.from_numpy(dofs_joint_idx)
         self.rigid_info.dofs_parent_idx.from_numpy(dofs_parent_idx)
-        if self.rigid_config.enable_tree_factor:
-            self.rigid_info.dofs_has_link_inertia.from_numpy(
-                links_last_dof_idx[dofs_link_idx] == np.arange(self.n_dofs)
-            )
-            dofs_last_child_idx = np.full(self.n_dofs_, -1, dtype=gs.np_int)
-            children = np.flatnonzero(dofs_parent_idx >= 0)
-            np.maximum.at(dofs_last_child_idx, dofs_parent_idx[children], children)
-            self.rigid_info.dofs_last_child_idx.from_numpy(dofs_last_child_idx)
 
     def _dispatch_heterogeneous_vgeoms(self):
         """

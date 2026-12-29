@@ -23,7 +23,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.abd.forward_dynamics import func_dof_diag
+from genesis.engine.solvers.rigid.abd.forward_dynamics import func_dof_diag, func_has_link_inertia
 from genesis.engine.solvers.rigid.abd.misc import func_list_item, func_list_range_start
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 
@@ -328,7 +328,7 @@ def func_dof_pt0_terms(
         # The gradient holds the slope of the rows too, which leave theirs out (see func_row_alpha_terms), and the
         # energy is the one of the links whose chain the dof ends
         link_momentum = qd.Vector.zero(gs.qd_float, 6)
-        if rigid_info.dofs_has_link_inertia[i_d]:
+        if func_has_link_inertia(i_d, rigid_info):
             link_momentum = rigid_info.dofs_inertia_sqrt[i_d, i_b] @ rigid_info.dofs_link_acc[i_d, i_b]
         linear = p * constraint_state.grad[i_d, i_b]
         has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)

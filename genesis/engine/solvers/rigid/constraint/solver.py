@@ -12,7 +12,9 @@ import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.abd.forward_dynamics import (
     func_add_tree_bias_force,
     func_dof_diag,
+    func_dof_motion,
     func_eliminate_tree,
+    func_has_link_inertia,
     func_link_last_dof,
     func_parent_acc,
     func_pass_link_force,
@@ -2250,7 +2252,7 @@ def func_compute_envelope_per_island(
 def _func_apply_link_inertia(i_d: int, i_b: int, rigid_info: RigidInfo):
     """Start the force sum of one dof with the inertia force of the links it carries."""
     link_momentum = qd.Vector.zero(gs.qd_float, 6)
-    if rigid_info.dofs_has_link_inertia[i_d]:
+    if func_has_link_inertia(i_d, rigid_info):
         tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         link_momentum = tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b]
         rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
@@ -2296,7 +2298,7 @@ def func_solve_island_trees(
         i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
         constraint_state.Mgrad[i_d, i_b] = 0.0
         constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
-        if rigid_info.dofs_has_link_inertia[i_d]:
+        if func_has_link_inertia(i_d, rigid_info):
             rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
         rigid_info.dofs_aba_pivot[i_d, i_b] = diag
@@ -2467,7 +2469,7 @@ def func_solve_island_trees(
             constraint_state.Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b] + step
             diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
             constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.cg_grad_prev[i_d, i_b] - diag * step
-            if rigid_info.dofs_has_link_inertia[i_d]:
+            if func_has_link_inertia(i_d, rigid_info):
                 rigid_info.dofs_link_force[i_d, i_b] = -alpha * rigid_info.dofs_link_force[i_d, i_b]
         if has_dof_row:
             for i_row_ in range(n_rows):
@@ -2585,12 +2587,11 @@ def func_update_island_acc(
         n_dofs_tree = rigid_info.trees_n_dofs[i_t]
         acc = qd.Vector.zero(gs.qd_float, 6)
         for i_d in range(i_d_tree, i_d_tree + n_dofs_tree):
-            dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-            dof_vel = rigid_info.dofs_link_motion_vel[i_d, i_b]
-            acc = func_parent_acc(i_d, i_b, acc, rigid_info)
+            dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+            acc = func_parent_acc(i_d, i_b, acc, dyn_state, rigid_info)
             acc[0:3] = acc[0:3] + dof_vel * x[i_d, i_b]
             acc[3:6] = acc[3:6] + dof_ang * x[i_d, i_b]
-            if rigid_info.dofs_has_link_inertia[i_d]:
+            if func_has_link_inertia(i_d, rigid_info):
                 rigid_info.dofs_link_acc[i_d, i_b] = acc
 
 
@@ -2611,13 +2612,12 @@ def func_fold_island_force(
         carry = qd.Vector.zero(gs.qd_float, 6)
         for j_d_ in range(n_dofs_tree):
             i_d = i_d_tree + n_dofs_tree - 1 - j_d_
-            dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-            dof_vel = rigid_info.dofs_link_motion_vel[i_d, i_b]
+            dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
             force = carry
-            if rigid_info.dofs_has_link_inertia[i_d]:
+            if func_has_link_inertia(i_d, rigid_info):
                 force = rigid_info.dofs_link_force[i_d, i_b] + carry
             out[i_d, i_b] = out[i_d, i_b] + dof_vel.dot(force[0:3]) + dof_ang.dot(force[3:6])
-            carry = func_pass_link_force(i_d, i_b, force, rigid_info, has_link_force=True)
+            carry = func_pass_link_force(i_d, i_b, force, dyn_state, rigid_info)
 
 
 @qd.func
@@ -6852,7 +6852,7 @@ def func_resolve_post(
                 for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
                     i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
                     constraint_state.qfrc_constraint[i_d, i_b] = 0.0
-                    if rigid_info.dofs_has_link_inertia[i_d]:
+                    if func_has_link_inertia(i_d, rigid_info):
                         rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
                 if constraint_state.n_rows[i_b] > 0:
                     func_add_island_rows_force(

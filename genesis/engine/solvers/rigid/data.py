@@ -131,10 +131,6 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # (see func_link_last_dof in forward_dynamics.py). It comes before the mass block of the dof where the mass matrix
     # does not couple both.
     dofs_parent_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
-    # Only the last dof on a link carries the inertia of the link and its fixed descendants.
-    dofs_has_link_inertia: qd.Tensor = field(bool, shape=(DOFS,), labels=TREE_FACTOR)
-    # Largest direct child index (-1 for a leaf), the first to contribute in a descending sweep.
-    dofs_last_child_idx: qd.Tensor = field(int, shape=(DOFS,), labels=TREE_FACTOR)
     # Mask of the (dof, dof) pairs the mass matrix couples: a dof with its ancestors along the kinematic chain and the
     # dofs of its own link, within its mass block.
     mass_parent_mask: qd.Tensor = field(float, shape=(DOFS, DOFS), labels=DYNAMICS)
@@ -186,10 +182,6 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     dofs_link_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     # The force R^T R s of the motion s of a dof at elimination. Neither sweep of a solve needs R itself.
     dofs_aba_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
-    # Linear part of the motion axis about the link origin, shared by every sweep at this configuration
-    dofs_link_motion_vel: qd.Tensor = field((float, 3), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
-    # From the origin of the parent dof's link to that of this one, zero within a multi-dof link
-    dofs_parent_offset: qd.Tensor = field((float, 3), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 
 
 # The counts of the largest entity of the solver, each taken over every entity

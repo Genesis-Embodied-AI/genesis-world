@@ -646,6 +646,33 @@ def func_link_last_dof(i_l: int, i_b: int, dyn_info: DynInfo, rigid_config: qd.t
 
 
 @qd.func
+def func_dof_motion(i_d: int, i_b: int, dyn_state: DynState, rigid_info: RigidInfo):
+    """Return the angular and linear velocity that a unit velocity of one dof gives its link, about the origin of the
+    link."""
+    i_l = rigid_info.dofs_link_idx[i_d]
+    dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
+    offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
+    return dof_ang, dyn_state.dofs.cdof_vel[i_d, i_b] + dof_ang.cross(offset)
+
+
+@qd.func
+def func_has_link_inertia(i_d: int, rigid_info: RigidInfo) -> bool:
+    """Only the last dof on a link carries its inertia and the forces applied to it."""
+    is_last = i_d + 1 == rigid_info.dofs_link_idx.shape[0]
+    if not is_last:
+        is_last = rigid_info.dofs_link_idx[i_d] != rigid_info.dofs_link_idx[i_d + 1]
+    return is_last
+
+
+@qd.func
+def func_parent_offset(i_d: int, i_d_parent: int, i_b: int, dyn_state: DynState, rigid_info: RigidInfo):
+    """Shift between the two dof origins, skipping any intervening fixed links."""
+    i_l = rigid_info.dofs_link_idx[i_d]
+    i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
+    return dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
+
+
+@qd.func
 def func_eliminate_tree(
     i_t: int,
     i_b: int,
@@ -674,8 +701,7 @@ def func_eliminate_tree(
             diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
         else:
             diag = rigid_info.dofs_aba_pivot[i_d, i_b]
-        dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-        dof_vel = rigid_info.dofs_link_motion_vel[i_d, i_b]
+        dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
         momentum = aba_sqrt[:, 0:3] @ dof_vel + aba_sqrt[:, 3:6] @ dof_ang
         pivot = momentum.norm_sqr() + diag
         force = aba_sqrt.transpose() @ momentum
@@ -688,8 +714,8 @@ def func_eliminate_tree(
             # At the root of a long chain fp32 loses the remaining inertia as a difference of inertias. Reflect
             # the rows of the factor instead (Householder) and append them to the parent by rotations.
             aba_sqrt = aba_sqrt - momentum.outer_product(force) / (pivot + qd.sqrt(pivot * diag))
-            if rigid_info.dofs_has_link_inertia[i_d_parent]:
-                offset = rigid_info.dofs_parent_offset[i_d, i_b]
+            if func_has_link_inertia(i_d_parent, rigid_info):
+                offset = func_parent_offset(i_d, i_d_parent, i_b, dyn_state, rigid_info)
                 aba_sqrt[:, 3:6] = aba_sqrt[:, 3:6] - aba_sqrt[:, 0:3] @ gu.qd_vec_to_skew(offset)
                 parent_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d_parent, i_b]
                 for i in range(6):
@@ -704,18 +730,6 @@ def func_update_tree_inertia(
     i_t: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Compute the inertia of the links of one kinematic tree (see dofs_inertia_sqrt in rigid/data.py)."""
-    i_d_start = rigid_info.trees_dof_start[i_t]
-    for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
-        i_l = rigid_info.dofs_link_idx[i_d]
-        pos = dyn_state.links.pos[i_l, i_b]
-        offset = pos - dyn_state.links.root_COM[i_l, i_b]
-        motion_vel = dyn_state.dofs.cdof_vel[i_d, i_b] + dyn_state.dofs.cdof_ang[i_d, i_b].cross(offset)
-        rigid_info.dofs_link_motion_vel[i_d, i_b] = motion_vel
-        i_d_parent = rigid_info.dofs_parent_idx[i_d]
-        if i_d_parent >= 0:
-            i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
-            rigid_info.dofs_parent_offset[i_d, i_b] = pos - dyn_state.links.pos[i_l_parent, i_b]
-
     i_l_root = rigid_info.trees_root_idx[i_t]
     for i_l in range(i_l_root, rigid_info.trees_link_end[i_t]):
         if rigid_info.links_tree_idx[i_l] == i_t:
@@ -805,7 +819,7 @@ def func_factor_mass_tree_aba(
         i_d_tree_start = rigid_info.trees_dof_start[i_t]
         i_d_tree_end = i_d_tree_start + rigid_info.trees_n_dofs[i_t]
         for i_d in range(i_d_tree_start, i_d_tree_end):
-            if rigid_info.dofs_has_link_inertia[i_d]:
+            if func_has_link_inertia(i_d, rigid_info):
                 rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         func_eliminate_tree(
             i_t,
@@ -855,9 +869,7 @@ def func_factor_mass_row_aba(
 
 
 @qd.func
-def func_pass_link_force(
-    i_d: int, i_b: int, force: qd.types.vector(6), rigid_info: RigidInfo, has_link_force: qd.template()
-):
+def func_pass_link_force(i_d: int, i_b: int, force: qd.types.vector(6), dyn_state: DynState, rigid_info: RigidInfo):
     """Shift a child's force to its parent on the reverse sweep.
 
     The next iteration consumes the force directly on a chain. A branch ending elsewhere adds its contribution to
@@ -866,26 +878,23 @@ def func_pass_link_force(
     carry = qd.Vector.zero(gs.qd_float, 6)
     i_d_parent = rigid_info.dofs_parent_idx[i_d]
     if i_d_parent >= 0:
-        offset = rigid_info.dofs_parent_offset[i_d, i_b]
+        offset = func_parent_offset(i_d, i_d_parent, i_b, dyn_state, rigid_info)
         force[3:6] = force[3:6] + offset.cross(force[0:3])
         if i_d_parent == i_d - 1:
             carry = force
         else:
-            # With no external link forces the first child writes the sum from scratch.
-            if qd.static(has_link_force) or i_d != rigid_info.dofs_last_child_idx[i_d_parent]:
-                force = rigid_info.dofs_link_force[i_d_parent, i_b] + force
-            rigid_info.dofs_link_force[i_d_parent, i_b] = force
+            rigid_info.dofs_link_force[i_d_parent, i_b] = rigid_info.dofs_link_force[i_d_parent, i_b] + force
     return carry
 
 
 @qd.func
-def func_parent_acc(i_d: int, i_b: int, acc: qd.types.vector(6), rigid_info: RigidInfo):
+def func_parent_acc(i_d: int, i_b: int, acc: qd.types.vector(6), dyn_state: DynState, rigid_info: RigidInfo):
     """Shift the parent acceleration to the child, reading the previous iterate directly on a chain."""
     i_d_parent = rigid_info.dofs_parent_idx[i_d]
     if i_d_parent >= 0:
         if i_d_parent != i_d - 1:
             acc = rigid_info.dofs_link_acc[i_d_parent, i_b]
-        offset = rigid_info.dofs_parent_offset[i_d, i_b]
+        offset = func_parent_offset(i_d, i_d_parent, i_b, dyn_state, rigid_info)
         acc[0:3] = acc[0:3] + acc[3:6].cross(offset)
     else:
         acc = qd.Vector.zero(gs.qd_float, 6)
@@ -913,33 +922,33 @@ def func_solve_tree(
     i_d_start = rigid_info.trees_dof_start[i_t]
     n_dofs = rigid_info.trees_n_dofs[i_t]
     force_dot_acc = gs.qd_float(0.0)
+    if qd.static(not has_link_force):
+        for i_d in range(i_d_start, i_d_start + n_dofs):
+            if func_has_link_inertia(i_d, rigid_info):
+                rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
     carry = qd.Vector.zero(gs.qd_float, 6)
     for i_d_ in range(n_dofs):
         i_d = i_d_start + n_dofs - 1 - i_d_
-        dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-        dof_vel = rigid_info.dofs_link_motion_vel[i_d, i_b]
+        dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
         force = carry
-        if (qd.static(has_link_force) and rigid_info.dofs_has_link_inertia[i_d]) or rigid_info.dofs_last_child_idx[
-            i_d
-        ] > i_d + 1:
+        if func_has_link_inertia(i_d, rigid_info):
             force = rigid_info.dofs_link_force[i_d, i_b] + carry
         joint_force = rhs[i_d, i_b] - dof_vel.dot(force[0:3]) - dof_ang.dot(force[3:6])
         x = joint_force / rigid_info.dofs_aba_pivot[i_d, i_b]
         force_dot_acc = force_dot_acc + joint_force * x
         out[i_d, i_b] = x
         force = force + rigid_info.dofs_aba_force[i_d, i_b] * x
-        carry = func_pass_link_force(i_d, i_b, force, rigid_info, has_link_force)
+        carry = func_pass_link_force(i_d, i_b, force, dyn_state, rigid_info)
     acc = qd.Vector.zero(gs.qd_float, 6)
     for i_d in range(i_d_start, i_d_start + n_dofs):
-        dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-        dof_vel = rigid_info.dofs_link_motion_vel[i_d, i_b]
-        acc = func_parent_acc(i_d, i_b, acc, rigid_info)
+        dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+        acc = func_parent_acc(i_d, i_b, acc, dyn_state, rigid_info)
         force = rigid_info.dofs_aba_force[i_d, i_b]
         x = out[i_d, i_b] - force.dot(acc) / rigid_info.dofs_aba_pivot[i_d, i_b]
         out[i_d, i_b] = x
         acc[0:3] = acc[0:3] + dof_vel * x
         acc[3:6] = acc[3:6] + dof_ang * x
-        if rigid_info.dofs_has_link_inertia[i_d]:
+        if func_has_link_inertia(i_d, rigid_info):
             rigid_info.dofs_link_acc[i_d, i_b] = acc
     return force_dot_acc
 
@@ -2512,7 +2521,7 @@ def func_compute_qacc(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidI
             if func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config):
                 i_d_start = rigid_info.trees_dof_start[i_t]
                 for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
-                    if rigid_info.dofs_has_link_inertia[i_d]:
+                    if func_has_link_inertia(i_d, rigid_info):
                         rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
                     dyn_state.dofs.acc_smooth[i_d, i_b] = (
                         dyn_state.dofs.qf_passive[i_d, i_b] + dyn_state.dofs.qf_applied[i_d, i_b]
