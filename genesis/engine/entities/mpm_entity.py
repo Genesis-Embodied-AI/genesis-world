@@ -131,8 +131,9 @@ class MPMEntity(ParticleEntity):
             every particle.
         stiffness : float | array_like, optional
             The stiffness (N/m) of the spring holding each particle to its link, one value for all of them or one per
-            selected particle. A stiffer spring keeps the skin closer to the link, a softer one lets it sway. Lower it
-            if a heavy skin makes the robot unstable. Defaults to 2e2.
+            selected particle. A stiffer spring keeps the skin closer to the link, a softer one lets it sway. A skin
+            heavier than the links carrying it can make the simulation diverge: lower the stiffness, or make the skin
+            lighter. Defaults to 2e2.
         """
         if not isinstance(parent_entity, gs.engine.entities.RigidEntity):
             gs.raise_exception(f"Particles attach to the links of a rigid entity, got {type(parent_entity).__name__}.")
@@ -151,6 +152,12 @@ class MPMEntity(ParticleEntity):
             gs.raise_exception(
                 f"Particles attach to at least one link of '{parent_entity.name}' with a collision geom."
             )
+        if isinstance(self._morph, gs.morphs.Nowhere):
+            gs.raise_exception("The particles of an entity without initial position have no nearest link to attach to.")
+        if particles_idx_local is not None and not isinstance(particles_idx_local, slice):
+            particles_idx = torch.as_tensor(particles_idx_local)
+            if particles_idx.is_floating_point() and particles_idx.numel() > 0:
+                gs.raise_exception("The indices of the particles to attach must be integers.")
         particles_idx = tensor_to_array(
             sanitize_index(
                 particles_idx_local, expected_size=-1, max_size=self._n_particles, dim=0, name="particles_idx_local"

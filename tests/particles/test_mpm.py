@@ -451,20 +451,41 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
             particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
             assert_allclose(particles_dist, links_dist[i_l, particles_link == i_l], atol=1e-2)
 
-    # Rebuilding the scene samples the particles again, so it is refused as long as it would detach them from the links,
-    # the scene staying as it is
+    # Rebuilding the scene is refused as long as it cannot keep the attachments, the scene staying as it is
     if gs.use_ndarray:
         interactive_scene = InteractiveScene(scene)
+        options = scene.options
+        specs = {entity.name: {"spec": entity.spec} for entity in scene.entities}
+        for kwargs in (
+            dict(scene_kwargs=dict(options=options.model_copy(update={"mpm": gs.options.MPMOptions(grid_density=32)}))),
+            dict(entities_kwargs={name: spec for name, spec in specs.items() if name != robot.name}),
+        ):
+            interactive_scene.rebuild(**kwargs)
+            with pytest.raises(gs.GenesisException, match="attached to their rigid links"):
+                scene.step()
+            interactive_scene.rebuild(scene_kwargs=dict(options=options), entities_kwargs=specs)
+        assert_equal(skin.get_particles_pos(), particles_pos)
+
+        # With other scene options, and another material for the entity holding the links, the attachments hold
+        specs[anchor_box.name] = {
+            "spec": anchor_box.spec.model_copy(update={"material": gs.materials.Rigid(rho=500.0)}),
+        }
         interactive_scene.rebuild(
             scene_kwargs=dict(
+                options=options,
                 show_viewer=show_viewer,
             ),
+            entities_kwargs=specs,
         )
-        for _ in range(2):
-            with pytest.raises(gs.GenesisException, match="detach them from their rigid links"):
-                scene.step()
-            interactive_scene.rebuild()
-        assert_equal(skin.get_particles_pos(), particles_pos)
+        for _ in range(60):
+            scene.step()
+        for block, stiffness in zip(blocks, blocks_stiffness):
+            block_rebuilt = scene.get_entity(block.name)
+            particle_mass = tensor_to_array(block_rebuilt.get_mass())[:, None] / block.n_particles
+            damping = 2.0 * np.sqrt(stiffness * particle_mass)
+            block_sag = block.init_particles[:, 2] - tensor_to_array(block_rebuilt.get_particles_pos())[..., 2]
+            block_sag_0 = GRAVITY * (particle_mass + substep_dt * damping + substep_dt**2 * stiffness) / stiffness
+            assert_allclose(block_sag, block_sag_0.repeat(block.n_particles, axis=-1), atol=sag_atol)
 
 
 @pytest.mark.required

@@ -193,9 +193,11 @@ class InteractiveScene:
         the description resolved then, without reading its asset again, unless ``scene_kwargs`` is given. To edit an
         entity, pass a new spec (e.g. ``spec.model_copy(update={"morph": ...})``).
 
-        The rebuild raises and leaves the scene as it is if it would detach the particles of an MPM entity from their
-        rigid links (see ``MPMEntity.attach``), which any change to the scene options, to that entity or to the entities
-        holding these links does.
+        An MPM entity attached to rigid links (see ``MPMEntity.attach``) keeps its particles and their attachments. The
+        step applying the rebuild raises and leaves the scene as it is where they cannot be kept: if the rebuild changes
+        that entity, the particle size or the domain of the MPM solver, or if it removes the entity of these links or
+        changes more than its material and its surface. What was set after the scene was built, such as the attachments
+        of ``set_particle_constraints``, is lost.
 
         Args:
             scene_kwargs: Keyword arguments forwarded to ``gs.Scene(...)`` (sim_options, viewer_options, etc.).
@@ -264,27 +266,34 @@ class InteractiveScene:
         # compare with what was given explicitly, since a patch field given as None differs from unset.
         objects_fields = {"morph", "material", "surface", "name"}
         entities_desc_reusable = {}
-        if not self._has_new_scene_kwargs:
-            for name, spec in entities_spec.items():
-                if name not in entities_desc_prev:
-                    continue
-                if isinstance(spec.morph, gs.morphs.USD) and spec.morph.prim_path is None:
-                    continue
-                spec_prev = entities_desc_prev[name].spec
-                is_unchanged_spec = spec is spec_prev or (
-                    len(spec.morphs) == len(spec_prev.morphs)
-                    and all(morph is morph_prev for morph, morph_prev in zip(spec.morphs, spec_prev.morphs))
-                    and spec.material is spec_prev.material
-                    and spec.surface is spec_prev.surface
-                    and spec.model_dump(exclude=objects_fields, exclude_unset=True)
-                    == spec_prev.model_dump(exclude=objects_fields, exclude_unset=True)
-                )
-                if is_unchanged_spec:
+        entities_name_same_spec, entities_name_same_links = set(), set()
+        for name, spec in entities_spec.items():
+            if name not in entities_desc_prev:
+                continue
+            if isinstance(spec.morph, gs.morphs.USD) and spec.morph.prim_path is None:
+                continue
+            spec_prev = entities_desc_prev[name].spec
+            if spec is not spec_prev and not (
+                type(spec) is type(spec_prev)
+                and len(spec.morphs) == len(spec_prev.morphs)
+                and all(morph is morph_prev for morph, morph_prev in zip(spec.morphs, spec_prev.morphs))
+                and spec.model_dump(exclude=objects_fields, exclude_unset=True)
+                == spec_prev.model_dump(exclude=objects_fields, exclude_unset=True)
+            ):
+                continue
+            entities_name_same_links.add(name)
+            if spec.material is spec_prev.material and spec.surface is spec_prev.surface:
+                entities_name_same_spec.add(name)
+                if not self._has_new_scene_kwargs:
                     entities_desc_reusable[name] = entities_desc_prev[name]
 
         entities_order = {name: i_e for i_e, name in enumerate(entities_spec)}
+        # An attached MPM entity leaves the description of its parents as it was, and is handled apart below
         coupled_pairs = [
-            (parent_name, name) for name, desc in entities_desc_prev.items() for parent_name in desc.coupled_entities
+            (parent_name, name)
+            for name, desc in entities_desc_prev.items()
+            if not isinstance(desc, MPMEntityDescription)
+            for parent_name in desc.coupled_entities
         ]
         for parent_name, child_name in coupled_pairs:
             if (
@@ -318,13 +327,44 @@ class InteractiveScene:
             for name in broken_entity_names:
                 del entities_desc_reusable[name]
 
+        # The attachments refer to sampled particles and to links by their index, so they hold as long as the particles
+        # would be sampled the same and the links stay the same. The particles depend on nothing else than the spec of
+        # their entity and these options, so their description is reused even with new scene options.
+        mpm_options_prev = scene.options.mpm
+        mpm_options = self._scene_kwargs.get("mpm_options")
+        if mpm_options is None:
+            options = self._scene_kwargs.get("options")
+            mpm_options = gs.options.MPMOptions() if options is None else options.mpm
+        is_same_sampling = (
+            mpm_options.particle_size == mpm_options_prev.particle_size
+            and mpm_options.grid_density == mpm_options_prev.grid_density
+            and mpm_options.lower_bound == mpm_options_prev.lower_bound
+            and mpm_options.upper_bound == mpm_options_prev.upper_bound
+        )
         for name, desc in entities_desc_prev.items():
-            if name in entities_spec and name not in entities_desc_reusable:
-                if isinstance(desc, MPMEntityDescription) and desc.coupled_entities:
-                    gs.raise_exception(
-                        f"The rebuild would sample the particles of entity '{name}' again and detach them from their "
-                        "rigid links. Remove this entity from the rebuild, or create a new scene and attach it there."
-                    )
+            if name not in entities_spec or not isinstance(desc, MPMEntityDescription) or not desc.coupled_entities:
+                continue
+            cause = None
+            if name not in entities_name_same_spec:
+                cause = "it changes this entity"
+            elif not is_same_sampling:
+                cause = "it changes the particle size, the grid density or the domain of the MPM solver"
+            for parent_name in desc.coupled_entities:
+                if parent_name not in entities_spec:
+                    cause = f"it removes entity '{parent_name}', which holds these links"
+                elif entities_order[parent_name] >= entities_order[name]:
+                    gs.raise_exception(f"Entity '{name}' depends on '{parent_name}' and must appear after it.")
+                elif parent_name not in entities_name_same_links or (
+                    # Resolving an entity again detaches it from its own parent, which moves its links
+                    entities_desc_prev[parent_name].coupled_entities and parent_name not in entities_desc_reusable
+                ):
+                    cause = f"it changes entity '{parent_name}', which holds these links"
+            if cause is not None:
+                gs.raise_exception(
+                    f"The rebuild cannot keep the particles of entity '{name}' attached to their rigid links, since "
+                    f"{cause}. Leave this entity out of the rebuild, or create a new scene and attach it there."
+                )
+            entities_desc_reusable[name] = desc
         # Cleared once nothing refuses the rebuild anymore, since the next one still has to apply the scene options
         self._has_new_scene_kwargs = False
 
