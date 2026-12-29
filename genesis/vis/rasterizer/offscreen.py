@@ -9,7 +9,7 @@ from OpenGL.GL import GL_RENDERER, glGetString
 import genesis as gs
 
 from .constants import SOFTWARE_RENDERERS, RenderFlags
-from .contexts import create_offscreen_context
+from .contexts import get_offscreen_context
 
 if TYPE_CHECKING:
     from .renderer import Renderer
@@ -26,11 +26,14 @@ class OffscreenRenderer:
     """
 
     def __init__(self, seg_node_map: dict["Node", np.ndarray] | None = None):
-        self._gl_context = create_offscreen_context()
+        self._gl_context = get_offscreen_context()
         self._seg_node_map = seg_node_map
         self._is_current = False
 
+        # Creating a context may make it current, so the context to restore must be captured first. Otherwise this one
+        # would be left current, then restored after its destruction.
         prev_context = self._gl_context.capture_current()
+        self._gl_context.create()
         self._gl_context.make_current()
         try:
             gl_device = glGetString(GL_RENDERER).decode()
