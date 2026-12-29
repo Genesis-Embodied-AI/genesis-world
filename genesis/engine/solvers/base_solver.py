@@ -2,7 +2,7 @@ import dataclasses
 import functools
 import weakref
 from collections.abc import Callable, Iterator, Sequence
-from enum import IntFlag
+from enum import IntEnum, IntFlag
 from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, overload
 
 import numpy as np
@@ -105,55 +105,6 @@ class SimulatorState(Data, kind=DataKind.SCRATCH):
     """
 
     t: qd.Tensor = field(float, shape=(ENVS,))
-
-
-@dataclasses.dataclass(frozen=True)
-class Coupling:
-    """What the coupler of a scene does to the solvers it couples, which every solver knows before it builds.
-
-    A coupler class states it for a scene from its options and the entities of the scene (see
-    'Coupler.resolve_coupling'), so that a solver adapts to any coupler without knowing its class.
-    """
-
-    is_lone_solver_coupled: bool = True
-    """Whether the coupler takes part in a scene with a single active solver able to step alone.
-
-    The steps of such a scene skip the coupler otherwise (see 'Solver.is_standalone').
-    """
-    has_rigid_coupling_forces: bool = False
-    """Whether coupling forces act on the rigid links, waking the links they reach from hibernation."""
-    is_rigid_constraint_solve_deferred: bool = False
-    """Whether the coupler solves the constraints the rigid solver assembled together with its own coupling.
-
-    The rigid solver runs its substep up to the assembly of the constraints before the coupling. 'Coupler.couple' then
-    writes the solution into the state of the constraint solver (`qacc` and `qfrc_constraint`), or into the
-    acceleration and the force of the dofs in a scene with `disable_constraint`. The rigid solver integrates it once the
-    coupling is done.
-    """
-    is_fem_simulated: bool = False
-    """Whether the coupler simulates the FEM entities itself, in place of the FEM solver.
-
-    'Coupler.couple' then writes the velocity of every FEM vertex at the end of the substep (`vertices.vel_next`), which
-    the FEM solver advances the positions with.
-    """
-    is_vertex_constraint_supported: bool = True
-    """Whether the coupler supports constraining the vertices of the FEM entities."""
-
-    # FIXME: The couplers of Genesis alone set the fields below, which take over part of the rigid solver itself instead
-    # of coupling it with others. They go away with 'IPCCoupler' and once 'SAPCoupler' leaves the rigid contacts and
-    # constraints to the rigid solver.
-    # Whether the coupler solves the contacts and the constraints of the rigid entities, in place of the rigid solver,
-    # which then neither detects collisions nor assembles constraints.
-    _is_rigid_constraint_solved: bool = False
-    # Whether the coupler moves the rigid bodies it couples before the rigid solver integrates its substep, which the
-    # rigid solver then runs once the coupling is done.
-    _is_rigid_substep_deferred: bool = False
-    # Whether the coupler couples each rigid entity by the coupling type of its material ('RigidMaterial.coup_type'),
-    # taking over the contacts of the links it couples.
-    _is_coup_type_honored: bool = False
-    # Whether the coupler solves the motion of the FEM vertices from their momentum residual, which spares the free
-    # solve of the implicit FEM solver.
-    _is_fem_free_solve_skipped: bool = False
 
 
 class TimeBasedMixin:
@@ -676,9 +627,12 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # Whether the solver supports a scene with `requires_grad`, which every active solver of such a scene must
     is_differentiable: bool = False
     # Whether the solver defines 'substep', advancing its entities over a whole substep without a coupler. The simulator
-    # then runs nothing else in a scene where it is the only active solver, if the coupler has no part in such a scene
-    # (see 'Coupling.is_lone_solver_coupled').
+    # then runs nothing else in a scene where it is the only active solver, unless the coupler is active in it (see
+    # 'Coupler.is_active').
     is_standalone: ClassVar[bool] = False
+    # The enumeration of the stages of a substep at which the solver can hand over to the coupler, None if it always runs
+    # its substep whole (see 'Coupler.resolve_handover')
+    stage_cls: ClassVar[type[IntEnum] | None] = None
     # The entity spec class whose entities the solver simulates, which the simulator dispatches on
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
@@ -705,8 +659,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self._added_force_fields: list[ForceField] = []
         self._force_fields: ForceFields | None = None
 
-        # Set by the simulator right before the solver builds, every entity being known
-        self._coupling: Coupling | None = None
+        # The stage of the substep at which the solver hands over to the coupler, None if it runs its substep whole. The
+        # simulator sets it right before the solver builds (see 'Coupler.resolve_handover').
+        self._handover_stage: IntEnum | None = None
+        # Whether the coupler is active, which the simulator sets once it is built (see 'Coupler.is_active')
+        self._is_coupled: bool = False
         # 'Coupler.check_entity', which the simulator sets once it created the coupler, before any entity
         self._check_entity: Callable[[EntityDescription], None] | None = None
 
@@ -726,11 +683,6 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
         self.changelog.add(*[item.array for item in items if isinstance(item, ArrayItem)], envs_idx=envs_idx)
         return items
-
-    @property
-    def coupling(self) -> Coupling | None:
-        """What the coupler of the scene does to the solvers it couples, None until the scene builds."""
-        return self._coupling
 
     def check_entity(self, desc: EntityDescription) -> None:
         """Raise if the coupler of the scene does not support an entity, before it is created."""

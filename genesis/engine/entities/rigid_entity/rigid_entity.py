@@ -2336,8 +2336,10 @@ class RigidEntity(KinematicEntity):
             solver. The internal link origin is the authored one moved by the morph 'offset_pos' / 'offset_quat' and, on
             a free root link with 'align=True', by the inertial alignment. Defaults to True.
         """
+        from genesis.engine.couplers import IPCCoupler
+
         if (
-            self._solver.coupling._is_coup_type_honored
+            isinstance(self._solver.sim.coupler, IPCCoupler)
             and self.material.coup_type is not None
             and self.base_link.is_fixed
         ):
@@ -2365,8 +2367,10 @@ class RigidEntity(KinematicEntity):
             solver. The internal link origin is the authored one moved by the morph 'offset_pos' / 'offset_quat' and, on
             a free root link with 'align=True', by the inertial alignment. Defaults to True.
         """
+        from genesis.engine.couplers import IPCCoupler
+
         if (
-            self._solver.coupling._is_coup_type_honored
+            isinstance(self._solver.sim.coupler, IPCCoupler)
             and self.material.coup_type is not None
             and self.base_link.is_fixed
         ):
@@ -2430,7 +2434,9 @@ class RigidEntity(KinematicEntity):
             Whether to zero the velocity of all the entity's dofs. Defaults to True. This is a safety measure after a
             sudden change in entity pose.
         """
-        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "external_articulation":
+        from genesis.engine.couplers import IPCCoupler
+
+        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "external_articulation":
             gs.raise_exception("This method is not supported by `RigidMaterial.coup_type='external_articulation'`.")
         super().set_qpos(qpos, qs_idx_local, envs_idx, zero_velocity=zero_velocity)
 
@@ -2647,7 +2653,9 @@ class RigidEntity(KinematicEntity):
             Whether to zero the velocity of all the entity's dofs. Defaults to True. This is a safety measure after a
             sudden change in entity pose.
         """
-        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "external_articulation":
+        from genesis.engine.couplers import IPCCoupler
+
+        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "external_articulation":
             gs.raise_exception("This method is not supported by `RigidMaterial.coup_type='external_articulation'`.")
         super().set_dofs_position(position, dofs_idx_local, envs_idx, zero_velocity=zero_velocity)
 
@@ -2669,7 +2677,9 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
+        from genesis.engine.couplers import IPCCoupler
+
+        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2689,7 +2699,9 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
+        from genesis.engine.couplers import IPCCoupler
+
+        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2710,7 +2722,9 @@ class RigidEntity(KinematicEntity):
         envs_idx : array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
+        from genesis.engine.couplers import IPCCoupler
+
+        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2732,7 +2746,9 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if self._solver.coupling._is_coup_type_honored and self.material.coup_type == "ipc_only":
+        from genesis.engine.couplers import IPCCoupler
+
+        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)

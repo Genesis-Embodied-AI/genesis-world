@@ -1,5 +1,5 @@
 import math
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,7 +13,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 from genesis.engine.boundaries import func_impose_cube_boundary
-from genesis.engine.solvers.base_solver import Coupling, SimulatorState
+from genesis.engine.solvers.base_solver import SimulatorState
 from genesis.engine.solvers.fem_solver import SURFACES, VERTICES, FEMInfo, FEMState
 from genesis.engine.solvers.mpm_solver import (
     MPMInfo,
@@ -111,10 +111,8 @@ from genesis.utils.simt import (
 from .base_coupler import Coupler
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import Entity
     from genesis.engine.entities.rigid_entity.rigid_geom import RigidGeom
     from genesis.engine.simulator import Simulator
-    from genesis.engine.solvers.base_solver import Solver
 
 
 PBD_PARTICLES = Size("pbd_particles")
@@ -416,12 +414,10 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
     # yields (see 'CheckpointMixin').
     is_checkpointable = True
 
-    @classmethod
-    def resolve_coupling(
-        cls, options: LegacyCouplerOptions, solvers_entities: "Mapping[type[Solver], Sequence[Entity]]"
-    ) -> Coupling:
+    @property
+    def is_active(self) -> bool:
         # The coupler exchanges momentum between the entities of different solvers alone
-        return Coupling(is_lone_solver_coupled=False, has_rigid_coupling_forces=len(solvers_entities) > 1)
+        return sum(solver.is_active for solver in self.sim.solvers) > 1
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- Initialization -----------------------------------

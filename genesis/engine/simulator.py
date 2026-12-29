@@ -286,27 +286,28 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver._substep_dt = self._substep_dt
             solver._sim_state = self.sim_state
 
-        # What the coupler does to the solvers follows from the entities, which every solver knows before it builds
-        solvers_entities = {type(solver): solver.entities for solver in self._solvers if solver.is_active}
-        coupling = self._coupler.resolve_coupling(self._coupler.options, solvers_entities)
-
         # solvers
+        handover = self._coupler.resolve_handover()
         for solver in self._solvers:
-            solver._coupling = coupling
+            stage = next((stage for solver_cls, stage in handover.items() if isinstance(solver, solver_cls)), None)
+            if stage is not None and type(stage) is not solver.stage_cls:
+                gs.raise_exception(f"{type(solver).__name__} cannot hand over to the coupler at {stage!r}.")
+            solver._handover_stage = stage
             solver.build(n_envs)
             if solver.is_active:
                 self._active_solvers.append(solver)
                 self._active_systems.append(solver)
 
-        if len(self._active_solvers) == 1 and not coupling.is_lone_solver_coupled:
-            (solver,) = self._active_solvers
-            if solver.is_standalone:
-                self._standalone_solver = solver
-
         # A coupler exchanges state once per substep, so it is built once the rate that loop runs at is known.
         # The systems are listed as they are built, so that a scene whose build fails frees those built (see 'destroy')
         self._active_systems.append(self._coupler)
         self._coupler.build(n_envs)
+        for solver in self._solvers:
+            solver._is_coupled = self._coupler.is_active
+        if len(self._active_solvers) == 1 and not self._coupler.is_active:
+            (solver,) = self._active_solvers
+            if solver.is_standalone and solver._handover_stage is None:
+                self._standalone_solver = solver
         # The errors and the checkpoints of every system are handled at each step without further checks
         for system in self._active_systems:
             if not isinstance(system, ErrnoMixin):

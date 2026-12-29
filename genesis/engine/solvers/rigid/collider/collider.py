@@ -570,10 +570,12 @@ class Collider:
         Returns n_valid_geom_pairs, geom_pair_idx, the valid pairs, the flags has_terrain,
         has_convex_specialization and has_nonconvex_nonterrain, and the mask of the pairs emitting many contacts.
         """
-        # Links whose contact is handled by the coupler (e.g. IPC) are excluded from GJK collision.
-        # Only applies to a coupler following the coupling modes of the materials. Mirrors the link filtering logic in
+        # Links whose contact is handled by an external solver (e.g. IPC) are excluded from GJK collision.
+        # Only applies when the IPC coupler is active. Mirrors the link filtering logic in
         # IPCCoupler._add_rigid_geoms_to_ipc: for two_way_soft_constraint with a link filter,
         # only the filtered links are in IPC; for all other coupling modes, all links are in IPC.
+        from genesis.engine.couplers import IPCCoupler
+
         n_geoms = self._solver.n_geoms
         geoms = self._solver.geoms
 
@@ -585,7 +587,7 @@ class Collider:
         # Links delegated to IPC coupler (skip pair only when BOTH are IPC-handled)
         ipc_delegated_link_idxs = set()
         ipc_only_link_idxs = set()
-        if self._solver.coupling._is_coup_type_honored:
+        if isinstance(self._solver.sim.coupler, IPCCoupler):
             for entity in self._solver._entities:
                 if not entity.material.needs_coup:
                     continue

@@ -1,6 +1,7 @@
 import dataclasses
 import weakref
 from collections.abc import Iterator, Sequence
+from enum import IntEnum
 from operator import attrgetter
 from typing import TYPE_CHECKING, ClassVar
 
@@ -252,7 +253,27 @@ def _sanitize_sol_params(
     return sol_params
 
 
+class RIGID_STAGE(IntEnum):
+    """The stages of a substep at which the rigid solver can hand over to the coupler (see 'Coupler.resolve_handover')."""
+
+    SUBSTEP_START = 0
+    """The coupler runs first, and the solver then runs its substep whole."""
+    CONSTRAINT_ASSEMBLY = 1
+    """The coupler detects the collisions, then assembles and solves the contacts and the constraints itself.
+
+    The solver has integrated the acceleration without constraints into the velocity of the dofs beforehand.
+    'Coupler.couple' updates that velocity, which the solver then advances the configuration with.
+    """
+    CONSTRAINT_SOLVE = 2
+    """The coupler solves the constraints that the solver assembled, together with its own coupling.
+
+    'Coupler.couple' writes the solution into the state of the constraint solver (`qacc` and `qfrc_constraint`), or into
+    the acceleration and the force of the dofs in a scene with `disable_constraint`. The solver then integrates it.
+    """
+
+
 class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOptions]):
+    stage_cls = RIGID_STAGE
     is_standalone = True
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Rigid
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.RigidEntity
@@ -859,7 +880,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             max_chain_dofs >= chain_dofs_min
             and not self._requires_grad
             and not (
-                self._coupling.is_rigid_constraint_solve_deferred
+                self._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE
                 and self._options.constraint_solver == gs.constraint_solver.Newton
             )
         )
@@ -1112,8 +1133,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 gs.raise_exception("Noslip is not supported yet when requires_grad is True.")
             if self._options.enable_torsional_friction or self._options.enable_rolling_friction:
                 gs.raise_exception("Torsional and rolling friction are not supported yet when requires_grad is True.")
-            if self._coupling.is_rigid_constraint_solve_deferred:
-                gs.raise_exception("Deferred rigid constraint solve is not supported yet when requires_grad is True.")
+            if self._handover_stage is not None:
+                gs.raise_exception("Handing over to the coupler is not supported yet when requires_grad is True.")
 
     def _create_data_manager(self):
         # We initialize data even if the solver is not active because the coupler needs arguments like
@@ -1651,7 +1672,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
 
         # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
         # in abd/misc.py).
-        if self._use_hibernation and self._coupling.has_rigid_coupling_forces:
+        if self._use_hibernation and self._is_coupled:
             kernel_wake_up_coupled_links(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
@@ -1685,7 +1706,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 kernel_forward_kinematics_links_geoms(
                     envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )
-        elif self._coupling._is_rigid_constraint_solved:
+        elif self._handover_stage == RIGID_STAGE.CONSTRAINT_ASSEMBLY:
             # The coupler's own solve replaces the constraint solve, so such a substep keeps its own launches.
             kernel_step_1(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config, substep_status
@@ -1721,7 +1742,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     self.rigid_info,
                     self.rigid_config,
                 )
-                if not self._coupling.is_rigid_constraint_solve_deferred:
+                if self._handover_stage != RIGID_STAGE.CONSTRAINT_SOLVE:
                     solve_body(
                         self.dyn_state,
                         self.island_state,
@@ -1731,7 +1752,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                         self.rigid_config,
                         constraint_solver._n_iterations,
                     )
-            if not self._coupling.is_rigid_constraint_solve_deferred:
+            if self._handover_stage != RIGID_STAGE.CONSTRAINT_SOLVE:
                 self._finish_substep()
         self.changelog.commit()
 
@@ -2001,24 +2022,23 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         )
 
     def substep_pre_coupling(self):
-        if self.is_active and not self._coupling._is_rigid_substep_deferred:
+        if self.is_active and self._handover_stage != RIGID_STAGE.SUBSTEP_START:
             self.substep()
 
     def substep_post_coupling(self):
         if not self.is_active:
             return
 
-        if self._coupling._is_rigid_constraint_solved:
+        if self._handover_stage == RIGID_STAGE.CONSTRAINT_ASSEMBLY:
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
                 kernel_update_qacc_from_qvel_delta(self.dyn_state, self.rigid_info, self.rigid_config)
                 kernel_step_2(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno)
-        elif self._coupling.is_rigid_constraint_solve_deferred:
+        elif self._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE:
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
                 self._finish_substep()
-        elif self._coupling._is_rigid_substep_deferred:
-            # The collider excludes the contacts the coupler handles at build time
+        elif self._handover_stage == RIGID_STAGE.SUBSTEP_START:
             self.substep()
 
     # ------------------------------------------------------------------------------------
@@ -3545,7 +3565,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         """
         if self._requires_grad:
             gs.raise_exception("Screw constraints are not supported yet when requires_grad is True.")
-        if (limit is not None or frictionloss > 0.0) and self._coupling._is_rigid_constraint_solved:
+        if (limit is not None or frictionloss > 0.0) and self._handover_stage == RIGID_STAGE.CONSTRAINT_ASSEMBLY:
             gs.raise_exception("The coupler does not support the limit and dry friction of screw constraints yet.")
         axis = np.asarray(axis, dtype=gs.np_float)
         axis_norm = np.linalg.norm(axis)

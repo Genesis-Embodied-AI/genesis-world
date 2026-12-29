@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from enum import auto
+from enum import IntEnum, auto
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
@@ -560,7 +560,25 @@ class FEMData(Data):
         )
 
 
+class FEM_STAGE(IntEnum):
+    """The stages of a substep at which the FEM solver can hand over to the coupler (see 'Coupler.resolve_handover')."""
+
+    SUBSTEP_START = 0
+    """The coupler simulates the FEM entities itself.
+
+    'Coupler.couple' writes the velocity of every vertex at the end of the substep (`vertices.vel_next`), which the
+    solver then advances the positions with.
+    """
+    FREE_SOLVE = 1
+    """The coupler solves the motion of the vertices from their momentum residual, starting from the predicted positions.
+
+    'Coupler.couple' writes the velocity of every vertex as for 'SUBSTEP_START'. The implicit solver alone has this stage,
+    the explicit one running its substep whole.
+    """
+
+
 class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
+    stage_cls = FEM_STAGE
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.FEM
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
@@ -902,12 +920,12 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
     def substep_pre_coupling(self) -> None:
         if not self.is_active:
             return
-        if self._coupling.is_fem_simulated:
+        if self._handover_stage == FEM_STAGE.SUBSTEP_START:
             return
         links_state = self._sim.rigid_solver.dyn_state.links
         if self._use_implicit_solver:
             kernel_init_pos_next_and_predicted(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
-            if self._coupling._is_fem_free_solve_skipped:
+            if self._handover_stage == FEM_STAGE.FREE_SOLVE:
                 kernel_precompute_material_data(self.fem_state, self.fem_info, self.fem_config)
             else:
                 solve_implicit(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
@@ -1076,8 +1094,11 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
         envs_idx : None | int | array_like, shape (M,), optional
             The indices of the environments to set. If None, all environments will be considered. Defaults to None.
         """
-        if not self._coupling.is_vertex_constraint_supported:
-            gs.raise_exception("Vertex constraints are not supported by the coupler of the scene.")
+        # Imported here to avoid a circular dependency, the couplers depending on the solvers
+        from genesis.engine.couplers import IPCCoupler
+
+        if isinstance(self._sim.coupler, IPCCoupler):
+            gs.raise_exception("Vertex constraints are not supported by the IPC coupler.")
 
         is_target_current = target_poss is None
         target_poss, verts_idx, envs_idx = self._sanitize_io_variables(

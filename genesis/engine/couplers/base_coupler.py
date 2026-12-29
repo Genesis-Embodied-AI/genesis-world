@@ -1,9 +1,10 @@
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
+from enum import IntEnum
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 import genesis as gs
-from genesis.engine.solvers.base_solver import CheckpointMixin, Coupling, ErrnoMixin
+from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
 from genesis.options.solvers import BaseCouplerOptions
 from genesis.repr_base import RBC
 from genesis.typing import IndexType
@@ -11,7 +12,7 @@ from genesis.utils.misc import BatchedMixin, BuildableMixin
 from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import Entity, EntityDescription
+    from genesis.engine.entities.base_entity import EntityDescription
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers.base_solver import Solver
 
@@ -28,8 +29,8 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
 
     A coupler class states the class of the options configuring it as its generic argument, such as
     ``class SAPCoupler(Coupler[SAPCouplerOptions])``. A scene given these options, or a subclass of them, as its
-    `coupler_options` creates the coupler, whether Genesis or an extension declares it. The class states what it does to
-    the solvers of a scene in 'resolve_coupling'.
+    `coupler_options` creates the coupler, whether Genesis or an extension declares it. It takes over part of the
+    substep of a solver through 'resolve_handover'.
 
     A coupler implements 'build' and 'couple'. It allocates its data as it builds, the error flags it registers with
     'ErrnoMixin.register_errors' included. A coupler whose whole state lives in the arrays 'data' yields sets
@@ -43,29 +44,30 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
         super().__init_subclass__(**kwargs)
         COUPLERS_MAP.record(cls, Coupler)
 
-    @classmethod
-    def resolve_coupling(
-        cls, options: BaseCouplerOptions, solvers_entities: "Mapping[type[Solver], Sequence[Entity]]"
-    ) -> Coupling:
-        """Return what the coupler does to the solvers of a scene, from its options and the entities of the scene.
+    @property
+    def is_active(self) -> bool:
+        """Whether the coupler acts on the entities of the scene, once it is built. True by default.
 
-        The simulator resolves it as the scene builds, and gives it to every solver before building any (see
-        'Solver.coupling'). By default, the coupler takes part in a scene with a single active solver, and coupling
-        forces act on the rigid links as soon as several solvers simulate entities.
+        The steps of a scene skip an inactive coupler when a single solver is active and advances its entities alone
+        (see 'Solver.is_standalone').
+        """
+        return True
 
-        Parameters
-        ----------
-        options : BaseCouplerOptions
-            The options of the coupler.
-        solvers_entities : Mapping[type[Solver], Sequence[Entity]]
-            The entities of the scene by the class of the solver simulating them, for every solver simulating any.
+    def resolve_handover(self) -> Mapping[type["Solver"], IntEnum]:
+        """Return the stage of its substep at which each solver hands over to the coupler.
+
+        Such a solver runs its substep up to that stage, 'couple' takes over the work the stage describes, then the
+        solver runs the rest of its substep. A solver declares its stages in its `stage_cls`, such as 'RIGID_STAGE' for
+        the rigid solver. The solvers left out run their substep whole, which is the case of all of them by default.
+
+        The simulator calls it as the scene builds, once every entity is added and before any solver builds.
 
         Returns
         -------
-        coupling : Coupling
-            What the coupler does to the solvers it couples.
+        handover : Mapping[type[Solver], IntEnum]
+            The stage by solver class, which applies to the subclasses of that class too.
         """
-        return Coupling(has_rigid_coupling_forces=len(solvers_entities) > 1)
+        return {}
 
     def check_entity(self, desc: "EntityDescription") -> None:
         """Raise if the coupler does not support an entity, as it is added to the scene.

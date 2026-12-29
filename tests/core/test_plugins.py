@@ -8,8 +8,8 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
-from genesis.engine.solvers import RigidSolver
-from genesis.engine.solvers.base_solver import Coupling, Solver
+from genesis.engine.solvers import RIGID_STAGE, FEMSolver, RigidSolver
+from genesis.engine.solvers.base_solver import Solver
 
 from ..utils.assertions import assert_allclose
 
@@ -22,7 +22,8 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
     SPEED = 0.5
     SLIP = 0.4
 
-    # The coupler of an extension carries the FEM vertices along x, the rigid solver simulating its entities as usual
+    # The coupler of an extension carries the FEM vertices along x, and bears the weight of the rigid entities from the
+    # first substep on, which it runs before the rigid solver
     package = f"coupler_plugin_{n_envs}"
     (tmp_path / package).mkdir()
     (tmp_path / package / "__init__.py").write_text(
@@ -59,7 +60,7 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
 
             import genesis as gs
             from genesis.engine.couplers import Coupler
-            from genesis.engine.solvers.base_solver import Coupling
+            from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
             from genesis.utils.data import ENVS, Data, DataKind, field
 
             from . import PackageConveyorOptions
@@ -74,9 +75,8 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
                     vel_next[i_v, i_b] = qd.Vector([speed, 0.0, 0.0], dt=gs.qd_float)
 
             class ConveyorCoupler(Coupler[ConveyorOptions]):
-                @classmethod
-                def resolve_coupling(cls, options, solvers_entities):
-                    return Coupling(is_fem_simulated=True)
+                def resolve_handover(self):
+                    return {FEMSolver: FEM_STAGE.SUBSTEP_START, RigidSolver: RIGID_STAGE.SUBSTEP_START}
 
                 def check_entity(self, desc):
                     if isinstance(desc.spec.material, SlippingElastic) and desc.spec.material.slip > 1.0:
@@ -95,6 +95,10 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
                             speed = speed * (1.0 - entity.material.slip)
                         vel_next = self.sim.fem_solver.fem_state.vertices.vel_next
                         kernel_carry(entity.v_start, entity.v_start + entity.n_vertices, speed, vel_next)
+                    rigid_solver = self.sim.rigid_solver
+                    for entity in rigid_solver.entities:
+                        lift = -entity.get_mass() * rigid_solver.get_gravity()[..., None, :]
+                        rigid_solver.apply_links_external_wrench(force=lift, links_idx=entity.base_link_idx)
 
             class PackageConveyorCoupler(ConveyorCoupler, Coupler[PackageConveyorOptions]):
                 pass
@@ -167,8 +171,7 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
         assert_allclose(verts_displacement, (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
         slipping_displacement = slipping_box.get_verts_pos() - slipping_verts_pos_init
         assert_allclose(slipping_displacement, ((1.0 - SLIP) * SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
-        # Semi-implicit Euler integration of the free fall
-        assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5 - 0.5 * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)), tol=tol)
+        assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5), tol=tol)
 
         with pytest.raises(gs.GenesisException, match="MissingCoupler"):
             gs.Scene(coupler_options=options.MissingOptions(), show_viewer=False)
@@ -235,9 +238,8 @@ def test_custom_coupler_constraint_solve(
         lift: float = 0.0
 
     class LiftCoupler(Coupler[LiftOptions]):
-        @classmethod
-        def resolve_coupling(cls, options, solvers_entities):
-            return Coupling(is_rigid_constraint_solve_deferred=True)
+        def resolve_handover(self):
+            return {RigidSolver: RIGID_STAGE.CONSTRAINT_SOLVE}
 
         def build(self, n_envs):
             super().build(n_envs)
@@ -255,6 +257,17 @@ def test_custom_coupler_constraint_solve(
                 constraint_state.qacc,
                 constraint_state.qfrc_constraint,
             )
+
+    class MisplacedOptions(gs.options.BaseCouplerOptions):
+        pass
+
+    class MisplacedCoupler(LiftCoupler, Coupler[MisplacedOptions]):
+        def resolve_handover(self):
+            return {FEMSolver: RIGID_STAGE.CONSTRAINT_SOLVE}
+
+    # A solver hands over at one of its own stages alone
+    with pytest.raises(gs.GenesisException, match="FEMSolver"):
+        gs.Scene(coupler_options=MisplacedOptions(), show_viewer=False).build()
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(

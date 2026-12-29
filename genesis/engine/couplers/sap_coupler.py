@@ -1,7 +1,7 @@
 import functools
 import math
 import textwrap
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from enum import auto
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -34,12 +34,14 @@ from genesis.engine.bvh import (
     kernel_build_bvh,
     kernel_build_instances_tree,
 )
-from genesis.engine.solvers.base_solver import ERROR_CODE, Coupling
+from genesis.engine.solvers.base_solver import ERROR_CODE
 from genesis.engine.solvers.fem_solver import (
     ELEMENTS,
+    FEM_STAGE,
     SURFACE_ELEMENTS,
     VERTICES,
     FEMInfo,
+    FEMSolver,
     FEMState,
     FEMVertexConstraints,
     func_accumulate_vertices,
@@ -70,6 +72,7 @@ from genesis.engine.solvers.rigid.data import (
     VertsInfo,
     VertsState,
 )
+from genesis.engine.solvers.rigid.rigid_solver import RIGID_STAGE, RigidSolver
 from genesis.options.solvers import SAPCouplerOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import (
@@ -92,7 +95,6 @@ from genesis.utils.misc import (
 from .base_coupler import Coupler
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import Entity
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers.base_solver import Solver
 
@@ -1295,17 +1297,10 @@ class SAPCoupler(Coupler[SAPCouplerOptions]):
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
 
-    @classmethod
-    def resolve_coupling(
-        cls, options: SAPCouplerOptions, solvers_entities: "Mapping[type[Solver], Sequence[Entity]]"
-    ) -> Coupling:
+    def resolve_handover(self) -> Mapping[type["Solver"], IntEnum]:
         # Every FEM vertex is solved from its momentum residual, which the quadratic energy of the models of the
         # implicit solver makes exact (see grad_ref in kernel_init_sap_solve)
-        return Coupling(
-            has_rigid_coupling_forces=len(solvers_entities) > 1,
-            _is_rigid_constraint_solved=True,
-            _is_fem_free_solve_skipped=True,
-        )
+        return {RigidSolver: RIGID_STAGE.CONSTRAINT_ASSEMBLY, FEMSolver: FEM_STAGE.FREE_SOLVE}
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- Initialization -----------------------------------
