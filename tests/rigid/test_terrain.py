@@ -101,18 +101,12 @@ def test_generation(geom_mode, show_viewer):
             color=(1.0, 0.0, 0.0, 1.0),
         ),
     )
-    # Spread objects across the entire field, clear of the gaps between the stepping stones that would swallow them
+    # Spread objects across the entire field, except over the gaps between the stepping stones that would swallow them
     obj_pos_1d = torch.linspace(OBJ_SIZE / 2, TERRAIN_SIZE - OBJ_SIZE / 2, NUM_OBJ_SQRT)
     obj_pos_init_rel = torch.cartesian_prod(*(obj_pos_1d,) * 2, torch.tensor((OBJ_HEIGHT_INIT,)))
-    cell_size = terrain_kwargs["cell_size"]
-    footprints_lo = np.floor((tensor_to_array(obj_pos_init_rel[:, :2]) - OBJ_SIZE) / cell_size).clip(min=0)
-    footprints_hi = np.ceil((tensor_to_array(obj_pos_init_rel[:, :2]) + OBJ_SIZE) / cell_size) + 1
-    is_over_gap = np.array(
-        [
-            (terrain_entity.heights[int(x_lo) : int(x_hi), int(y_lo) : int(y_hi)] < -1.0).any()
-            for (x_lo, y_lo), (x_hi, y_hi) in zip(footprints_lo, footprints_hi)
-        ]
-    )
+    cells_idx = np.floor(tensor_to_array(obj_pos_init_rel[:, :2]) / terrain_kwargs["cell_size"]).astype(gs.np_int)
+    cells_corners = [terrain_entity.heights[tuple((cells_idx + corner).T)] for corner in np.ndindex(2, 2)]
+    is_over_gap = np.min(cells_corners, axis=0) < -1.0
     assert is_over_gap.any()
     obj_pos_init_rel = obj_pos_init_rel[torch.from_numpy(~is_over_gap)]
     scene.build(n_envs=len(obj_pos_init_rel))
