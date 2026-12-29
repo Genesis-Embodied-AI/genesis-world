@@ -254,7 +254,7 @@ def _sanitize_sol_params(
 
 
 class RIGID_STAGE(IntEnum):
-    """The stages of a substep at which the rigid solver can hand over to the coupler (see 'Coupler.resolve_handover')."""
+    """The stages of a substep at which the rigid solver hands over to the coupler (see 'Coupler.resolve_handover')."""
 
     SUBSTEP_START = 0
     """The coupler runs first, and the solver then runs its substep whole."""
@@ -1133,8 +1133,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 gs.raise_exception("Noslip is not supported yet when requires_grad is True.")
             if self._options.enable_torsional_friction or self._options.enable_rolling_friction:
                 gs.raise_exception("Torsional and rolling friction are not supported yet when requires_grad is True.")
-            if self._handover_stage is not None:
-                gs.raise_exception("Handing over to the coupler is not supported yet when requires_grad is True.")
 
     def _create_data_manager(self):
         # We initialize data even if the solver is not active because the coupler needs arguments like
@@ -1706,6 +1704,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 kernel_forward_kinematics_links_geoms(
                     envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )
+            # The external wrench holds over one step. Reversing its clearing keeps the adjoint that the next steps left
+            # on it out of this one.
+            if (self._sim.cur_substep_global + 1) % self._substeps == 0:
+                self.clear_external_force()
         elif self._handover_stage == RIGID_STAGE.CONSTRAINT_ASSEMBLY:
             # The coupler's own solve replaces the constraint solve, so such a substep keeps its own launches.
             kernel_step_1(
@@ -1771,7 +1773,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         )
 
     def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
-        # The wrenches the other solvers summed exactly over this substep join the external wrench of the links
+        """Add the wrenches that another solver summed exactly to the external wrench of the links.
+
+        A solver or a coupler applying forces with `is_exact` calls it once it summed them (see
+        'func_add_external_wrench').
+        """
         if self._is_external_wrench_exact:
             if n_envs is None:
                 n_envs = self.n_envs_ - i_b_start
@@ -2040,6 +2046,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 self._finish_substep()
         elif self._handover_stage == RIGID_STAGE.SUBSTEP_START:
             self.substep()
+
+    @property
+    def is_differentiable(self) -> bool:
+        # The backward pass reverses the constraint solve of the solver, which the later stages leave to the coupler
+        return self._handover_stage in (None, RIGID_STAGE.SUBSTEP_START)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- state get/set -------------------------------------

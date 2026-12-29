@@ -170,3 +170,5 @@ class RigidMPMHybrid(BuildableMixin):
             self.mpm_solver.mpm_config,
             is_backward=False,
         )
+        if self.mpm_solver.mpm_config.is_deterministic:
+            self.rigid_solver.flush_external_wrenches()

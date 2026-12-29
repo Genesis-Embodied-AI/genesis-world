@@ -589,6 +589,11 @@ Please decrease the simulation timestep or adjust the material parameters."""
                 self._errno,
             )
 
+        # The forces summed exactly over the substep, by the coupling with the rigid geoms included, join the wrench of
+        # the links
+        if self.mpm_config.is_deterministic:
+            rigid_solver.flush_external_wrenches()
+
         # The particle constraints apply once the particles left the grid
         if self._is_constrained:
             kernel_apply_particle_constraints(

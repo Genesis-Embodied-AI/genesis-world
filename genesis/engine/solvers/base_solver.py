@@ -630,8 +630,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # then runs nothing else in a scene where it is the only active solver, unless the coupler is active in it (see
     # 'Coupler.is_active').
     is_standalone: ClassVar[bool] = False
-    # The enumeration of the stages of a substep at which the solver can hand over to the coupler, None if it always runs
-    # its substep whole (see 'Coupler.resolve_handover')
+    # The enumeration of the stages of a substep at which the solver can hand over to the coupler, None if it always
+    # runs its substep whole (see 'Coupler.resolve_handover')
     stage_cls: ClassVar[type[IntEnum] | None] = None
     # The entity spec class whose entities the solver simulates, which the simulator dispatches on
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
@@ -826,12 +826,6 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # The protocol a solver implements to take part in a differentiable scene. The simulator calls it on every active
     # solver alone, so a solver of any origin becomes differentiable by implementing it, and the defaults below fit a
     # solver holding no differentiable state.
-
-    def flush_external_wrenches(self) -> None:
-        """Apply the wrenches the other solvers exerted within the substep that is ending. Does nothing by default."""
-
-    def clear_external_force(self) -> None:
-        """Clear the forces applied for the duration of a step, once it is over. Does nothing by default."""
 
     @property
     def requires_grad(self) -> bool:

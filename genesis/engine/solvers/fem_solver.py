@@ -561,7 +561,7 @@ class FEMData(Data):
 
 
 class FEM_STAGE(IntEnum):
-    """The stages of a substep at which the FEM solver can hand over to the coupler (see 'Coupler.resolve_handover')."""
+    """The stages of a substep at which the FEM solver hands over to the coupler (see 'Coupler.resolve_handover')."""
 
     SUBSTEP_START = 0
     """The coupler simulates the FEM entities itself.
@@ -570,10 +570,10 @@ class FEM_STAGE(IntEnum):
     solver then advances the positions with.
     """
     FREE_SOLVE = 1
-    """The coupler solves the motion of the vertices from their momentum residual, starting from the predicted positions.
+    """The coupler solves the motion of the vertices from their momentum residual, given their predicted positions.
 
-    'Coupler.couple' writes the velocity of every vertex as for 'SUBSTEP_START'. The implicit solver alone has this stage,
-    the explicit one running its substep whole.
+    'Coupler.couple' writes the velocity of every vertex as for 'SUBSTEP_START'. The implicit solver alone has this
+    stage, the explicit one running its substep whole.
     """
 
 
