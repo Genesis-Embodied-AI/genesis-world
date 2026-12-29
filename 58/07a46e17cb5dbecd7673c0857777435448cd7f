@@ -1,0 +1,25 @@
+genesis/engine/materials/MPM/base.py
+  s_4b12fa100f1679::t_78c8b2e4a8258f 50
+genesis/engine/materials/MPM/elasto_plastic.py
+  s_4b12fa100f1679::t_b88e6740d2fbdf 30
+genesis/engine/materials/MPM/snow.py
+  s_4b12fa100f1679::t_9b31129852a1fe 1,3,9,36,44-45
+tests/particles/test_mpm.py
+  s_4b12fa100f1679::t_801c8988450420 238,251,254-255,277,371-372,379-388,396
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5807a46e17cb5dbecd7673c0857777435448cd7f",
+  "prompts": {},
+  "sessions": {
+    "s_4b12fa100f1679": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d311a5c9-4244-4a1e-8149-df3349f0efe2",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
