@@ -1,0 +1,23 @@
+tests/utils/mujoco_parity.py
+  s_2c23854b53b906::t_e30541e59fe2a9 739,743-744
+pyproject.toml
+  s_2c23854b53b906::t_bebc4c40387bc8 30,106-107
+tests/rigid/conftest.py
+  s_2c23854b53b906::t_aee9613b890780 263
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d1d71fea0a135c51229b7914d5ae46d7dea0fdbc",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
