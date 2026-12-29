@@ -959,8 +959,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
                 # The cooperative per-island solve stages one island's tile in shared memory, in size classes (see
                 # island_tile_cap_first in rigid/data.py): the last cap is the shared tile of the largest island that
-                # uses the dense factor, or the largest one where its dofs exceed it. An island holds at least one tree, so a class below the
-                # smallest tree never holds an island: the first cap starts at that tree.
+                # uses the dense factor, or the largest one where its dofs exceed it. An island holds at least one tree,
+                # so a class below the smallest tree never holds an island: the first cap starts at that tree.
                 island_tile_cap_last = min(
                     (size for size in shared_tile_sizes if size >= dense_island_dofs_max), default=shared_tile_sizes[-1]
                 )
