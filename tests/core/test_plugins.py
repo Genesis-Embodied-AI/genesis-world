@@ -285,13 +285,14 @@ def test_custom_solver(plugin_registries, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_custom_renderer(n_envs, plugin_registries, show_viewer, tol):
+def test_custom_renderer(n_envs, plugin_registries, tmp_path, show_viewer, tol, caplog):
     GRAVITY = 10.0
     DT = 0.01
     HEIGHT = 2.0
 
     class HeightOptions(gs.renderers.RendererOptions):
         scale: float
+        background: gs.surfaces.Surface | None = None
 
     # The color of every pixel is the height of the first entity of the environment, the rasterizer drawing the rest
     class HeightRenderer(Renderer[HeightOptions]):
@@ -313,6 +314,8 @@ def test_custom_renderer(n_envs, plugin_registries, show_viewer, tol):
                 images = images._replace(rgb=np.broadcast_to(color, (*height.shape, *camera.res[::-1], 3)))
             return images
 
+    hdr_path = tmp_path / "sky.hdr"
+    hdr_path.touch()
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=DT,
@@ -324,6 +327,12 @@ def test_custom_renderer(n_envs, plugin_registries, show_viewer, tol):
         ),
         renderer=HeightOptions(
             scale=100.0,
+            background=gs.surfaces.Default(
+                emissive_texture=gs.textures.ImageTexture(
+                    image_path=str(hdr_path),
+                    encoding="linear",
+                ),
+            ),
         ),
         show_viewer=show_viewer,
     )
@@ -357,6 +366,14 @@ def test_custom_renderer(n_envs, plugin_registries, show_viewer, tol):
     # A debug camera is drawn by the rasterizer
     debug_rgb, *_ = debug_camera.render()
     assert np.ptp(debug_rgb) > 10
+
+    # The options of the renderer travel with the scene, but for the texture of an HDR file, which no file can carry
+    with caplog.at_level("WARNING"):
+        scene.export(tmp_path / "renderer.gscene")
+    assert "emissive_texture" in caplog.text
+    restored = gs.Scene.load(tmp_path / "renderer.gscene", show_viewer=False)
+    assert isinstance(restored.visualizer.renderer, HeightRenderer)
+    assert restored.options.renderer.background.emissive_texture is None
 
     # A renderer that cannot render the environments apart requires a camera bound to one of them
     class SingleEnvOptions(HeightOptions):

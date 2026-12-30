@@ -927,9 +927,9 @@ class Scene(BuildableMixin, RBC):
             interaction: the markers, and each entity in its debug representation while the viewer shows it (see
             ``VisOptions.debug``). The Rasterizer renders it whatever the renderer of the scene, so that it records the
             simulation at any resolution and from any pose without interfering with what robots perceive from their
-            environment. It returns a single image of every rendered environment, laid out side by side, unless
-            ``VisOptions.split_envs`` is set. Its pose is then in the frame of the environment `env_idx`, the first
-            rendered one if None. Defaults to False.
+            environment. It returns a single image of every rendered environment, laid out side by side, its pose
+            being in the frame of the environment `env_idx`, the first rendered one if None. Given
+            ``VisOptions.split_envs``, it returns the same images as any other camera. Defaults to False.
         lens : gs.options.ThinLens | gs.options.FisheyeLens | None
             The lens of a pinhole camera, which makes it a thin-lens camera, or the calibrated lens of a fisheye camera,
             None for a sharp pinhole image or an equidistant fisheye. Defaults to None.
@@ -1931,8 +1931,7 @@ class Scene(BuildableMixin, RBC):
             for patch in entity.spec.patches
             if isinstance(patch.options, gs.options.VGeom) and patch.options.surface is not None
         ]
-        if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
-            surfaces.append(self.options.renderer.env_surface)
+        surfaces += [value for _, value in self.options.renderer if isinstance(value, gs.surfaces.Surface)]
         surfaces += [
             sensor.options.env_surface
             for sensor in self.sensors
