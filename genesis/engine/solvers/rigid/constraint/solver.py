@@ -6055,36 +6055,38 @@ def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
         return _func_disc_cost_diff_along_alpha(rows_jv, alpha, cone, rigid_config)
     CENTERED = qd.static(rigid_config.use_convex_tree_cone)
     trial = cone.jaref + alpha * rows_jv
-    zone0, _, T0 = _func_cone_zone(cone.jaref, cone, rigid_config)
-    zone, _, T = _func_cone_zone(trial, cone, rigid_config)
+    zone0, N0, T0 = _func_cone_zone(cone.jaref, cone, rigid_config)
+    zone, N, T = _func_cone_zone(trial, cone, rigid_config)
     if qd.static(CENTERED):
         if alpha == 0.0:
-            zone, T = zone0, T0
+            zone, N, T = zone0, N0, T0
     cost = gs.qd_float(0.0)
     dcost = gs.qd_float(0.0)
     d2cost = gs.qd_float(0.0)
-    cost0 = gs.qd_float(0.0)
-    dcost0 = gs.qd_float(0.0)
-    # A sticking contact has a diagonal Hessian.
-    if zone == 1 or zone0 == 1:
-        if zone == 1:
-            d2cost = rows_jv.dot(cone.efc_D * rows_jv)
-        if zone == zone0:
-            dcost = d2cost * alpha
-            cost = 0.5 * dcost * alpha
-            if qd.static(not CENTERED):
-                dcost0 = rows_jv.dot(cone.efc_D * cone.jaref)
-                dcost = dcost + dcost0
-                cost = cost + alpha * dcost0
-        elif zone == 1:
-            force = cone.efc_D * trial
-            cost = 0.5 * force.dot(trial)
-            dcost = force.dot(rows_jv)
-        else:
-            force0 = cone.efc_D * cone.jaref
-            cost0 = 0.5 * force0.dot(cone.jaref)
-            dcost0 = force0.dot(rows_jv)
-
+    # The sticking Hessian is diagonal. Two sticking states give the difference exactly.
+    if zone == 1:
+        d2cost = rows_jv.dot(cone.efc_D * rows_jv)
+    if zone == 1 and zone0 == 1:
+        dcost = d2cost * alpha
+        cost = 0.5 * dcost * alpha
+        if qd.static(not CENTERED):
+            dcost0 = rows_jv.dot(cone.efc_D * cone.jaref)
+            dcost = dcost + dcost0
+            cost = cost + alpha * dcost0
+    elif zone == 1 or zone0 == 1:
+        if qd.static(not CENTERED) or zone == 0 or zone0 == 0:
+            if zone == 1:
+                force = cone.efc_D * trial
+                cost = 0.5 * force.dot(trial)
+                dcost = force.dot(rows_jv)
+            else:
+                force0 = cone.efc_D * cone.jaref
+                cost0 = 0.5 * force0.dot(cone.jaref)
+                dcost0 = force0.dot(rows_jv)
+                cost = -cost0
+                if qd.static(CENTERED):
+                    cost = cost - alpha * dcost0
+                    dcost = -dcost0
     if zone == 2 or zone0 == 2:
         friction = cone.friction[1 : rows_jv.n]
         y0 = friction * cone.jaref[1 : rows_jv.n]
@@ -6093,36 +6095,53 @@ def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
         u = rows_jv[0]
         d = cone.efc_D[0] / (1.0 + cone.mu**2)
         gap0 = T0 - cone.jaref[0]
+        gap = T - trial[0]
+        beta = v.dot(y0 + y) / (T0 + T)
         if zone == 2:
-            gap = T - trial[0]
             unit = y / T
             speed = v.dot(unit)
             projected = v - speed * unit
             d2cost = d * ((u - speed) ** 2 + (qd.sqrt(gap / T) * projected).norm_sqr())
-            dcost = d * gap * (speed - u)
-            if zone0 == 2:
-                # beta is (T - T0) / alpha. The derivative of the unit direction over
-                # this chord is (v - beta * near) / span, with span the larger norm.
-                beta = v.dot(y0 + y) / (T0 + T)
-                if qd.static(CENTERED):
-                    near = y0 / T0 if T0 <= T else unit
-                    span = qd.max(T0, T)
-                    turn = (v - beta * near) / span
-                    bend = gap0 * turn.norm_sqr()
-                    cost = 0.5 * d * alpha**2 * ((beta - u) ** 2 + T * bend)
-                    dcost = d * alpha * ((beta - u) * (speed - u) + 0.5 * (T0 + T) * bend)
-                else:
+            if qd.static(not CENTERED):
+                dcost = d * gap * (speed - u)
+                if zone0 == 2:
                     cost = 0.5 * d * alpha * (beta - u) * (gap0 + gap)
-            else:
-                cost = 0.5 * d * gap**2
-        else:
-            cost0 = 0.5 * d * gap0**2
-            dcost0 = d * gap0 * (v.dot(y0 / T0) - u)
-    if zone != zone0:
-        cost = cost - cost0
+                else:
+                    cost = cost + 0.5 * d * gap**2
+        elif qd.static(not CENTERED):
+            cost = cost - 0.5 * d * gap0**2
         if qd.static(CENTERED):
-            cost = cost - alpha * dcost0
-            dcost = dcost - dcost0
+            # In units of d/2 the cost is max(T-x, 0)^2 + min(T/mu + mu*x, 0)^2.
+            # Along the chord of the norm, beta = (T-T0)/alpha. For each square active over a
+            # fraction t of the chord, its integrated curvature has weight t. Integrating again
+            # gives t^2 on entry and 2t-t^2 on exit. This avoids differencing two large costs.
+            value = gs.qd_float(0.0)
+            slope = gs.qd_float(0.0)
+            for i in qd.static(range(2)):
+                start, end = gap0, gap
+                rate = beta - u
+                if qd.static(i == 1):
+                    start, end = -T0 - cone.mu * N0, -T - cone.mu * N
+                    rate = beta / cone.mu + cone.mu * u
+                if qd.max(start, end) > 0.0:
+                    t = gs.qd_float(1.0)
+                    if qd.min(start, end) < 0.0:
+                        t = qd.max(start, end) / qd.abs(end - start)
+                    active = t * rate**2
+                    value = value + active * (t if start <= 0.0 else 2.0 - t)
+                    slope = slope + active
+            if T0 > 0.0 and T > 0.0:
+                # The chord misses the rotation of the tangent. The norm remainder is
+                # T |unit - unit0|^2 / 2. Symmetrizing the remainder gives the derivative.
+                near = y0 / T0 if T0 <= T else y / T
+                turn = (qd.min(T0, T) / qd.max(T0, T)) * (v - beta * near).norm_sqr()
+                stick = 1.0 + 1.0 / cone.mu**2
+                radial0 = stick if zone0 == 1 else (gap0 / T0 if zone0 == 2 else 0.0)
+                radial = stick if zone == 1 else (gap / T if zone == 2 else 0.0)
+                value = value + radial0 * turn
+                slope = slope + 0.5 * (radial0 + radial) * turn
+            cost = 0.5 * d * alpha**2 * value
+            dcost = d * alpha * slope
     return cost, dcost, d2cost
 
 

@@ -193,6 +193,9 @@ def func_row_alpha_terms(
 ):
     """The (const, linear, quad) coefficient triple of one constraint row at each pending candidate step.
 
+    For convex tree cones the triple is centered at the candidate itself, so c0 and c1 hold the change
+    in cost and its derivative there. Other solvers center the quadratic at zero.
+
     The triples are taken at the first n_alphas candidates of alphas, in the shifted convention cost(alpha) - cost(0)
     (see ls_improvement in IslandSolve, constraint/data.py): an equality row contributes nothing (its terms sit in the
     initialization sums), an elliptic cone contributes through its head row only. For a tree solve
@@ -257,8 +260,14 @@ def func_row_alpha_terms(
                     cost_diff, dcost, d2cost = constraint_solver._func_cone_cost_diff_along_alpha(
                         rows_jv, alpha_i, cone, rigid_config
                     )
-                    terms.c0[i] = cost_diff - dcost * alpha_i + 0.5 * d2cost * alpha_i**2
-                    terms.c1[i] = dcost - d2cost * alpha_i
+                    if qd.static(rigid_config.use_convex_tree_cone):
+                        # Keep the actual value and slope. Reconstructing them from coefficients
+                        # at zero can erase a small decrease on entry into the stiff sticking zone.
+                        terms.c0[i] = cost_diff
+                        terms.c1[i] = dcost
+                    else:
+                        terms.c0[i] = cost_diff - dcost * alpha_i + 0.5 * d2cost * alpha_i**2
+                        terms.c1[i] = dcost - d2cost * alpha_i
                     terms.c2[i] = 0.5 * d2cost
             if qd.static(rigid_config.enable_signorini_contact):
                 kinks = func_cone_head_kinks(n_alphas, rows_jv, alphas, cone, rigid_config)
@@ -304,6 +313,9 @@ def func_row_alpha_terms(
         for i in qd.static(range(3)):
             if i < n_alphas and i_row >= ne and not is_centered_cone:
                 terms.c1[i] = terms.c1[i] + jv_force
+                if qd.static(rigid_config.use_convex_tree_cone):
+                    terms.c0[i] = terms.c0[i] + alphas[i] * (terms.c1[i] + alphas[i] * terms.c2[i])
+                    terms.c1[i] = terms.c1[i] + 2.0 * alphas[i] * terms.c2[i]
     return terms, kinks
 
 
@@ -581,11 +593,15 @@ def func_ls_state_advance(
     d2costs = qd.Vector.zero(gs.qd_float, 3)
     for i in qd.static(range(3)):
         alpha_i = ls.alphas[i]
-        coef_1 = ls.base_1 + sums_alphas.c1[i]
         coef_2 = ls.base_2 + sums_alphas.c2[i]
-        costs[i] = alpha_i**2 * coef_2 + alpha_i * coef_1 + sums_alphas.c0[i]
-        dcosts[i] = 2.0 * alpha_i * coef_2 + coef_1
         d2costs[i] = 2.0 * coef_2
+        if qd.static(rigid_config.use_convex_tree_cone):
+            costs[i] = alpha_i * (ls.base_1 + alpha_i * ls.base_2) + sums_alphas.c0[i]
+            dcosts[i] = 2.0 * alpha_i * ls.base_2 + ls.base_1 + sums_alphas.c1[i]
+        else:
+            coef_1 = ls.base_1 + sums_alphas.c1[i]
+            costs[i] = alpha_i**2 * coef_2 + alpha_i * coef_1 + sums_alphas.c0[i]
+            dcosts[i] = 2.0 * alpha_i * coef_2 + coef_1
         if d2costs[i] <= 0.0:
             d2costs[i] = EPS
     ls.n_ls_iters = ls.n_ls_iters + ls.n_alphas
