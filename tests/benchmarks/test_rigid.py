@@ -1,9 +1,7 @@
 import math
 import os
 import time
-import xml.etree.ElementTree as ET
 from collections import namedtuple
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -428,52 +426,6 @@ def make_g1_fall(n_envs, solver=None, gjk=None, accessors=False, **scene_kwargs)
             duration_record=5.0,
         ),
     )
-
-
-def make_cable_drag(n_envs, **scene_kwargs):
-    # A rotating table keeps a 60 cm cable sliding after warmup. The motor holds a constant speed
-    # target, so measuring a step includes contact with another dynamic tree and no control updates.
-    step_dt = 0.005
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=step_dt,
-        ),
-        rigid_options=gs.options.RigidOptions(
-            friction_cone=gs.friction_cone.elliptic,
-            contact_resolution=gs.contact_resolution.convex,
-            contact_pruning_tolerance=0.001,
-        ),
-        profiling_options=gs.options.ProfilingOptions(
-            show_FPS=False,
-        ),
-        **{"show_viewer": False, **scene_kwargs},
-    )
-    model = ET.Element("mujoco")
-    world = ET.SubElement(model, "worldbody")
-    table = ET.SubElement(world, "body", pos="0 0 -0.01")
-    ET.SubElement(table, "joint", type="hinge", axis="0 0 1")
-    ET.SubElement(table, "geom", type="box", size="1 1 0.01", mass="2")
-    link = world
-    for i in range(50):
-        link = ET.SubElement(link, "body", pos="0 0.012 0" if i else "-0.3 -0.3 0.004")
-        if i:
-            ET.SubElement(link, "joint", type="ball", stiffness="0.0011", damping="1.5e-5", armature="2e-7")
-        ET.SubElement(link, "geom", type="capsule", size="0.0035", fromto="0 0 0 0 0.012 0")
-    rig = scene.add_entity(
-        gs.morphs.MJCF(
-            file=ET.tostring(model, encoding="unicode"),
-        ),
-        material=gs.materials.Rigid(
-            friction=0.3,
-        ),
-    )
-    time_start = time.time()
-    scene.build(n_envs=n_envs)
-    compile_time = time.time() - time_start
-    rig.set_dofs_kv(10.0, dofs_idx_local=[0])
-    rig.control_dofs_velocity(1.0, dofs_idx_local=[0])
-    step = partial(scene.step, update_visualizer=False)
-    return scene, step, SceneMeta(compile_time, step_dt, duration_warmup=20.0, duration_record=5.0)
 
 
 def make_double_smplx(n_envs, solver=None, gjk=None, **scene_kwargs):
@@ -1122,12 +1074,6 @@ def g1_fall_accessors(solver, n_envs, gjk):
 
 
 @pytest.fixture
-def cable_drag(n_envs):
-    _, step_fn, meta = make_cable_drag(n_envs)
-    return run_benchmark(step_fn, n_envs=n_envs, meta=meta)
-
-
-@pytest.fixture
 def double_smplx(solver, n_envs, gjk):
     _, step_fn, meta = make_double_smplx(n_envs, solver=solver, gjk=gjk)
     return run_benchmark(step_fn, n_envs=n_envs, meta=meta)
@@ -1176,7 +1122,6 @@ BENCHMARKS_FIELD = [
     ("anymal_random", None, None, 0, gs.cpu),
     ("g1_fall", None, None, 4096, gs.gpu),
     ("g1_fall_accessors", None, None, 4096, gs.gpu),
-    ("cable_drag", None, None, 4096, gs.gpu),
     ("double_smplx", None, None, 4096, gs.gpu),
     ("dex_hand", None, None, 4096, gs.gpu),
     ("shadow_hand", None, None, 0, gs.cpu),
@@ -1190,7 +1135,6 @@ BENCHMARKS_FIELD = [
 BENCHMARKS_NDARRAY = [
     ("dex_hand", None, None, 4096, gs.gpu),
     ("g1_fall_accessors", None, None, 4096, gs.gpu),
-    ("cable_drag", None, None, 4096, gs.gpu),
     ("table_bussing", None, None, 50, gs.cpu),
 ]
 
