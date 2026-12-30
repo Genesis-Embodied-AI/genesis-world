@@ -20,7 +20,7 @@ class Camera(BuildableMixin, RBC):
     """
     A camera which can be used to render RGB, depth, and segmentation images.
 
-    Supports either rasterizer or raytracer for rendering, specified by `scene.renderer`.
+    The renderer of the scene renders it, specified by `scene.renderer`.
 
     Parameters
     ----------
@@ -40,17 +40,10 @@ class Camera(BuildableMixin, RBC):
         The up vector of the camera, defining its orientation, specified as (x, y, z).
     fov : float
         The vertical field of view of the camera in degrees.
-    lens : genesis.options.ThinLens | None
-        The lens of a pinhole camera, which makes it a thin-lens camera blurring what lies away from its focus distance,
-        None for a sharp image.
+    lens : genesis.options.FisheyeLens | None
+        The calibrated lens of a fisheye camera, None for an equidistant fisheye.
     GUI : bool
         Whether to display the camera's rendered image in a separate GUI window.
-    spp : int, optional
-        Samples per pixel. Only available when using the RayTracer renderer. Defaults to 256.
-    denoise : bool
-        Whether to denoise the camera's rendered image. Only available when using the RayTracer renderer.
-        Defaults to True.  If OptiX denoiser is not available on your platform, consider enabling the OIDN denoiser
-        option when building RayTracer.
     near : float
         Distance from camera center to near plane in meters.
         Only available when using rasterizer in Rasterizer and BatchRender renderer. Defaults to 0.05.
@@ -81,8 +74,6 @@ class Camera(BuildableMixin, RBC):
         fov=30,
         lens=None,
         GUI=False,
-        spp=256,
-        denoise=True,
         near=0.05,
         far=100.0,
         transform=None,
@@ -91,13 +82,11 @@ class Camera(BuildableMixin, RBC):
     ):
         self._idx = idx
         self._uid = gs.UID()
-        self._model = "thinlens" if isinstance(lens, gs.options.ThinLens) else model
+        self._model = model
         self._res = res
         self._fov = fov
         self._lens = lens
         self._GUI = GUI
-        self._spp = spp
-        self._denoise = denoise
         self._near = near
         self._far = far
         # The pose is kept in double precision whatever the precision of the simulation, so that the rendered view does
@@ -138,14 +127,12 @@ class Camera(BuildableMixin, RBC):
 
         if model not in ("pinhole", "fisheye"):
             gs.raise_exception(f"Invalid camera model: {model}")
-        if isinstance(lens, gs.options.ThinLens) and model != "pinhole":
-            gs.raise_exception("A thin lens applies to the pinhole camera model alone.")
-        if isinstance(lens, gs.options.FisheyeLens) and model != "fisheye":
+        if lens is not None and model != "fisheye":
             gs.raise_exception("A fisheye lens applies to the fisheye camera model alone.")
 
         # The field of view of a calibrated fisheye lens spans the shorter side of the image through its principal
         # point, as that of an equidistant fisheye spans the circle inscribed in the image
-        if isinstance(lens, gs.options.FisheyeLens):
+        if lens is not None:
             (fx, _, cx), (_, fy, cy), _ = lens.intrinsics
             width, height = res
             edges_pixel = ((cx, 0.0), (cx, height)) if height <= width else ((0.0, cy), (width, cy))
@@ -155,11 +142,6 @@ class Camera(BuildableMixin, RBC):
         # A fisheye camera without calibration is equidistant
         if model == "fisheye" and lens is None:
             self._lens = gs.options.FisheyeLens.equidistant(res, fov)
-
-        # A thin lens focuses on the point the camera looks at unless it states its focus distance
-        if isinstance(lens, gs.options.ThinLens) and lens.focus_dist is None:
-            focus_dist = float(np.linalg.norm(np.subtract(lookat, pos)))
-            self._lens = lens.model_copy(update=dict(focus_dist=focus_dist))
 
     @gs.assert_unbuilt
     def build(self):
@@ -213,9 +195,6 @@ class Camera(BuildableMixin, RBC):
             self.follow_entity(
                 self._followed_entity, self._follow_fixed_axis, self._follow_smoothing, self._follow_fix_orientation
             )
-
-        # FIXME: For some reason, it is necessary to update the camera twice with the raytracer
-        self._renderer.update_camera(self)
 
     def destroy(self):
         # Finalizing here is what makes stopping a recording explicitly optional: a camera going away still leaves a
@@ -859,7 +838,7 @@ class Camera(BuildableMixin, RBC):
 
     @property
     def model(self):
-        """The camera model: `pinhole`, `thinlens` or `fisheye`."""
+        """The camera model: `pinhole` or `fisheye`."""
         return self._model
 
     @property
@@ -873,28 +852,9 @@ class Camera(BuildableMixin, RBC):
         return self._fov
 
     @property
-    def lens(self) -> "gs.options.ThinLens | gs.options.FisheyeLens | None":
-        """The lens of a thin-lens camera, its focus distance resolved, or of a fisheye camera, equidistant without
-        calibration, None for a pinhole camera."""
+    def lens(self) -> "gs.options.FisheyeLens | None":
+        """The lens of a fisheye camera, equidistant without calibration, None for a pinhole camera."""
         return self._lens
-
-    @property
-    def aperture(self) -> float | None:
-        """Deprecated: use 'lens'. The f-number of the lens of a thin-lens camera, None for another camera."""
-        gs.logger.warning("'Camera.aperture' is deprecated. Use 'Camera.lens' instead.")
-        return self._lens.aperture if isinstance(self._lens, gs.options.ThinLens) else None
-
-    @property
-    def focal_len(self) -> float | None:
-        """Deprecated: use 'lens'. The focal length of the lens of a thin-lens camera, None for another camera."""
-        gs.logger.warning("'Camera.focal_len' is deprecated. Use 'Camera.lens' instead.")
-        return self._lens.focal_len if isinstance(self._lens, gs.options.ThinLens) else None
-
-    @property
-    def focus_dist(self) -> float | None:
-        """Deprecated: use 'lens'. The focus distance of the lens of a thin-lens camera, None for another camera."""
-        gs.logger.warning("'Camera.focus_dist' is deprecated. Use 'Camera.lens' instead.")
-        return self._lens.focus_dist if isinstance(self._lens, gs.options.ThinLens) else None
 
     @property
     def GUI(self):
@@ -904,16 +864,6 @@ class Camera(BuildableMixin, RBC):
     @GUI.setter
     def GUI(self, value):
         self._GUI = value
-
-    @property
-    def spp(self):
-        """Samples per pixel of the camera."""
-        return self._spp
-
-    @property
-    def denoise(self):
-        """Whether the camera will denoise the rendered image in raytracer."""
-        return self._denoise
 
     @property
     def near(self):

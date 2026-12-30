@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 
-from ..conftest import SKIP_NO_LUISA, SKIP_NO_MADRONA, lazy_imports
+from ..conftest import SKIP_NO_MADRONA, lazy_imports
 
 # Imported on first use (see pytest_sessionstart in tests/conftest.py)
 with lazy_imports():
@@ -18,9 +18,8 @@ with lazy_imports():
 
 class RENDERER_TYPE(enum.IntEnum):
     RASTERIZER = 0
-    RAYTRACER = 1
-    BATCHRENDER_RASTERIZER = 2
-    BATCHRENDER_RAYTRACER = 3
+    BATCHRENDER_RASTERIZER = 1
+    BATCHRENDER_RAYTRACER = 2
 
 
 @pytest.fixture(scope="function")
@@ -34,19 +33,6 @@ def renderer_type():
 def renderer(renderer_type):
     if renderer_type == RENDERER_TYPE.RASTERIZER:
         return gs.renderers.Rasterizer()
-    if renderer_type == RENDERER_TYPE.RAYTRACER:
-        return gs.renderers.RayTracer(
-            env_surface=gs.surfaces.Emission(
-                emissive_texture=gs.textures.ImageTexture(
-                    image_path="textures/indoor_bright.png",
-                ),
-            ),
-            env_radius=15.0,
-            env_euler=(0, 0, 180),
-            lights=[
-                {"pos": (0.0, 0.0, 10.0), "radius": 3.0, "color": (15.0, 15.0, 15.0)},
-            ],
-        )
     return gs.renderers.BatchRenderer(
         use_rasterizer=renderer_type == RENDERER_TYPE.BATCHRENDER_RASTERIZER,
     )
@@ -56,9 +42,6 @@ def renderer(renderer_type):
 def backend(pytestconfig, renderer_type):
     if renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER):
         return gs.cuda
-
-    if renderer_type == RENDERER_TYPE.RAYTRACER:
-        return gs.gpu
 
     backend = pytestconfig.getoption("--backend") or gs.cpu
     if isinstance(backend, str):
@@ -71,10 +54,6 @@ def skip_if_not_installed(renderer_type):
     if renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER):
         if find_spec("gs_madrona") is None:
             pytest.skip(SKIP_NO_MADRONA)
-    if renderer_type == RENDERER_TYPE.RAYTRACER:
-        # LuisaRenderPy is found through the path that genesis appends as it is imported, which the test module has done
-        if find_spec("LuisaRenderPy") is None:
-            pytest.skip(SKIP_NO_LUISA)
 
 
 @pytest.fixture(scope="session")

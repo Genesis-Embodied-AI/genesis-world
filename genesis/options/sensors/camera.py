@@ -1,5 +1,5 @@
 """
-Camera sensor options for Rasterizer, Raytracer, and Batch Renderer backends.
+Camera sensor options for Rasterizer and Batch Renderer backends.
 """
 
 from typing import TYPE_CHECKING, Any, Literal
@@ -10,20 +10,17 @@ import genesis as gs
 from genesis.typing import (
     Matrix4x4Type,
     PositiveFloat,
-    PositiveInt,
     PositiveVec2IType,
-    UnitVec4FType,
     ValidFloat,
     Vec3FType,
 )
 
-from ..surfaces import Surface
 from ..vis import FisheyeLens
 from .options import KinematicSensorOptionsMixin
 
 if TYPE_CHECKING:
     from genesis.engine.sensors.base_sensor import Sensor
-    from genesis.engine.sensors.camera import BatchRendererCameraSensor, RasterizerCameraSensor, RaytracerCameraSensor
+    from genesis.engine.sensors.camera import BatchRendererCameraSensor, RasterizerCameraSensor
 
 
 class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
@@ -113,54 +110,6 @@ class RasterizerCameraOptions(BaseCameraOptions["RasterizerCameraSensor"]):
             gs.raise_exception(f"The field of view of a pinhole camera must be below 180 degrees, got {self.fov}.")
 
 
-class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
-    """
-    Options for Raytracer camera sensor (LuisaRender path tracing).
-
-    Parameters
-    ----------
-    model : str
-        Camera model: "pinhole" or "thinlens". Default is "pinhole".
-    spp : int
-        Samples per pixel for path tracing. Default is 256.
-    denoise : bool
-        Whether to apply denoising. Default is False.
-    aperture : float
-        The f-number of the lens of a thin-lens camera: its focal length over the diameter of its opening. A smaller
-        f-number widens the opening and blurs more what lies away from the focus distance. Default is 2.8.
-    focal_len : float
-        The focal length of the lens of a thin-lens camera in meters. At the same f-number, a longer focal length
-        widens the opening and blurs more what lies away from the focus distance, while `fov` alone sets what the
-        camera sees. Default is 0.05.
-    focus_dist : float
-        Focus distance in meters for thinlens camera. Default is 3.0.
-    env_surface : gs.surfaces.Surface | None
-        Environment surface for skybox. Default is None.
-    env_radius : float
-        Environment sphere radius. Default is 15.0.
-    env_pos : tuple[float, float, float]
-        Environment sphere position. Default is (0, 0, 0).
-    env_quat : tuple[float, float, float, float]
-        Environment sphere quaternion (w, x, y, z). Default is (1, 0, 0, 0).
-    """
-
-    model: Literal["pinhole", "thinlens"] = "pinhole"
-    spp: PositiveInt = 256
-    denoise: StrictBool = False
-    aperture: PositiveFloat = 2.8
-    focal_len: PositiveFloat = 0.05
-    focus_dist: PositiveFloat = 3.0
-    env_surface: Surface | None = None
-    env_radius: PositiveFloat = 15.0
-    env_pos: Vec3FType = (0.0, 0.0, 0.0)
-    env_quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
-
-    def model_post_init(self, context: Any) -> None:
-        super().model_post_init(context)
-        if self.env_surface is not None:
-            self.env_surface.update_texture()
-
-
 class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"]):
     """
     Options for Batch Renderer camera sensor (Madrona GPU batch rendering).
@@ -173,7 +122,7 @@ class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"])
         Whether to use rasterizer mode. Default is True.
     """
 
-    model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
+    model: Literal["pinhole", "fisheye"] = "pinhole"
     near: PositiveFloat = 0.01
     far: PositiveFloat = 100.0
     use_rasterizer: StrictBool = True

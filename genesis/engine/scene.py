@@ -5,7 +5,6 @@ import io
 import json
 import math
 import os
-import sys
 import weakref
 import zipfile
 from collections import Counter
@@ -55,7 +54,6 @@ from genesis.options import (
     SceneOptions,
     SimOptions,
     SPHOptions,
-    ThinLens,
     ViewerOptions,
     VisOptions,
 )
@@ -64,7 +62,7 @@ from genesis.options.lights import DEFAULT_LIGHT, LightOptions
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
-from genesis.options.sensors import KinematicSensorOptionsMixin, RaytracerCameraOptions
+from genesis.options.sensors import KinematicSensorOptionsMixin
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -588,47 +586,6 @@ class Scene(BuildableMixin, RBC):
                 for entity_morph in entity_morphs
             ]
 
-    @gs.assert_unbuilt
-    def add_mesh_light(
-        self,
-        morph: Morph | None = None,
-        color: "np.typing.ArrayLike | None" = (1.0, 1.0, 1.0, 1.0),
-        intensity: float = 20.0,
-        revert_dir: bool | None = False,
-        double_sided: bool | None = False,
-        cutoff: float | None = 180.0,
-    ):
-        """
-        Add a mesh light to the scene. Only supported by RayTracer.
-
-        Parameters
-        ----------
-        morph : gs.morphs.Morph
-            The morph of the light. Must be an instance of `gs.morphs.Primitive` or `gs.morphs.Mesh`.
-        color : tuple of float, shape (3,)
-            The color of the light, specified as (r, g, b).
-        intensity : float
-            The intensity of the light.
-        revert_dir : bool
-            Whether to revert the direction of the light. If True, the light will be emitted towards the mesh's inside.
-        double_sided : bool
-            Whether to emit light from both sides of surface.
-        cutoff : float
-            The cutoff angle of the light in degrees. Range: [0.0, 180.0].
-        """
-        if not isinstance(self.options.renderer, gs.renderers.RayTracer):
-            gs.raise_exception(
-                "This method is only supported by RayTracer. Please use 'add_light' when using BatchRenderer."
-            )
-
-        if not isinstance(morph, (gs.morphs.Primitive, gs.morphs.Mesh)):
-            gs.raise_exception("Light morph only supports `gs.morphs.Primitive` or `gs.morphs.Mesh`.")
-        meshes = gs.Mesh.from_morph_surface(morph, gs.surfaces.Plastic(smooth=False))
-        for mesh in meshes:
-            self._visualizer.renderer.add_mesh_light(
-                mesh, color, intensity, morph.pos, morph.quat, revert_dir, double_sided, cutoff
-            )
-
     @overload
     def add_light(self, options: LightOptions) -> Light: ...
 
@@ -707,12 +664,6 @@ class Scene(BuildableMixin, RBC):
 
         if len(args) + len(kwargs) > 1:
             gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
-        if isinstance(self.options.renderer, gs.renderers.RayTracer):
-            gs.logger.warning(
-                "The interactive viewer, the debug cameras and the rasterizer camera sensors draw the lights of "
-                "'scene.add_light(options)', and the RayTracer cameras ignore them. Use 'scene.add_mesh_light' with "
-                "RayTracer."
-            )
         light = self._lights.add(LightDescription(options))
         self._desc.lights.append(light.desc)
         return light
@@ -857,7 +808,7 @@ class Scene(BuildableMixin, RBC):
         aperture=None,
         focus_dist=None,
         GUI=False,
-        spp=256,
+        spp=None,
         denoise=None,
         near=0.1,
         far=20.0,
@@ -869,22 +820,19 @@ class Scene(BuildableMixin, RBC):
         Add a camera to the scene.
 
         The camera model can be either 'pinhole' or 'fisheye':
-        - The 'pinhole' model is a simple camera model that captures light rays from a single point in space. Given a
-          `lens`, it becomes a thin-lens camera simulating a lens of finite aperture, which blurs what lies away from
-          its focus distance (depth of field). A lens is only supported by the Raytracer.
+        - The 'pinhole' model is a simple camera model that captures light rays from a single point in space.
         - The 'fisheye' model simulates a fisheye lens, whose wide view may span more than the half space in front of
           the camera. Given a `lens` (gs.options.FisheyeLens), it follows the calibration of a real camera, its
           intrinsics and its distortion in the Kannala-Brandt model of OpenCV. Without lens, it is an equidistant
           projection, the circle inscribed in the image spanning `fov`. Its depth image holds the distance of each
           pixel to the camera along its ray. The Rasterizer renders the faces of a cube map around the camera that the
           image reaches, up to six passes of the scene per image, and resamples them. The BatchRenderer renders an
-          equidistant fisheye alone, and the RayTracer renders none.
+          equidistant fisheye alone.
 
         Parameters
         ----------
         model : str | None
             The projection of the camera: 'pinhole' or 'fisheye', None for that of its `lens`, pinhole without lens.
-            Deprecated: 'thinlens' stands for a pinhole camera with a `lens`.
         res : tuple of int, shape (2,)
             The resolution of the camera, specified as a tuple (width, height).
         pos : tuple of float, shape (3,)
@@ -896,18 +844,8 @@ class Scene(BuildableMixin, RBC):
         fov : float | None
             The vertical field of view of the camera in degrees, or for a fisheye camera the angle that the circle
             inscribed in its image spans. A calibrated fisheye lens gives it. None for 30 degrees otherwise.
-        aperture : float | None
-            Deprecated: use `lens`. The f-number of the lens of a 'thinlens' camera, 2.0 if None.
-        focus_dist : float | None
-            Deprecated: use `lens`. The focus distance of the lens of a 'thinlens' camera.
         GUI : bool
             Whether to display the camera's rendered image in a separate GUI window.
-        spp : int, optional
-            Samples per pixel. Only available when using RayTracer renderer. Defaults to 256.
-        denoise : bool
-            Whether to denoise the camera's rendered image. Only available when using the RayTracer renderer. Defaults
-            to True on Linux, otherwise False. If OptiX denoiser is not available in your platform, consider enabling
-            the OIDN denoiser option when building the RayTracer.
         near : float
             Distance from camera center to near plane in meters.
             Only available when using rasterizer in Rasterizer and BatchRender renderer. Defaults to 0.1.
@@ -919,31 +857,27 @@ class Scene(BuildableMixin, RBC):
             non-batched renderer is being used. If provided, only this environment will be taken into account when
             following a rigid entity via 'follow_entity' and when being attached to some rigid link via 'attach'. Note
             that this option is unrelated to which environment is being rendering on the scene. Default to None for
-            batched renderers (ie BatchRender), 'rendered_envs_idx[0]' otherwise (ie Raytracer or Rasterizer).
+            batched renderers (ie BatchRender), 'rendered_envs_idx[0]' otherwise (ie Rasterizer).
         debug : bool
             Whether the camera is a debug camera, which draws what the interactive viewer draws without its
             interaction: the markers, and each entity in its debug representation while the viewer shows it (see
             ``VisOptions.debug``). The Rasterizer renders it whatever the renderer of the scene, so that it records the
             simulation at any resolution and from any pose without interfering with what robots perceive from their
             environment. Defaults to False.
-        lens : gs.options.ThinLens | gs.options.FisheyeLens | None
-            The lens of a pinhole camera, which makes it a thin-lens camera, or the calibrated lens of a fisheye camera,
-            None for a sharp pinhole image or an equidistant fisheye. Defaults to None.
+        lens : gs.options.FisheyeLens | None
+            The calibrated lens of a fisheye camera, None for an equidistant fisheye. Defaults to None.
 
         Returns
         -------
         camera : genesis.Camera
             The created camera object.
         """
-        if model == "thinlens" or aperture is not None or focus_dist is not None:
+        if any(value is not None for value in (aperture, focus_dist, spp, denoise)) or model == "thinlens":
             gs.logger.warning(
-                "'model=\"thinlens\"', 'aperture' and 'focus_dist' are deprecated. Use 'lens=gs.options.ThinLens(...)' "
-                "instead."
+                "'model=\"thinlens\"', 'aperture', 'focus_dist', 'spp' and 'denoise' are deprecated and have no effect. "
+                "Remove them from 'scene.add_camera'."
             )
             if model == "thinlens":
-                if lens is not None:
-                    gs.raise_exception("'lens' and the deprecated 'model=\"thinlens\"' cannot be given together.")
-                lens = ThinLens(aperture=2.0 if aperture is None else aperture, focus_dist=focus_dist)
                 model = "pinhole"
         if model is None:
             model = "fisheye" if isinstance(lens, FisheyeLens) else "pinhole"
@@ -951,11 +885,7 @@ class Scene(BuildableMixin, RBC):
             gs.raise_exception("The field of view of a camera with a calibrated fisheye lens comes from its lens.")
         if fov is None and not isinstance(lens, FisheyeLens):
             fov = 30
-        if denoise is None:
-            denoise = sys.platform != "darwin"
-        return self._visualizer.add_camera(
-            res, pos, lookat, up, model, fov, lens, GUI, spp, denoise, near, far, env_idx, debug
-        )
+        return self._visualizer.add_camera(res, pos, lookat, up, model, fov, lens, GUI, near, far, env_idx, debug)
 
     @overload
     def add_emitter(
@@ -1926,13 +1856,6 @@ class Scene(BuildableMixin, RBC):
             for entity in self.entities
             for patch in entity.spec.patches
             if isinstance(patch.options, gs.options.VGeom) and patch.options.surface is not None
-        ]
-        if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
-            surfaces.append(self.options.renderer.env_surface)
-        surfaces += [
-            sensor.options.env_surface
-            for sensor in self.sensors
-            if isinstance(sensor.options, RaytracerCameraOptions) and sensor.options.env_surface is not None
         ]
         omitted_kinds.update(name for surface in surfaces for name in pixel_less_textures(surface))
         # Visual vertices and dynamic textures set at runtime live in the render context, and a file carries what a

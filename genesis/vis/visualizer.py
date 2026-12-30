@@ -97,9 +97,6 @@ class Visualizer(BuildableMixin, RBC):
                     "Interactive viewer running in main thread. It will only be responsive if a simulation is running."
                 )
 
-        # The ray tracer is registered for its options as it is imported, which requires LuisaRender
-        if isinstance(renderer_options, gs.renderers.RayTracer):
-            from . import raytracer  # noqa: F401
         self._renderer = RENDERERS_MAP.create(renderer_options, self, vis_options=vis_options)
         # The interactive viewer and the debug cameras are always drawn by the rasterizer, whatever the renderer
         if isinstance(self._renderer, Rasterizer):
@@ -132,7 +129,7 @@ class Visualizer(BuildableMixin, RBC):
         self.viewer_lock = None
         self._is_built = False
 
-    def add_camera(self, res, pos, lookat, up, model, fov, lens, GUI, spp, denoise, near, far, env_idx, debug):
+    def add_camera(self, res, pos, lookat, up, model, fov, lens, GUI, near, far, env_idx, debug):
         cam_idx = len([camera for camera in self._cameras if camera.debug == debug])
         camera = Camera(
             self,
@@ -145,8 +142,6 @@ class Visualizer(BuildableMixin, RBC):
             fov,
             lens,
             GUI,
-            spp,
-            denoise,
             near,
             far,
             env_idx=env_idx,
@@ -211,10 +206,6 @@ class Visualizer(BuildableMixin, RBC):
             self.viewer_lock = self._viewer.lock
 
         self._rasterizer.build()
-        # The ray tracer creates its cameras in the scene it allocates as it builds
-        is_raytracer = isinstance(self._scene.options.renderer, gs.renderers.RayTracer)
-        if is_raytracer:
-            self._renderer.build()
 
         for camera in self._cameras:
             camera.build()
@@ -224,7 +215,7 @@ class Visualizer(BuildableMixin, RBC):
         self._context.reset()
         self._context.update()
 
-        if self._renderer is not self._rasterizer and not is_raytracer:
+        if self._renderer is not self._rasterizer:
             self._renderer.build()
 
         # Fully initialized at this point

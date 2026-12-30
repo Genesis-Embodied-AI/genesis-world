@@ -23,7 +23,7 @@ from .solvers import (
     SPHOptions,
 )
 from .viewer_plugins import ViewerPluginOptions
-from .vis import EntityVisOptions, FisheyeLens, ThinLens, ViewerOptions, VisOptions
+from .vis import EntityVisOptions, FisheyeLens, ViewerOptions, VisOptions
 
 __all__ = [
     "BaseCouplerOptions",
@@ -50,7 +50,6 @@ __all__ = [
     "SimOptions",
     "SolverOptions",
     "SPHOptions",
-    "ThinLens",
     "FisheyeLens",
     "Vertex",
     "VGeom",

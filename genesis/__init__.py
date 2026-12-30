@@ -605,12 +605,6 @@ with open(os.devnull, "w") as stderr, redirect_libc_stderr(stderr):
     except ImportError:
         pass
 
-    try:
-        sys.path.append(os.path.join(_get_src_dir(), "ext/LuisaRender/build/bin"))
-        import LuisaRenderPy as _LuisaRenderPy
-    except ImportError:
-        pass
-
 from .constants import (
     IntEnum,
     JOINT_TYPE,

@@ -1,5 +1,5 @@
 """
-Camera sensors for rendering: Rasterizer, Raytracer, and Batch Renderer.
+Camera sensors for rendering: Rasterizer and Batch Renderer.
 """
 
 from collections.abc import Iterator
@@ -16,12 +16,11 @@ from genesis.engine.solvers import KinematicSolver
 from genesis.engine.state_change import StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
 from genesis.options.renderers import Rasterizer as RasterizerOptions
-from genesis.options.sensors import BatchRendererCameraOptions, RasterizerCameraOptions, RaytracerCameraOptions
-from genesis.options.vis import FisheyeLens, ThinLens, VisOptions
+from genesis.options.sensors import BatchRendererCameraOptions, RasterizerCameraOptions
+from genesis.options.vis import FisheyeLens, VisOptions
 from genesis.typing import IndexType, LaxFArrayType
 from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, ScalarItem
 from genesis.utils.geom import (
-    T_to_pos_lookat_up,
     T_to_quat,
     T_to_trans,
     fisheye_pixels_to_rays,
@@ -703,93 +702,6 @@ class RasterizerCameraSensor(CameraSensor[RasterizerCameraOptions, RasterizerCam
         self._lens = options.lens
         if options.model == "fisheye" and options.lens is None:
             self._lens = FisheyeLens.equidistant(options.res, options.fov)
-
-
-# ========================== Raytracer Camera Sensor ==========================
-
-
-class RaytracerCameraSensorArray(CameraSensorArray[RaytracerCameraOptions]):
-    """Array of the raytracer cameras, each a camera of the visualizer's LuisaRender path tracer."""
-
-    is_checkpointable: bool = True
-
-    def __init__(self, sim: "Simulator", manager: "SensorManager"):
-        super().__init__(sim, manager)
-        self._camera_objs: list = []
-
-    def build(self, n_envs: int) -> None:
-        super().build(n_envs)
-
-        scene = self._sim.scene
-        visualizer = scene.visualizer
-        if not isinstance(scene.options.renderer, gs.renderers.RayTracer):
-            gs.raise_exception(
-                "RaytracerCameraSensor requires the scene to be created with `renderer=gs.renderers.RayTracer(...)`."
-            )
-        if self.n_envs > 1:
-            gs.raise_exception(
-                f"Raytracer camera sensors do not support multi-environment rendering (n_envs={self.n_envs}). "
-                "Use BatchRenderer camera sensors for batched rendering."
-            )
-
-        self._camera_objs = []
-        for i_s, sensor in enumerate(self._sensors):
-            options = sensor.options
-            pos_world, quat_world = self._get_world_pose(i_s)
-            camera_T = trans_quat_to_T(pos_world, quat_world)
-            pos, lookat, up = T_to_pos_lookat_up(tensor_to_array(camera_T[0] if self.n_envs > 0 else camera_T))
-            lens = None
-            if options.model == "thinlens":
-                lens = ThinLens(
-                    aperture=options.aperture,
-                    focal_len=options.focal_len,
-                    focus_dist=options.focus_dist,
-                )
-            camera_obj = visualizer.add_camera(
-                res=options.res,
-                pos=pos,
-                lookat=lookat,
-                up=up,
-                model="pinhole",
-                fov=options.fov,
-                lens=lens,
-                GUI=False,
-                spp=options.spp,
-                denoise=options.denoise,
-                near=0.05,
-                far=100.0,
-                env_idx=None if self.n_envs == 0 else 0,
-                debug=False,
-            )
-            self._camera_objs.append(camera_obj)
-
-    def destroy(self) -> None:
-        self._camera_objs.clear()
-        super().destroy()
-
-    def _get_view(self, i_s: int) -> CameraView:
-        return CameraView(
-            depths=(0.0, self._sensors[i_s].options.focus_dist), lens=None, is_disk=False, is_radial=False
-        )
-
-    def _apply_camera_transform(self, i_s: int, camera_T: torch.Tensor) -> None:
-        self._camera_objs[i_s].set_pose(transform=camera_T[0] if self.n_envs > 0 else camera_T)
-
-    def _render_current_state(self, i_s: int) -> None:
-        rgb_arr, _, _, _ = self._camera_objs[i_s].render(
-            rgb=True,
-            depth=False,
-            segmentation=False,
-            colorize_seg=False,
-            normal=False,
-            antialiasing=False,
-        )
-        # Ensure contiguous layout because the rendered array may have negative strides.
-        self.images[i_s][0] = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
-
-
-class RaytracerCameraSensor(CameraSensor[RaytracerCameraOptions, RaytracerCameraSensorArray]):
-    """Raytracer camera sensor using LuisaRender path tracing."""
 
 
 # ========================== Batch Renderer Camera Sensor ==========================
