@@ -118,6 +118,7 @@ def main():
             res=(1280, 720),
             pos=CAMERA_POS,
             lookat=CAMERA_LOOKAT,
+            debug=True,
         )
     scene.build(n_envs=args.num_envs, env_spacing=(2.0, 2.0))
     if args.record:

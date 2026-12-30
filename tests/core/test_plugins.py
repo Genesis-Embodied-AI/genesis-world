@@ -358,4 +358,16 @@ def test_custom_renderer(n_envs, plugin_registries, show_viewer, tol):
     debug_rgb, *_ = debug_camera.render()
     assert np.ptp(debug_rgb) > 10
 
+    # A renderer that cannot render the environments apart requires a camera bound to one of them
+    class SingleEnvOptions(HeightOptions):
+        pass
+
+    class SingleEnvRenderer(HeightRenderer, Renderer[SingleEnvOptions]):
+        is_batched = False
+
+    scene_single_env = gs.Scene(renderer=SingleEnvOptions(scale=1.0), show_viewer=False)
+    scene_single_env.add_camera()
+    with pytest.raises(gs.GenesisException, match="SingleEnvRenderer"):
+        scene_single_env.build(n_envs=2)
+
     assert isinstance(gs.Scene(show_viewer=False).visualizer.renderer, Rasterizer)

@@ -963,10 +963,9 @@ class RasterizerContext(BuildableMixin):
                         self._update_vertices(nodes[n_parts * i_r + i_p], verts_part[i_r])
         elif isinstance(shape, (Frames, Lines)):
             if isinstance(shape, Frames):
-                # The transforms of the instances of each node drawing the frames: one node per frame holding one
-                # instance per rendered environment when they are drawn apart, a single node holding every frame of
-                # every environment placed at its offset otherwise. They scale the frame of unit length, so that a frame
-                # resized keeps its nodes.
+                # The transforms of the instances of each node drawing the frames: one node per frame, holding one
+                # instance per rendered environment. They scale the frame of unit length, so that a frame resized keeps
+                # its nodes.
                 nodes_T = gu.trans_quat_to_T(
                     self._read(shape.pos, shape_nodes, arrays_host), self._read(shape.quat, shape_nodes, arrays_host)
                 )
@@ -988,16 +987,11 @@ class RasterizerContext(BuildableMixin):
             if shape.is_active is not None:
                 is_active = self._read(shape.is_active, shape_nodes, arrays_host, dtype=np.bool_)
                 nodes_T[..., :3, 3] = np.where(is_active[..., None], nodes_T[..., :3, 3], gu.nowhere())
-            if isinstance(shape, Frames) and not (self.split_envs or selection.is_shared):
-                envs_idx = np.array(self.rendered_envs_idx)[selection.envs_pos]
-                nodes_T[..., :3, 3] += self.scene.envs_offset[envs_idx, np.newaxis]
-                nodes_T = nodes_T.reshape((1, -1, 4, 4))
-            else:
-                nodes_T = self._pad_envs(shape_nodes, nodes_T).swapaxes(0, 1)
+            nodes_T = self._pad_envs(shape_nodes, nodes_T).swapaxes(0, 1)
             if is_new and isinstance(shape, Frames):
                 mesh = trimesh.creation.axis(origin_size=0.03, axis_radius=0.025, axis_length=1.0)
                 mesh.visual.face_colors[:, :3] = (0.7 * mesh.visual.face_colors[:, :3]).astype(int)
-                envs_mask = self._get_envs_mask(shape_nodes) if self.split_envs else None
+                envs_mask = self._get_envs_mask(shape_nodes)
                 for frame_T in nodes_T:
                     nodes.append(self.add_node(Mesh.from_trimesh(mesh, poses=frame_T, is_marker=True, envs=envs_mask)))
             elif is_new:

@@ -58,7 +58,6 @@ class GraspEnv:
                 constraint_solver=gs.constraint_solver.Newton,
             ),
             vis_options=gs.options.VisOptions(
-                split_envs=True,
                 rendered_envs_idx=list(range(min(10, self.num_envs))),
             ),
             viewer_options=gs.options.ViewerOptions(
@@ -105,6 +104,7 @@ class GraspEnv:
                 lookat=(1.2, 1.0, 0.0),
                 fov=52,
                 GUI=False,
+                env_idx=0,
                 debug=True,
             )
 
@@ -136,9 +136,7 @@ class GraspEnv:
         )
 
         def _read_scene_cam(cam):
-            rgb = cam.render(rgb=True)[0]
-            if rgb.ndim == 4:
-                rgb = rgb[0]
+            rgb, *_ = cam.render(rgb=True)
             return rgb[..., :3]
 
         def _read_sensor_cam(cam):

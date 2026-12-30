@@ -655,9 +655,10 @@ class Scene(BuildableMixin, RBC):
         ``link.attach_light(light)`` makes it follow a link, before or after the scene builds.
 
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
-        sensors. Their shadows get coarser with the number of environments in the views showing them side by side (see
-        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light. The batch renderer
-        requires each light to stay as its options state it, and to be attached to no link.
+        sensors. The interactive viewer and the debug cameras show the environments side by side, where the shadows of a
+        light get coarser as the square root of their number, if its pose varies across them or if it is a point, spot
+        or area light and ``env_spacing`` moves them apart. A scene declaring no light is lit by one white directional
+        light. The batch renderer requires each light to stay as its options state it, and to be attached to no link.
 
         Parameters
         ----------
@@ -915,17 +916,18 @@ class Scene(BuildableMixin, RBC):
             Distance from camera center to far plane in meters.
             Only available when using rasterizer in Rasterizer and BatchRender renderer. Defaults to 20.0.
         env_idx : int, optional
-            The specific environment index to bind to the camera. This option must be specified if and only if a
-            non-batched renderer is being used. If provided, only this environment will be taken into account when
-            following a rigid entity via 'follow_entity' and when being attached to some rigid link via 'attach'. Note
-            that this option is unrelated to which environment is being rendering on the scene. Default to None for
-            batched renderers (ie BatchRender), 'rendered_envs_idx[0]' otherwise (ie Raytracer or Rasterizer).
+            The index of the environment to bind the camera to, which it then renders alone. It follows or is attached
+            to the entities of this environment. If None, the camera returns one image per rendered environment (see
+            ``VisOptions.rendered_envs_idx``), at the cost of one render and one image in memory for each, holding a
+            pose in each. A renderer that cannot render environments apart, such as the RayTracer, requires it when
+            several environments are rendered. Defaults to None.
         debug : bool
             Whether the camera is a debug camera, which draws what the interactive viewer draws without its
             interaction: the markers, and each entity in its debug representation while the viewer shows it (see
             ``VisOptions.debug``). The Rasterizer renders it whatever the renderer of the scene, so that it records the
             simulation at any resolution and from any pose without interfering with what robots perceive from their
-            environment. Defaults to False.
+            environment. Bound to no environment, it returns a single image of every rendered environment, laid out side
+            by side. Its pose is then in the frame of the first one. Defaults to False.
         lens : gs.options.ThinLens | gs.options.FisheyeLens | None
             The lens of a pinhole camera, which makes it a thin-lens camera, or the calibrated lens of a fisheye camera,
             None for a sharp pinhole image or an equidistant fisheye. Defaults to None.

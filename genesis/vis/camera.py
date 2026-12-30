@@ -168,20 +168,21 @@ class Camera(BuildableMixin, RBC):
 
         n_envs = self._visualizer.scene.n_envs
         rendered_envs_idx = self._visualizer.context.rendered_envs_idx
-        # The rasterizer renders the environments apart or laid out side by side, as the scene asks for
-        self._is_split = self._renderer.is_batched
-        if self._renderer is self._visualizer.rasterizer:
+        # A camera renders each environment apart, but for a debug camera bound to none, which lays them out side by
+        # side as the interactive viewer does
+        self._is_split = self._renderer.is_batched and not (self._debug and self._env_idx is None)
+        if self._renderer is self._visualizer.rasterizer and self._visualizer.context.split_envs is not None:
             self._is_split = self._visualizer.context.split_envs
         self._is_batched = n_envs > 0 and self._is_split and self._env_idx is None
         if n_envs > 0:
             if self._env_idx is None:
                 if not self._is_batched:
-                    self._env_idx = int(rendered_envs_idx[0])
-                    if n_envs > 1:
-                        gs.logger.info(
-                            f"{type(self._renderer).__name__} requires binding the camera to a specific environment "
-                            "index. Defaulting to 'rendered_envs_idx[0]'. Please specify 'env_idx' if necessary."
+                    if not self._renderer.is_batched and len(rendered_envs_idx) > 1:
+                        gs.raise_exception(
+                            f"{type(self._renderer).__name__} does not support rendering several environments. Bind "
+                            "the camera to one of them with 'env_idx'."
                         )
+                    self._env_idx = int(rendered_envs_idx[0])
             elif self._env_idx not in rendered_envs_idx:
                 gs.raise_exception("Environment index bound to the camera not in 'VisOptions.rendered_envs_idx'.")
         else:
@@ -407,8 +408,9 @@ class Camera(BuildableMixin, RBC):
 
         Note
         ----
-        If `split_envs` in `VisOptions` is set to True, an unbound camera returns a stack of images, with the
-        number of images equal to `len(rendered_envs_idx)`. A bound camera returns one image of its environment.
+        With parallel environments, a camera returns a stack of images, one per rendered environment (see
+        ``VisOptions.rendered_envs_idx``). A camera bound to an environment (`env_idx`) returns one image of it, and a
+        debug camera bound to none returns one image of every rendered environment, laid out side by side.
 
         Parameters
         ----------
@@ -703,8 +705,8 @@ class Camera(BuildableMixin, RBC):
         Called again after `camera.pause_recording()`, it resumes the very same video, in which case neither the
         filename nor the framerate may be given since they are fixed for the whole of a video.
 
-        If `split_envs` in `VisOptions` is set to True, each environment records to its own video file,
-        identified by the index of the environment.
+        A camera returning one image per environment records each to its own video file, identified by the index of the
+        environment.
 
         Parameters
         ----------

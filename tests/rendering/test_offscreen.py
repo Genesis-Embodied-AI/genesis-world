@@ -269,7 +269,6 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_mesh, show_view
         plane_size=(1.0, 1.0),
         camera_pos=(0.0, 0.0, 4.0),
         camera_res=(256, 64),
-        split_envs=True,
         show_viewer=show_viewer,
     )
     # An asset giving a color and an emission, out of view, on a surface drawing its color in the emissive map
@@ -381,8 +380,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
     YELLOW = (1.0, 1.0, 0.0)
     MAGENTA = (1.0, 0.0, 1.0)
 
-    # Drawing every environment in one pass needs 'split_envs' off, while the images of each environment apart need it
-    # on, and the option holds for a whole scene. The black and white planes are the references of the colors shown.
+    # The black and white planes are the references of the colors shown
     scene, (screen, tile, lamp, plane_black, plane_white), camera = build_planes_scene(
         (
             gs.surfaces.Emission(
@@ -430,8 +428,8 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
         plane_size=(0.4, 1.0),
         camera_pos=(0.0, 0.75, 4.0),
         camera_res=(128, 128),
-        split_envs=False,
         show_viewer=show_viewer,
+        debug=True,
     )
     # The black and white boxes beside the deformable entities are the references of the colors they show. They come
     # before the deformable entities, whose segmentation indices follow those of every rigid link.
@@ -483,6 +481,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
         lookat=(5.5, 0.75, 0.0),
         res=(128, 128),
         fov=40.0,
+        debug=True,
     )
     scene.build(n_envs=n_envs, env_spacing=(0.0, 1.5))
     (vgeom,) = screen.vgeoms
@@ -591,7 +590,6 @@ def test_surface_metallic_roughness(glossy_quad_mesh, show_viewer):
         plane_size=(1.0, 1.0),
         camera_pos=(0.0, 0.0, 4.0),
         camera_res=(512, 64),
-        split_envs=True,
         show_viewer=show_viewer,
     )
     quad = scene.add_entity(
@@ -680,9 +678,6 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
         rigid_options=gs.options.RigidOptions(
             enable_collision=False,
         ),
-        vis_options=gs.options.VisOptions(
-            split_envs=False,
-        ),
         renderer=renderer,
         show_viewer=False,
         show_FPS=False,
@@ -706,7 +701,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
     )
     cameras = []
     for i in range(max(1 if IS_BATCHRENDER else n_envs, 1)):
-        env_idx = None if i < 1 else i
+        env_idx = None if IS_BATCHRENDER or n_envs == 0 else i
         cam_0 = scene.add_camera(
             res=CAM_RES,
             pos=(1.5, 0.5, 1.5),
@@ -901,8 +896,6 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
         vis_options=gs.options.VisOptions(
             # When env are not separated, their world pos is different, which affects lighting
             shadow=False,
-            # rendered_envs_idx=(0, 1, 2),
-            split_envs=False,
         ),
         renderer=renderer,
         show_viewer=False,
@@ -1041,8 +1034,8 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
         lookat=CAM_LOOKAT_LOCAL,
         res=(500, 500),
         fov=60,
-        spp=512,
         GUI=show_viewer,
+        debug=not IS_BATCHRENDER,
     )
     scene.build(n_envs=3, env_spacing=(2.0, 2.0))
 
@@ -1103,17 +1096,16 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
 def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, renderer_type, renderer):
     # A heterogeneous entity instantiates a different morph variant per environment (a sphere in some envs, the duck
     # mesh in others). Each variant must render only in the environments it is active in - and this must hold across
-    # every supported renderer. The rasterizer composites all environments into a single image (the env_idx == -1
-    # draw-all path), while the Madrona batch renderer returns one image per environment; both must apply the same
-    # per-environment visibility. A homogeneous green box renders alongside to confirm ordinary entities are
-    # unaffected by the masking. The captured snapshot is the ground truth.
+    # every supported renderer. A debug camera of the rasterizer composites all environments into a single image, while
+    # the Madrona batch renderer returns one image per environment; both must apply the same per-environment visibility.
+    # A homogeneous green box renders alongside to confirm ordinary entities are unaffected by the masking. The captured
+    # snapshot is the ground truth.
     CAM_RES = (160, 120)
     IS_BATCHRENDER = renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER)
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             shadow=False,
-            split_envs=False,
         ),
         renderer=renderer,
         show_viewer=show_viewer,
@@ -1149,6 +1141,7 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
         lookat=(0.0, 0.0, 0.2),
         fov=55.0,
         GUI=show_viewer,
+        debug=not IS_BATCHRENDER,
     )
     # The batch renderer has no built-in lighting, so add explicit lights; the rasterizer lights itself.
     if IS_BATCHRENDER:
@@ -1383,7 +1376,6 @@ def test_multi_submesh_fem_render(renderer_type, renderer, show_viewer, png_snap
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=(renderer_type == RENDERER_TYPE.RASTERIZER),
             # RayTracer draws all rendered environments into one scene, so select env 0 alone to avoid superimposing
             # the two unspaced environments.
             rendered_envs_idx=[0] if renderer_type == RENDERER_TYPE.RAYTRACER else None,
@@ -1460,7 +1452,6 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
     SPHERE_RADIUS = 1.0
 
     IS_BATCHRENDER = renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER)
-    BATCH_SHAPE = (N_ENVS,) if N_ENVS > 0 and IS_BATCHRENDER else ()
 
     scene = gs.Scene(
         renderer=renderer,
@@ -1529,14 +1520,14 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
             camera.render(rgb=True, depth=True)
 
     point_cloud, mask = camera_box_1.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     assert_allclose(CAMERA_DIST - point_cloud[:, 2], BOX_HALFSIZE, atol=1e-4)
     assert np.all(-BOX_HALFSIZE <= point_cloud[:, :2].min(axis=0))
     assert np.all(point_cloud[:, :2].max(axis=0) <= BOX_HALFSIZE)
 
     point_cloud, mask = camera_box_2.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     point_cloud = point_cloud @ gu.z_up_to_R(np.array((1.0, 1.0, 1.0)), np.array((0.0, 0.0, 1.0))).T
     point_cloud -= np.array((CAMERA_DIST, CAMERA_DIST, CAMERA_DIST))
@@ -1545,14 +1536,14 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
     assert_allclose(np.linalg.norm(point_cloud, ord=float("inf"), axis=-1), BOX_HALFSIZE, atol=tol)
 
     point_cloud, mask = camera_box_2.render_pointcloud(world_frame=True)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     point_cloud += np.array((0.0, OBJ_OFFSET, 0.0))
     assert_allclose(np.linalg.norm(point_cloud, ord=float("inf"), axis=-1), BOX_HALFSIZE, atol=tol)
 
     # It is not possible to get higher accuracy because of tesselation
     point_cloud, mask = camera_sphere.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     assert_allclose(np.linalg.norm((0.0, 0.0, CAMERA_DIST) - point_cloud, axis=-1), SPHERE_RADIUS, atol=1e-2)
 
@@ -1929,7 +1920,6 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
         ),
         vis_options=gs.options.VisOptions(
             show_world_frame=True,
-            split_envs=True,
             rendered_envs_idx=RENDERED_ENVS,
         ),
         viewer_options=gs.options.ViewerOptions(
@@ -1968,14 +1958,18 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
         fov=30,
         GUI=show_viewer,
     )
-    cam_debug = scene.add_camera(
-        res=CAM_RES,
-        pos=(3.5, 0.0, 2.5),
-        lookat=(0.0, 0.0, 0.5),
-        fov=30,
-        debug=True,
-        GUI=show_viewer,
-    )
+    cams_debug = [
+        scene.add_camera(
+            res=CAM_RES,
+            pos=(3.5, 0.0, 2.5),
+            lookat=(0.0, 0.0, 0.5),
+            fov=30,
+            GUI=show_viewer,
+            env_idx=env_idx,
+            debug=True,
+        )
+        for env_idx in RENDERED_ENVS
+    ]
     cam_bound = scene.add_camera(
         res=CAM_RES,
         pos=(3.5, 0.0, 2.5),
@@ -2032,12 +2026,10 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
 
     # Render both cameras
     rgb, *_ = cam.render(rgb=True)
-    rgb_debug, *_ = cam_debug.render(rgb=True)
+    rgb_debug = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
     assert rgb is not None and rgb_debug is not None
 
-    # With split_envs, renders are batched: (n_rendered_envs, H, W, 3)
     assert rgb.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
-    assert rgb_debug.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
 
     # Batched set_pose: keep side view for env 0, switch to top-down view for env 1
     rgb_before = rgb.copy()
@@ -2115,20 +2107,21 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
     franka.set_dofs_position(dofs_pos[::-1])
     for _ in range(2):
         scene.step()
-    cam_debug.render(rgb=True)
+    for cam_debug in cams_debug:
+        cam_debug.render(rgb=True)
     scene.reset()
     franka.set_dofs_position(dofs_pos)
     scene.step()
-    rgb_debug_reset, *_ = cam_debug.render(rgb=True)
+    rgb_debug_reset = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
     assert_equal(rgb_debug_reset, rgb_debug)
 
     # The contacts of the latest step no longer hold after a reset, so their arrows, cyan and magenta, leave the arm
     # resting against the ground until the next step, while the frames of the links stay, and the arm in contact with
     # nothing renders as before.
     scene.reset(scene.get_state())
-    rgb_debug_hidden, *_ = cam_debug.render(rgb=True)
+    rgb_debug_hidden = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
     scene.step()
-    rgb_debug_step, *_ = cam_debug.render(rgb=True)
+    rgb_debug_step = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
     arrow_pixel_counts = []
     for rgb_debug_i in (rgb_debug, rgb_debug_hidden, rgb_debug_step):
         red, green, blue = np.moveaxis(rgb_debug_i[0], -1, 0)
@@ -2148,12 +2141,8 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
 
     CAM_RES = (128, 128)
 
-    # The sensor renders each environment on its own whatever the setting, which only picks how the scene camera below
-    # renders, so the window keeps the environments side by side
+    # The sensor and the scene camera below render each environment apart, and the window shows them side by side
     scene = gs.Scene(
-        vis_options=gs.options.VisOptions(
-            split_envs=context_mode == "with_scene_camera",
-        ),
         viewer_options=gs.options.ViewerOptions(
             res=CAM_RES,
             run_in_thread=False,
@@ -2418,7 +2407,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=split_envs,
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
         ),
@@ -2505,6 +2493,7 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
         lookat=(CAM_XY, CAM_XY, 0.0),
         up=(0.0, 1.0, 0.0),
         fov=40.0,
+        debug=not split_envs,
     )
     scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     rgb_init = cam.render()[0]
@@ -2770,6 +2759,7 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
         lookat=(0.0, 0.0, 0.0),
         up=(0.0, 1.0, 0.0),
         fov=40.0,
+        debug=True,
     )
     scene.build(n_envs=3, env_spacing=env_spacing, n_envs_per_row=3)
     bulb.set_color([(0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
@@ -2884,7 +2874,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=True,
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
         ),
@@ -3055,7 +3044,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
 def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=split_envs,
             background_color=(0.0, 0.0, 0.0),
         ),
         viewer_options=gs.options.ViewerOptions(
@@ -3155,6 +3143,7 @@ def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
         pos=(0.0, -1.6, 2.6) if split_envs else (1.8, -2.0, 5.2),
         lookat=(0.0, 0.0, 0.0) if split_envs else (1.8, 0.9, 0.0),
         fov=40.0,
+        debug=not split_envs,
     )
     # Each light shines in one environment alone, besides the bulb and the panel that a second one moves
     envs_light = (bulb, wide_spot, spot, panel, bulb, panel)
@@ -3191,7 +3180,6 @@ def test_area_light_penumbra(renderer, show_viewer):
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=True,
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
         ),
@@ -3320,8 +3308,6 @@ def test_surface_opacity_and_transmission(
             gravity=(0.0, 0.0, 0.0),
         ),
         vis_options=gs.options.VisOptions(
-            # One image per environment, each holding its own pair of boxes
-            split_envs=True,
             # Black leaves each surface worth exactly its own contribution, so the composite below needs no offset
             background_color=(0.0, 0.0, 0.0),
         ),
@@ -3699,7 +3685,6 @@ def test_glass_tint(renderer, show_viewer):
         vis_options=gs.options.VisOptions(
             # The shadow of a transparent surface on the board behind it would darken the board in the composite only
             shadow=False,
-            split_envs=True,
             background_color=(0.0, 0.0, 0.0),
         ),
         viewer_options=gs.options.ViewerOptions(
