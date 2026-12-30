@@ -503,7 +503,7 @@ def check_mujoco_model_consistency(
     mj_gear = mj_sim.model.actuator_gear[:, 0]
     mj_gainprm = mj_sim.model.actuator_gainprm[:, 0] * mj_gear
     mj_biasprm = mj_sim.model.actuator_biasprm[:, :3] * mj_gear[:, None]
-    # The actuator sees the joint position and velocity multiplied by the gear
+    # See `parse_link` in genesis/utils/mjcf.py for the gear applied to the feedback terms
     mj_biasprm[:, 1:] *= mj_gear[:, None]
     assert_allclose(gs_act_gain[gs_motors_idx], mj_gainprm[mj_motors_idx], tol=tol)
     assert_allclose(gs_act_bias[gs_motors_idx], mj_biasprm[mj_motors_idx], tol=tol)
