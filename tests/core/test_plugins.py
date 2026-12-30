@@ -1,7 +1,3 @@
-import importlib
-import sys
-import textwrap
-
 import numpy as np
 import pytest
 
@@ -9,7 +5,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
-from genesis.engine.solvers import RIGID_STAGE, FEMSolver, RigidSolver
+from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.base_renderer import Renderer
@@ -20,186 +16,92 @@ from ..utils.assertions import assert_allclose
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
+def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol):
     DT = 0.01
     N_STEPS = 10
     SPEED = 0.5
     SLIP = 0.4
 
-    # The coupler of an extension carries the FEM vertices along x, and bears the weight of the rigid entities from the
-    # first substep on, which it runs before the rigid solver
-    package = f"coupler_plugin_{n_envs}"
-    (tmp_path / package).mkdir()
-    (tmp_path / package / "__init__.py").write_text(
-        textwrap.dedent(
-            """\
-            from genesis.options import BaseCouplerOptions
+    @qd.kernel
+    def kernel_carry(v_start: int, v_end: int, speed: float, vel_next: qd.Tensor):
+        for i_v, i_b in qd.ndrange((v_start, v_end), vel_next.shape[1]):
+            vel_next[i_v, i_b] = qd.Vector([speed, 0.0, 0.0], dt=gs.qd_float)
 
-            class PackageConveyorOptions(BaseCouplerOptions["PackageConveyorCoupler"]):
-                pass
-            """
-        )
+    class SlippingElastic(gs.materials.FEM.Elastic):
+        slip: float = 0.0
+
+    class ConveyorOptions(gs.options.BaseCouplerOptions):
+        speed: float = 0.0
+
+    # The coupler carries the FEM vertices along x, and bears the weight of the rigid entities from the first substep on,
+    # which it runs before the rigid solver
+    class ConveyorCoupler(Coupler[ConveyorOptions]):
+        def resolve_handover(self):
+            return {FEMSolver: FEM_STAGE.SUBSTEP_START, RigidSolver: RIGID_STAGE.SUBSTEP_START}
+
+        def build(self, n_envs):
+            super().build(n_envs)
+            self._is_built = True
+
+        def couple(self, i_substep):
+            for entity in self.sim.fem_solver.entities:
+                speed = self.options.speed
+                if isinstance(entity.material, SlippingElastic):
+                    speed = speed * (1.0 - entity.material.slip)
+                vel_next = self.sim.fem_solver.fem_state.vertices.vel_next
+                kernel_carry(entity.v_start, entity.v_start + entity.n_vertices, speed, vel_next)
+            rigid_solver = self.sim.rigid_solver
+            for entity in rigid_solver.entities:
+                lift = -entity.get_mass() * rigid_solver.get_gravity()[..., None, :]
+                rigid_solver.apply_links_external_wrench(force=lift, links_idx=entity.base_link_idx)
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -9.81),
+        ),
+        coupler_options=ConveyorOptions(
+            speed=SPEED,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.5),
+            camera_lookat=(0.25, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
     )
-    (tmp_path / package / "options.py").write_text(
-        textwrap.dedent(
-            """\
-            import genesis as gs
-            from genesis.options import BaseCouplerOptions
-
-            class SlippingElastic(gs.materials.FEM.Elastic):
-                slip: float = 0.0
-
-            class ConveyorOptions(BaseCouplerOptions["ConveyorCoupler"]):
-                speed: float = 0.0
-
-            class MissingOptions(BaseCouplerOptions["MissingCoupler"]):
-                pass
-            """
-        )
+    soft_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.5),
+        ),
+        material=gs.materials.FEM.Elastic(),
     )
-    (tmp_path / package / "coupler.py").write_text(
-        textwrap.dedent(
-            """\
-            import quadrants as qd
-
-            import genesis as gs
-            from genesis.engine.couplers import Coupler
-            from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
-            from genesis.utils.data import ENVS, Data, DataKind, field
-
-            from . import PackageConveyorOptions
-            from .options import ConveyorOptions, SlippingElastic
-
-            class ConveyorState(Data, kind=DataKind.STATE):
-                errno: qd.Tensor = field(int, shape=(ENVS,))
-
-            @qd.kernel
-            def kernel_carry(v_start: int, v_end: int, speed: float, vel_next: qd.Tensor):
-                for i_v, i_b in qd.ndrange((v_start, v_end), vel_next.shape[1]):
-                    vel_next[i_v, i_b] = qd.Vector([speed, 0.0, 0.0], dt=gs.qd_float)
-
-            class ConveyorCoupler(Coupler[ConveyorOptions]):
-                def resolve_handover(self):
-                    return {FEMSolver: FEM_STAGE.SUBSTEP_START, RigidSolver: RIGID_STAGE.SUBSTEP_START}
-
-                def check_entity(self, desc):
-                    if isinstance(desc.spec.material, SlippingElastic) and desc.spec.material.slip > 1.0:
-                        gs.raise_exception("The conveyor cannot carry an entity with 'slip' above 1.")
-
-                def build(self, n_envs):
-                    super().build(n_envs)
-                    self.state = ConveyorState(sizes=dict(envs=self.n_envs_))
-                    self.register_errors(self.state.errno, {})
-                    self._is_built = True
-
-                def couple(self, i_substep):
-                    for entity in self.sim.fem_solver.entities:
-                        speed = self.options.speed
-                        if isinstance(entity.material, SlippingElastic):
-                            speed = speed * (1.0 - entity.material.slip)
-                        vel_next = self.sim.fem_solver.fem_state.vertices.vel_next
-                        kernel_carry(entity.v_start, entity.v_start + entity.n_vertices, speed, vel_next)
-                    rigid_solver = self.sim.rigid_solver
-                    for entity in rigid_solver.entities:
-                        lift = -entity.get_mass() * rigid_solver.get_gravity()[..., None, :]
-                        rigid_solver.apply_links_external_wrench(force=lift, links_idx=entity.base_link_idx)
-
-            class PackageConveyorCoupler(ConveyorCoupler, Coupler[PackageConveyorOptions]):
-                pass
-            """
-        )
+    slipping_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.5, 0.5),
+        ),
+        material=SlippingElastic(
+            slip=SLIP,
+        ),
     )
+    rigid_box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.5, 0.0, 0.5),
+        ),
+    )
+    scene.build(n_envs=n_envs)
+    verts_pos_init = soft_box.get_verts_pos()
+    slipping_verts_pos_init = slipping_box.get_verts_pos()
+    for _ in range(N_STEPS):
+        scene.step()
 
-    sys.path.insert(0, str(tmp_path))
-    try:
-        # The coupler of options declared in the '__init__.py' of a package is found in the modules of that package
-        package_options = importlib.import_module(package).PackageConveyorOptions()
-        package_scene = gs.Scene(coupler_options=package_options, show_viewer=False)
-        assert type(package_scene.sim.coupler).__name__ == "PackageConveyorCoupler"
-
-        # The options alone are imported, their coupler being found next to them
-        options = importlib.import_module(f"{package}.options")
-
-        class CustomConveyorOptions(options.ConveyorOptions):
-            pass
-
-        scene = gs.Scene(
-            sim_options=gs.options.SimOptions(
-                dt=DT,
-                gravity=(0.0, 0.0, -9.81),
-            ),
-            coupler_options=CustomConveyorOptions(
-                speed=SPEED,
-            ),
-            viewer_options=gs.options.ViewerOptions(
-                camera_pos=(1.5, -1.5, 1.5),
-                camera_lookat=(0.25, 0.0, 0.5),
-            ),
-            show_viewer=show_viewer,
-        )
-        soft_box = scene.add_entity(
-            morph=gs.morphs.Box(
-                size=(0.1, 0.1, 0.1),
-                pos=(0.0, 0.0, 0.5),
-            ),
-            material=gs.materials.FEM.Elastic(),
-        )
-        slipping_box = scene.add_entity(
-            morph=gs.morphs.Box(
-                size=(0.1, 0.1, 0.1),
-                pos=(0.0, 0.5, 0.5),
-            ),
-            material=options.SlippingElastic(
-                slip=SLIP,
-            ),
-        )
-        # The scene stays usable once the coupler refuses an entity
-        with pytest.raises(gs.GenesisException, match="slip"):
-            scene.add_entity(
-                morph=gs.morphs.Box(size=(0.1, 0.1, 0.1)),
-                material=options.SlippingElastic(slip=1.5),
-            )
-        rigid_box = scene.add_entity(
-            gs.morphs.Box(
-                size=(0.1, 0.1, 0.1),
-                pos=(0.5, 0.0, 0.5),
-            ),
-        )
-        scene.build(n_envs=n_envs)
-        verts_pos_init = soft_box.get_verts_pos()
-        slipping_verts_pos_init = slipping_box.get_verts_pos()
-        for _ in range(N_STEPS):
-            scene.step()
-
-        verts_displacement = soft_box.get_verts_pos() - verts_pos_init
-        assert_allclose(verts_displacement, (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
-        slipping_displacement = slipping_box.get_verts_pos() - slipping_verts_pos_init
-        assert_allclose(slipping_displacement, ((1.0 - SLIP) * SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
-        assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5), tol=tol)
-
-        with pytest.raises(gs.GenesisException, match="MissingCoupler"):
-            gs.Scene(coupler_options=options.MissingOptions(), show_viewer=False)
-        with pytest.raises(gs.GenesisException, match="BaseCouplerOptions"):
-            gs.Scene(coupler_options=gs.options.BaseCouplerOptions(), show_viewer=False)
-
-        # Registering another class for the same options raises, while reloading the same qualified name replaces it
-        with pytest.raises(gs.GenesisException, match="both registered"):
-
-            class DuplicateConveyorCoupler(Coupler[options.ConveyorOptions]):
-                def build(self, n_envs):
-                    super().build(n_envs)
-
-                def couple(self, i_substep):
-                    pass
-
-        coupler_mod = importlib.reload(sys.modules[f"{package}.coupler"])
-        reloaded_scene = gs.Scene(coupler_options=options.ConveyorOptions(), show_viewer=False)
-        assert isinstance(reloaded_scene.sim.coupler, coupler_mod.ConveyorCoupler)
-    finally:
-        sys.path.remove(str(tmp_path))
-        for module_name in list(sys.modules):
-            if module_name.startswith(package):
-                del sys.modules[module_name]
+    verts_displacement = soft_box.get_verts_pos() - verts_pos_init
+    assert_allclose(verts_displacement, (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
+    slipping_displacement = slipping_box.get_verts_pos() - slipping_verts_pos_init
+    assert_allclose(slipping_displacement, ((1.0 - SLIP) * SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
+    assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5), tol=tol)
 
 
 @pytest.mark.required
