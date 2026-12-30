@@ -113,8 +113,9 @@ class Camera(BuildableMixin, RBC):
         self._visualizer = visualizer
         self._debug = debug
 
-        # The renderer drawing the camera, resolved as it builds
+        # The renderer drawing the camera, and whether it renders the environments apart, resolved as the camera builds
         self._renderer = None
+        self._is_split = False
 
         self._env_idx = int(env_idx) if env_idx is not None else None
         # The index of the environment among the rendered ones, for a camera rendering its environment alone
@@ -169,7 +170,11 @@ class Camera(BuildableMixin, RBC):
 
         n_envs = self._visualizer.scene.n_envs
         rendered_envs_idx = self._visualizer.context.rendered_envs_idx
-        self._is_batched = n_envs > 0 and self._renderer.is_batched and self._env_idx is None
+        # The rasterizer renders the environments apart or laid out side by side, as the scene asks for
+        self._is_split = self._renderer.is_batched
+        if self._renderer is self._visualizer.rasterizer:
+            self._is_split = self._visualizer.context.split_envs
+        self._is_batched = n_envs > 0 and self._is_split and self._env_idx is None
         if n_envs > 0:
             if self._env_idx is None:
                 if not self._is_batched:
@@ -183,7 +188,7 @@ class Camera(BuildableMixin, RBC):
                 gs.raise_exception("Environment index bound to the camera not in 'VisOptions.rendered_envs_idx'.")
             # A bound camera renders its environment alone when the environments are rendered separately. A renderer
             # laying out every environment side by side keeps that layout for all of its images.
-            if self._env_idx is not None and self._renderer.is_batched:
+            if self._env_idx is not None and self._is_split:
                 self._render_env_idx = rendered_envs_idx.index(self._env_idx)
         else:
             assert self._env_idx is None
@@ -801,7 +806,7 @@ class Camera(BuildableMixin, RBC):
         """The current position of the camera."""
         assert self._env_idx is None or envs_idx is None
         pos = self._pos
-        if not (self._renderer.is_batched or self._visualizer.context.split_envs):
+        if not self._is_split:
             pos = pos + self._envs_offset
         tensor = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
         return tensor if envs_idx is None else tensor[envs_idx]
@@ -810,7 +815,7 @@ class Camera(BuildableMixin, RBC):
         """The current lookat point of the camera."""
         assert self._env_idx is None or envs_idx is None
         lookat = self._lookat
-        if not (self._renderer.is_batched or self._visualizer.context.split_envs):
+        if not self._is_split:
             lookat = lookat + self._envs_offset
         tensor = torch.as_tensor(lookat, dtype=gs.tc_float, device=gs.device)
         return tensor if envs_idx is None else tensor[envs_idx]
@@ -833,7 +838,7 @@ class Camera(BuildableMixin, RBC):
         """
         assert self._env_idx is None or envs_idx is None
         transform = self._transform
-        if not (self._renderer.is_batched or self._visualizer.context.split_envs):
+        if not self._is_split:
             transform = transform.copy()
             transform[..., :3, 3] += self._envs_offset
         tensor = torch.as_tensor(transform, dtype=gs.tc_float, device=gs.device)

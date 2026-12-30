@@ -1,4 +1,5 @@
 import math
+from typing import ClassVar
 
 import numpy as np
 import torch
@@ -278,6 +279,8 @@ class BatchRenderer(Renderer[BatchRendererOptions]):
     """
     This class is used to manage batch rendering
     """
+
+    is_batched: ClassVar[bool] = True
 
     def __init__(self, visualizer, options, vis_options):
         super().__init__(visualizer, options, vis_options)
@@ -581,10 +584,6 @@ class BatchRenderer(Renderer[BatchRendererOptions]):
 
     def reset(self):
         self._t = -1
-
-    @property
-    def is_batched(self) -> bool:
-        return True
 
     @property
     def lights(self):

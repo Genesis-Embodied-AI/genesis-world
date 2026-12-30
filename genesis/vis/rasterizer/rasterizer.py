@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 import numpy as np
 import OpenGL
 
@@ -13,6 +15,8 @@ from .renderer import Renderer
 
 
 class Rasterizer(BaseRenderer[RasterizerOptions]):
+    is_batched: ClassVar[bool] = True
+
     def __init__(self, visualizer, options, vis_options):
         super().__init__(visualizer, options, vis_options)
         self._viewer = visualizer.viewer
@@ -191,10 +195,6 @@ class Rasterizer(BaseRenderer[RasterizerOptions]):
                     pass
         self._camera_targets.clear()
         self._is_built = False
-
-    @property
-    def is_batched(self) -> bool:
-        return self._context.split_envs
 
     @property
     def is_software(self) -> bool:

@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -49,6 +49,9 @@ class Renderer[OptionsT: RendererOptions](BuildableMixin, RBC, ABC):
     exists in every scene for the interactive viewer and the debug cameras.
     """
 
+    is_batched: ClassVar[bool] = False
+    """Whether the renderer can render each environment apart, a camera then getting one image per environment."""
+
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
         RENDERERS_MAP.record(cls, Renderer)
@@ -56,14 +59,6 @@ class Renderer[OptionsT: RendererOptions](BuildableMixin, RBC, ABC):
     def __init__(self, visualizer: "Visualizer", options: OptionsT, vis_options: "VisOptions") -> None:
         self._visualizer = visualizer
         self._options = options
-
-    @property
-    def is_batched(self) -> bool:
-        """Whether a camera bound to no environment gets one image per rendered environment.
-
-        Such a camera is bound to the first rendered environment otherwise. False by default.
-        """
-        return False
 
     @property
     def is_software(self) -> bool:
