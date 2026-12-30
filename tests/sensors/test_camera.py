@@ -14,6 +14,7 @@ from genesis.utils.misc import tensor_to_array
 
 from ..conftest import SKIP_NO_LUISA, SKIP_NO_MADRONA
 from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
+from ..utils.misc import get_opengl_device
 
 # LuisaRenderPy is found through the path that genesis appends as it is imported
 ENABLE_RAYTRACER = find_spec("LuisaRenderPy") is not None
@@ -328,7 +329,7 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
 
 @pytest.mark.slow  # ~200s
 @pytest.mark.required
-def test_rasterizer_attached_batched(opengl_device, show_viewer, png_snapshot, tol):
+def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
     scene = gs.Scene(show_viewer=show_viewer)
 
     # Add a plane
@@ -375,7 +376,7 @@ def test_rasterizer_attached_batched(opengl_device, show_viewer, png_snapshot, t
     try:
         assert (data.rgb[0] != data.rgb[1]).any(), "We should have different frames"
     except AssertionError:
-        if opengl_device == "Apple Software Renderer":
+        if get_opengl_device() == "Apple Software Renderer":
             pytest.xfail("Flaky on MacOS with Apple Software Renderer.")
         raise
 
@@ -398,7 +399,7 @@ def test_rasterizer_attached_batched(opengl_device, show_viewer, png_snapshot, t
         try:
             assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
         except AssertionError:
-            if opengl_device == "Apple Software Renderer":
+            if get_opengl_device() == "Apple Software Renderer":
                 pytest.xfail("Flaky on MacOS with Apple Software Renderer. Nothing but the background was rendered.")
             raise
 

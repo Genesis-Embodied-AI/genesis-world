@@ -33,19 +33,3 @@ def sensor_types_registry():
     yield
     SensorManager.SENSOR_TYPES_MAP.clear()
     SensorManager.SENSOR_TYPES_MAP.update(registry)
-
-
-@pytest.fixture
-def opengl_device():
-    """Name of the device that renders offscreen, which is the CPU for a software renderer."""
-    # Genesis is imported once the environment of the test worker is set (see pytest_sessionstart)
-    from OpenGL.GL import GL_RENDERER, glGetString
-
-    from genesis.vis.rasterizer import OffscreenRenderer
-
-    renderer = OffscreenRenderer()
-    renderer.make_current()
-    name = glGetString(GL_RENDERER).decode()
-    renderer.make_uncurrent()
-    renderer.delete()
-    return name

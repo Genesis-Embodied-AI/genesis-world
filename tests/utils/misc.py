@@ -7,7 +7,10 @@ from enum import Enum
 import numpy as np
 import torch
 
+from OpenGL.GL import GL_RENDERER, glGetString
+
 import genesis as gs
+from genesis.vis.rasterizer import OffscreenRenderer
 
 
 @contextmanager
@@ -70,3 +73,14 @@ def get_shown_color(colors, colors_black, colors_white):
 
     is_lit, is_dark = np.abs(colors - colors_white) < COLOR_ATOL, np.abs(colors - colors_black) < COLOR_ATOL
     return np.select((is_lit, is_dark), (1.0, 0.0), np.nan)
+
+
+def get_opengl_device() -> str:
+    """Return the name of the device that OpenGL renders on offscreen, such as "Apple Software Renderer"."""
+    renderer = OffscreenRenderer()
+    renderer.make_current()
+    try:
+        return glGetString(GL_RENDERER).decode()
+    finally:
+        renderer.make_uncurrent()
+        renderer.delete()
