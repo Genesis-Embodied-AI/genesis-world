@@ -69,17 +69,20 @@ class Rasterizer(BaseRenderer[RasterizerOptions]):
     def render_camera(self, camera, rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False):
         """Render the requested images of a camera, in the current state of the scene.
 
-        The environments are rendered one by one from the pose a batched camera holds in each, and stacked. Any other
-        camera gets one image of the environments laid out side by side, or of the environment it renders alone (see
-        'Camera.render_env_idx').
+        A camera sensor gets one image per environment, rendered from the pose it holds in each. A camera of the scene
+        gets the same, or the image of the environment it is bound to, if it renders them apart (see 'Camera.build'). It
+        gets one image of the environments laid out side by side otherwise.
         """
         self._context.update()
         self.update_camera(camera)
 
         rgb_arr, depth_arr, seg_idxc_arr, normal_arr = None, None, None, None
-        debug_view = isinstance(camera, Camera) and camera.debug
-        env_idx = camera.render_env_idx
-        split_envs = camera.is_batched or env_idx is not None
+        debug_view, split_envs, env_idx = False, True, None
+        if isinstance(camera, Camera):
+            debug_view = camera.debug
+            split_envs = camera._is_split and self._visualizer.scene.n_envs > 0
+            if split_envs and camera.env_idx is not None:
+                env_idx = self._context.rendered_envs_idx.index(camera.env_idx)
         if self._offscreen:
             # Set the context
             self._renderer.make_current()
@@ -195,12 +198,6 @@ class Rasterizer(BaseRenderer[RasterizerOptions]):
                     pass
         self._camera_targets.clear()
         self._is_built = False
-
-    @property
-    def is_software(self) -> bool:
-        if self._viewer is not None:
-            return self._viewer._window.is_software
-        return self._renderer.is_software
 
     @property
     def viewer(self):

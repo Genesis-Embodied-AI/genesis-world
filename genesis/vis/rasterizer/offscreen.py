@@ -39,18 +39,12 @@ class OffscreenRenderer:
         try:
             gl_device = glGetString(GL_RENDERER).decode()
             gs.logger.debug(f"Using offscreen rendering OpenGL device: {gl_device}")
-            self._is_software = any(name in gl_device for name in SOFTWARE_RENDERERS)
-            if self._is_software:
+            if any(name in gl_device for name in SOFTWARE_RENDERERS):
                 gs.logger.info("Software rendering context detected. Beware rendering will be slow.")
         finally:
             self._gl_context.release()
             if prev_context is not None:
                 prev_context()
-
-    @property
-    def is_software(self) -> bool:
-        """bool : Whether this OpenGL context uses a CPU software rasterizer."""
-        return self._is_software
 
     def make_current(self) -> None:
         """Bind the offscreen GL context to the current thread."""

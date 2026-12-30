@@ -110,9 +110,6 @@ class RasterizerCameraWrapper(BaseCameraWrapper):
         self.aspect_ratio = self.res[0] / self.res[1]
         self.model = sensor.options.model
         self.lens = sensor._lens
-        # See 'Camera.is_batched' and 'Camera.render_env_idx'
-        self.is_batched = True
-        self.render_env_idx: int | None = None
 
 
 class BatchRendererCameraWrapper(BaseCameraWrapper):

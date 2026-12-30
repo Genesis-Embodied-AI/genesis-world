@@ -9,8 +9,6 @@ from genesis.repr_base import RBC
 from genesis.typing import IndexType
 from genesis.utils.misc import BuildableMixin
 
-# Imported for the batch renderer to be registered for its options
-from . import batch_renderer  # noqa: F401
 from .base_renderer import RENDERERS_MAP
 from .camera import Camera
 from .rasterizer import Rasterizer
@@ -97,10 +95,13 @@ class Visualizer(BuildableMixin, RBC):
                     "Interactive viewer running in main thread. It will only be responsive if a simulation is running."
                 )
 
-        # The ray tracer is registered for its options as it is imported, which requires LuisaRender
         if isinstance(renderer_options, gs.renderers.RayTracer):
-            from . import raytracer  # noqa: F401
-        self._renderer = RENDERERS_MAP.create(renderer_options, self, vis_options=vis_options)
+            # Importing it requires LuisaRender, which is optional
+            from .raytracer import Raytracer
+
+            self._renderer = Raytracer(self, renderer_options, vis_options)
+        else:
+            self._renderer = RENDERERS_MAP.create(renderer_options, self, vis_options=vis_options)
         # The interactive viewer and the debug cameras are always drawn by the rasterizer, whatever the renderer
         if isinstance(self._renderer, Rasterizer):
             self._rasterizer = self._renderer
@@ -287,11 +288,6 @@ class Visualizer(BuildableMixin, RBC):
     @property
     def rasterizer(self):
         return self._rasterizer
-
-    @gs.assert_built
-    @property
-    def is_software(self):
-        return self._renderer.is_software
 
     @property
     def context(self):

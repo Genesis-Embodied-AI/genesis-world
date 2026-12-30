@@ -24,7 +24,8 @@ RENDERERS_MAP: Registry[RendererOptions, "Renderer"] = Registry()
 class CameraImages(NamedTuple):
     """The images of a camera, None for each of those that were not requested.
 
-    They hold one image per rendered environment if the camera is batched (see 'Camera.is_batched').
+    They hold one image per rendered environment if the renderer renders the environments apart (see
+    'Renderer.is_batched') and the camera is bound to none of them (see 'Camera.env_idx').
     """
 
     rgb: np.ndarray | torch.Tensor | None
@@ -59,11 +60,6 @@ class Renderer[OptionsT: RendererOptions](BuildableMixin, RBC, ABC):
     def __init__(self, visualizer: "Visualizer", options: OptionsT, vis_options: "VisOptions") -> None:
         self._visualizer = visualizer
         self._options = options
-
-    @property
-    def is_software(self) -> bool:
-        """Whether the renderer falls back to software rendering, once it is built. False by default."""
-        return False
 
     @property
     def seg_idxc_map(self) -> dict:

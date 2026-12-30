@@ -118,8 +118,6 @@ class Camera(BuildableMixin, RBC):
         self._is_split = False
 
         self._env_idx = int(env_idx) if env_idx is not None else None
-        # The index of the environment among the rendered ones, for a camera rendering its environment alone
-        self._render_env_idx = None
         self._envs_offset = None
 
         self._is_recording = False
@@ -186,10 +184,6 @@ class Camera(BuildableMixin, RBC):
                         )
             elif self._env_idx not in rendered_envs_idx:
                 gs.raise_exception("Environment index bound to the camera not in 'VisOptions.rendered_envs_idx'.")
-            # A bound camera renders its environment alone when the environments are rendered separately. A renderer
-            # laying out every environment side by side keeps that layout for all of its images.
-            if self._env_idx is not None and self._is_split:
-                self._render_env_idx = rendered_envs_idx.index(self._env_idx)
         else:
             assert self._env_idx is None
 
@@ -939,16 +933,6 @@ class Camera(BuildableMixin, RBC):
     def env_idx(self):
         """Index of the environment bound to the camera, if any."""
         return self._env_idx
-
-    @property
-    def is_batched(self) -> bool:
-        """Whether the camera gets one image per rendered environment, holding a pose in each."""
-        return self._is_batched
-
-    @property
-    def render_env_idx(self) -> int | None:
-        """Index among the rendered environments of the one the camera renders alone, if any."""
-        return self._render_env_idx
 
     @property
     def debug(self) -> bool:
