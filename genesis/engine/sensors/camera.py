@@ -33,7 +33,6 @@ from genesis.utils.geom import (
 from genesis.utils.misc import indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
 from genesis.vis.batch_renderer import BatchRenderer
 from genesis.vis.rasterizer import Rasterizer, RasterizerContext
-from genesis.vis.raytracer import Raytracer
 
 from .base_sensor import (
     ArrayT,
@@ -676,7 +675,10 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
     def _render_current_state(self, i_s: int) -> None:
         self._ensure_camera_registered(i_s)
 
-        rgb_arr = self.renderer.render_camera(self._camera_wrappers[i_s]).rgb
+        rendered = self.renderer.render_camera(
+            self._camera_wrappers[i_s], rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False
+        )
+        rgb_arr = rendered.rgb
 
         # Ensure contiguous layout because the rendered array may have negative strides.
         rgb_tensor = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
@@ -720,7 +722,7 @@ class RaytracerCameraSensorArray(CameraSensorArray[RaytracerCameraOptions]):
 
         scene = self._sim.scene
         visualizer = scene.visualizer
-        if not isinstance(visualizer.renderer, Raytracer):
+        if not isinstance(scene.options.renderer, gs.renderers.RayTracer):
             gs.raise_exception(
                 "RaytracerCameraSensor requires the scene to be created with `renderer=gs.renderers.RayTracer(...)`."
             )
@@ -854,7 +856,8 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
         # The array renders a frame once it decided a new one is due, while the batch renderer it owns follows neither
         # the setters nor a reset of the scene, so the images that renderer keeps are dropped first.
         self.renderer.reset()
-        rgb_arr = self.renderer.render().rgb
+        rendered = self.renderer.render(rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False)
+        rgb_arr = rendered.rgb
 
         # rgb_arr may be a tuple of arrays (one per camera) or a single array
         if isinstance(rgb_arr, (tuple, list)):

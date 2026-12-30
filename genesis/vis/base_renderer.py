@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
@@ -49,12 +49,6 @@ class Renderer[OptionsT: RendererOptions](BuildableMixin, RBC, ABC):
     exists in every scene for the interactive viewer and the debug cameras.
     """
 
-    is_built_after_cameras: ClassVar[bool] = False
-    """Whether 'build' runs once every camera is built, 'add_camera' and 'update_camera' then being called before it."""
-
-    has_scene_lights: ClassVar[bool] = True
-    """Whether the renderer draws the lights added with ``scene.add_light(options)``."""
-
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
         RENDERERS_MAP.record(cls, Renderer)
@@ -83,7 +77,10 @@ class Renderer[OptionsT: RendererOptions](BuildableMixin, RBC, ABC):
 
     @gs.assert_unbuilt
     def build(self) -> None:
-        """Allocate what the renderer needs, the simulation being built."""
+        """Allocate what the renderer needs, once the simulation and every camera are built.
+
+        'add_camera' and 'update_camera' are called before it.
+        """
         self._is_built = True
 
     def destroy(self) -> None:
@@ -127,24 +124,3 @@ class Renderer[OptionsT: RendererOptions](BuildableMixin, RBC, ABC):
     def colorize_seg_idxc_arr(self, seg_idxc_arr: np.ndarray | torch.Tensor) -> np.ndarray | torch.Tensor:
         """Return the colors of a segmentation image. Those of the rasterizer by default."""
         return self._visualizer.context.colorize_seg_idxc_arr(seg_idxc_arr)
-
-    def add_light(
-        self,
-        pos,
-        dir,
-        color=(1.0, 1.0, 1.0),
-        intensity=1.0,
-        directional=False,
-        castshadow=True,
-        cutoff=45.0,
-        attenuation=0.0,
-    ) -> None:
-        """Add a light given by its raw parameters. Raises by default."""
-        gs.raise_exception(
-            f"'scene.add_light(pos, dir, ...)' is not supported by {type(self).__name__}. Use "
-            "'scene.add_light(options)' with the options of a light, such as 'gs.lights.DirectionalLight'."
-        )
-
-    def add_mesh_light(self, mesh, color, intensity, pos, quat, revert_dir, double_sided, cutoff) -> None:
-        """Add a mesh emitting light. Raises by default."""
-        gs.raise_exception(f"{type(self).__name__} does not support mesh lights. Use 'scene.add_light' instead.")

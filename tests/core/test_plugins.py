@@ -342,8 +342,6 @@ def test_custom_renderer(n_envs, plugin_registries, show_viewer, tol):
         )
         for debug in (False, True)
     )
-    with pytest.raises(gs.GenesisException, match="HeightRenderer"):
-        scene.add_mesh_light(gs.morphs.Sphere())
     scene.build(n_envs=n_envs)
 
     N_STEPS = 10

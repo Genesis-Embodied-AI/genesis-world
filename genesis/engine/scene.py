@@ -599,9 +599,7 @@ class Scene(BuildableMixin, RBC):
         cutoff: float | None = 180.0,
     ):
         """
-        Add a mesh light to the scene.
-
-        The renderer of the scene must support mesh lights, such as the ray tracer. It raises otherwise.
+        Add a mesh light to the scene. Only supported by RayTracer.
 
         Parameters
         ----------
@@ -618,6 +616,11 @@ class Scene(BuildableMixin, RBC):
         cutoff : float
             The cutoff angle of the light in degrees. Range: [0.0, 180.0].
         """
+        if not isinstance(self.options.renderer, gs.renderers.RayTracer):
+            gs.raise_exception(
+                "This method is only supported by RayTracer. Please use 'add_light' when using BatchRenderer."
+            )
+
         if not isinstance(morph, (gs.morphs.Primitive, gs.morphs.Mesh)):
             gs.raise_exception("Light morph only supports `gs.morphs.Primitive` or `gs.morphs.Mesh`.")
         meshes = gs.Mesh.from_morph_surface(morph, gs.surfaces.Plastic(smooth=False))
@@ -694,17 +697,21 @@ class Scene(BuildableMixin, RBC):
                 "'gs.lights.DirectionalLight', 'gs.lights.PointLight', 'gs.lights.SpotLight' or 'gs.lights.AreaLight'."
             )
         if not isinstance(options, LightOptions):
+            if not isinstance(self.options.renderer, gs.renderers.BatchRenderer):
+                gs.raise_exception(
+                    "'scene.add_light(pos, dir, ...)' is specific to BatchRenderer. Use 'scene.add_light(options)' "
+                    "with the options of a light, such as 'gs.lights.DirectionalLight'."
+                )
             self._visualizer.renderer.add_light(*args, **kwargs)
             return None
 
         if len(args) + len(kwargs) > 1:
             gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
-        renderer = self._visualizer.renderer
-        if not renderer.has_scene_lights:
+        if isinstance(self.options.renderer, gs.renderers.RayTracer):
             gs.logger.warning(
                 "The interactive viewer, the debug cameras and the rasterizer camera sensors draw the lights of "
-                f"'scene.add_light(options)', and the cameras of {type(renderer).__name__} ignore them. Use "
-                "'scene.add_mesh_light' if the renderer supports it."
+                "'scene.add_light(options)', and the RayTracer cameras ignore them. Use 'scene.add_mesh_light' with "
+                "RayTracer."
             )
         light = self._lights.add(LightDescription(options))
         self._desc.lights.append(light.desc)
@@ -1920,7 +1927,8 @@ class Scene(BuildableMixin, RBC):
             for patch in entity.spec.patches
             if isinstance(patch.options, gs.options.VGeom) and patch.options.surface is not None
         ]
-        surfaces += [value for _, value in self.options.renderer if isinstance(value, Surface)]
+        if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
+            surfaces.append(self.options.renderer.env_surface)
         surfaces += [
             sensor.options.env_surface
             for sensor in self.sensors

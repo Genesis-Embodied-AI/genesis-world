@@ -9,8 +9,8 @@ from genesis.repr_base import RBC
 from genesis.typing import IndexType
 from genesis.utils.misc import BuildableMixin
 
-# Importing the module of a renderer records it in 'RENDERERS_MAP'
-from . import batch_renderer, raytracer
+# Imported for the batch renderer to be registered for its options
+from . import batch_renderer  # noqa: F401
 from .base_renderer import RENDERERS_MAP
 from .camera import Camera
 from .rasterizer import Rasterizer
@@ -97,6 +97,9 @@ class Visualizer(BuildableMixin, RBC):
                     "Interactive viewer running in main thread. It will only be responsive if a simulation is running."
                 )
 
+        # The ray tracer is registered for its options as it is imported, which requires LuisaRender
+        if isinstance(renderer_options, gs.renderers.RayTracer):
+            from . import raytracer  # noqa: F401
         self._renderer = RENDERERS_MAP.create(renderer_options, self, vis_options=vis_options)
         # The interactive viewer and the debug cameras are always drawn by the rasterizer, whatever the renderer
         if isinstance(self._renderer, Rasterizer):
@@ -208,7 +211,9 @@ class Visualizer(BuildableMixin, RBC):
             self.viewer_lock = self._viewer.lock
 
         self._rasterizer.build()
-        if self._renderer is not self._rasterizer and not self._renderer.is_built_after_cameras:
+        # The ray tracer creates its cameras in the scene it allocates as it builds
+        is_raytracer = isinstance(self._scene.options.renderer, gs.renderers.RayTracer)
+        if is_raytracer:
             self._renderer.build()
 
         for camera in self._cameras:
@@ -219,7 +224,7 @@ class Visualizer(BuildableMixin, RBC):
         self._context.reset()
         self._context.update()
 
-        if self._renderer.is_built_after_cameras:
+        if self._renderer is not self._rasterizer and not is_raytracer:
             self._renderer.build()
 
         # Fully initialized at this point

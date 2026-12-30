@@ -514,7 +514,10 @@ class Camera(BuildableMixin, RBC):
         """
         # Compute the (denormalized) depth map
         # FIXME: Avoid converting to numpy
-        depth_arr = tensor_to_array(self._renderer.render_camera(self, rgb=False, depth=True).depth)
+        rendered = self._renderer.render_camera(
+            self, rgb=False, depth=True, segmentation=False, normal=False, antialiasing=False
+        )
+        depth_arr = tensor_to_array(rendered.depth)
 
         # Mask out invalid depth
         mask = (self.near < depth_arr) & (depth_arr < self.far * (1.0 - 1e-3))

@@ -1,6 +1,5 @@
 import os
 import sys
-from typing import ClassVar
 
 import numpy as np
 import trimesh
@@ -19,16 +18,14 @@ from .base_renderer import CameraImages, Renderer
 try:
     sys.path.append(os.path.join(miscu.get_src_dir(), "ext/LuisaRender/build/bin"))
     import LuisaRenderPy
-
-    LUISA_IMPORT_ERROR: ImportError | None = None
-    logging_class = {
-        "debug": LuisaRenderPy.LogLevel.DEBUG,
-        "info": LuisaRenderPy.LogLevel.INFO,
-        "warning": LuisaRenderPy.LogLevel.WARNING,
-    }
 except ImportError as e:
-    LUISA_IMPORT_ERROR = e
+    gs.raise_exception_from("Failed to import LuisaRenderer.", e)
 
+logging_class = {
+    "debug": LuisaRenderPy.LogLevel.DEBUG,
+    "info": LuisaRenderPy.LogLevel.INFO,
+    "warning": LuisaRenderPy.LogLevel.WARNING,
+}
 rigid_as_deformable = True
 sphere_light_as_mesh = True
 
@@ -140,12 +137,7 @@ def _get_luisa_thin_lens(fov: float, res: tuple[int, int], lens: "gs.options.Thi
 
 
 class Raytracer(Renderer[RayTracerOptions]):
-    has_scene_lights: ClassVar[bool] = False
-
     def __init__(self, visualizer, options, vis_options):
-        if LUISA_IMPORT_ERROR is not None:
-            gs.raise_exception_from("Failed to import LuisaRenderer.", LUISA_IMPORT_ERROR)
-
         super().__init__(visualizer, options, vis_options)
         self.visualizer = visualizer
         self.scene = visualizer.scene
