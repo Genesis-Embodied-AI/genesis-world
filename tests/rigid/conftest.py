@@ -1171,7 +1171,7 @@ def hinge_slide():
 
 @pytest.fixture(scope="session")
 def general_actuator():
-    """Generate an MJCF model with mixed actuator types: PD, general, and non-actuated."""
+    """Generate an MJCF model with mixed actuator types: PD, general, motor, and geared PD."""
     mjcf = ET.Element("mujoco", model="general_actuator")
     ET.SubElement(mjcf, "option", timestep="0.01")
     worldbody = ET.SubElement(mjcf, "worldbody")
@@ -1186,6 +1186,9 @@ def general_actuator():
         body3, "joint", name="hinge_motor", type="hinge", axis="0 1 0", damping="0.2", actuatorfrcrange="-4 4"
     )
     ET.SubElement(body3, "geom", type="capsule", size="0.03 0.15", mass="0.3")
+    body4 = ET.SubElement(body3, "body", name="link4", pos="0 0 -0.3")
+    ET.SubElement(body4, "joint", name="hinge_geared", type="hinge", axis="0 1 0", armature="0.05")
+    ET.SubElement(body4, "geom", type="capsule", size="0.02 0.1", mass="0.2")
     actuator = ET.SubElement(mjcf, "actuator")
     ET.SubElement(actuator, "position", name="act_pd", joint="hinge_pd", kp="100", kv="2", forcerange="-20 20")
     ET.SubElement(
@@ -1201,6 +1204,7 @@ def general_actuator():
     ET.SubElement(
         actuator, "motor", name="act_motor", joint="hinge_motor", gear="5", ctrlrange="-1 1", forcerange="6 8"
     )
+    ET.SubElement(actuator, "position", name="act_geared", joint="hinge_geared", gear="-2", kp="5", kv="0.2")
     return mjcf
 
 

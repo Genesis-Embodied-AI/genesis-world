@@ -498,12 +498,13 @@ def check_mujoco_model_consistency(
     for v in mj_sim.model.actuator_biastype:
         assert v in (mujoco.mjtBias.mjBIAS_AFFINE, mujoco.mjtBias.mjBIAS_NONE)
 
-    # NOTE: not considering gear for biasprm (only relevant for AFFINE actuators where gear=1 in practice).
     gs_act_gain = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.act_gain)
     gs_act_bias = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.act_bias)
     mj_gear = mj_sim.model.actuator_gear[:, 0]
     mj_gainprm = mj_sim.model.actuator_gainprm[:, 0] * mj_gear
     mj_biasprm = mj_sim.model.actuator_biasprm[:, :3] * mj_gear[:, None]
+    # The actuator sees the joint position and velocity multiplied by the gear
+    mj_biasprm[:, 1:] *= mj_gear[:, None]
     assert_allclose(gs_act_gain[gs_motors_idx], mj_gainprm[mj_motors_idx], tol=tol)
     assert_allclose(gs_act_bias[gs_motors_idx], mj_biasprm[mj_motors_idx], tol=tol)
 
