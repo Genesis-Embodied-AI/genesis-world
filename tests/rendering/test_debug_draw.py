@@ -462,6 +462,7 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
             # Ambient light alone shades every face of a link with its exact color, which is read back pixel by pixel
             ambient_light=(1.0, 1.0, 1.0),
             lights=[],
+            split_envs=True,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.3, -2.4, 1.4),
@@ -499,19 +500,15 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
             ((0.7, 0.0, 0.1), BOX_COLOR),
         )
     ]
-    # The debug cameras draw the colors, and the other ones the entities as they look, each in its environment
-    cams_debug, cams_plain = (
-        [
-            scene.add_camera(
-                res=RES,
-                pos=(0.3, -2.4, 1.4),
-                lookat=(0.3, 0.0, 0.15),
-                fov=45,
-                env_idx=env_idx,
-                debug=debug,
-            )
-            for env_idx in (range(n_envs) if n_envs > 0 else (None,))
-        ]
+    # The debug camera draws the colors, and the other one the entities as they look
+    cam_debug, cam_plain = (
+        scene.add_camera(
+            res=RES,
+            pos=(0.3, -2.4, 1.4),
+            lookat=(0.3, 0.0, 0.15),
+            fov=45,
+            debug=debug,
+        )
         for debug in (True, False)
     )
     scene.build(n_envs=n_envs)
@@ -521,8 +518,10 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
         boxes[2].set_pos((0.0, 0.0, 0.5), envs_idx=1)
     links_idxc = {key[1]: idxc for idxc, key in scene.segmentation_idx_dict.items() if idxc > 0}
 
-    def get_links_color(cams):
-        rgb, _, seg, _ = zip(*(cam.render(rgb=True, segmentation=True) for cam in cams))
+    def get_links_color(cam):
+        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True)
+        rgb = rgb.reshape((max(n_envs, 1), RES[1], RES[0], 3))
+        seg = seg.reshape((max(n_envs, 1), RES[1], RES[0]))
         # The median over the pixels of a link leaves its antialiased edges out
         return np.array(
             [
@@ -537,8 +536,8 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
 
     # Awake, the links of one island share one hue, each at the brightness of its own material, and the islands of one
     # environment have distinct hues. The cameras showing the scene as it looks draw the materials.
-    colors_awake = get_links_color(cams_debug)
-    colors_plain = get_links_color(cams_plain)
+    colors_awake = get_links_color(cam_debug)
+    colors_plain = get_links_color(cam_plain)
     assert_allclose(colors_plain[:, (1, 3)], 255.0 * np.array(BOX_COLOR[:3]), atol=4.0)
     assert_allclose(colors_plain[:, 2].sum(axis=-1) / colors_plain[:, 1].sum(axis=-1), 0.5, atol=0.05)
     # Pixels encode the shaded color through a gamma that is no exact inverse of the sRGB decode of the material, so a
@@ -554,15 +553,15 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
     for _ in range(30):
         scene.step()
     assert qd_to_torch(scene.rigid_solver.dyn_state.links.is_hibernated)[1:].all()
-    colors_asleep = get_links_color(cams_debug)
-    assert_allclose(get_links_color(cams_plain), colors_plain, atol=1.0)
+    colors_asleep = get_links_color(cam_debug)
+    assert_allclose(get_links_color(cam_plain), colors_plain, atol=1.0)
 
     # Without the islands, a sleeping link is its material faded toward the same grey, and without hibernation either
     # the debug views draw the links as they look, the ground throughout
     render_context.set_islands(False)
-    colors_asleep_plain = get_links_color(cams_debug)
+    colors_asleep_plain = get_links_color(cam_debug)
     render_context.set_hibernation(False)
-    assert_allclose(get_links_color(cams_debug), colors_plain, atol=1.0)
+    assert_allclose(get_links_color(cam_debug), colors_plain, atol=1.0)
     for colors in (colors_awake, colors_asleep, colors_asleep_plain):
         assert_equal(colors[:, 0], colors_plain[:, 0])
     # The grey a sleeping link fades toward is read off the fade of its material, then the fade of its island color
@@ -574,7 +573,7 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
 
     # The islands alone color the sleeping links as when they were awake
     render_context.set_islands(True)
-    assert_allclose(get_links_color(cams_debug), colors_awake, atol=1.0)
+    assert_allclose(get_links_color(cam_debug), colors_awake, atol=1.0)
 
 
 @pytest.mark.required
@@ -632,6 +631,7 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
         ),
         vis_options=gs.options.VisOptions(
             debug=True,
+            split_envs=True,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -1.0, 0.3),
@@ -652,17 +652,13 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
             pos=(0.15, 0.0, 0.0),
         ),
     )
-    cams = [
-        scene.add_camera(
-            res=(320, 240),
-            pos=(0.0, -1.0, 0.3),
-            lookat=(0.0, 0.0, 0.0),
-            fov=40,
-            env_idx=env_idx,
-            debug=True,
-        )
-        for env_idx in range(2)
-    ]
+    cam = scene.add_camera(
+        res=(320, 240),
+        pos=(0.0, -1.0, 0.3),
+        lookat=(0.0, 0.0, 0.0),
+        fov=40,
+        debug=True,
+    )
     scene.build(n_envs=2)
 
     # A force pushes the first box and a pure torque twists the second in the first environment alone over one step.
@@ -673,8 +669,8 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
     scene.step()
     box.control_dofs_force(0.0)
     for _ in range(2):
-        for cam in cams:
-            rgb_env, *_ = cam.render(rgb=True)
+        rgb, *_ = cam.render(rgb=True)
+        for rgb_env in rgb:
             assert rgb_array_to_png_bytes(rgb_env) == png_snapshot
         scene.step()
 
@@ -780,6 +776,7 @@ def test_islands_colors_single_tree(renderer, show_viewer):
         vis_options=gs.options.VisOptions(
             ambient_light=(1.0, 1.0, 1.0),
             lights=[],
+            split_envs=True,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -2.4, 1.4),
@@ -804,22 +801,20 @@ def test_islands_colors_single_tree(renderer, show_viewer):
             color=BOX_COLOR,
         ),
     )
-    cams = [
-        scene.add_camera(
-            res=RES,
-            pos=(0.0, -2.4, 1.4),
-            lookat=(0.0, 0.0, 0.15),
-            fov=45,
-            env_idx=env_idx,
-            debug=True,
-        )
-        for env_idx in range(2)
-    ]
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -2.4, 1.4),
+        lookat=(0.0, 0.0, 0.15),
+        fov=45,
+        debug=True,
+    )
     scene.build(n_envs=2)
     box_idxc = next(idxc for idxc, key in scene.segmentation_idx_dict.items() if idxc > 0 and key[1] == 1)
 
     def get_box_chroma():
-        rgb, _, seg, _ = zip(*(cam.render(rgb=True, segmentation=True) for cam in cams))
+        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True)
+        rgb = rgb.reshape((2, RES[1], RES[0], 3))
+        seg = seg.reshape((2, RES[1], RES[0]))
         colors = np.array([np.median(rgb_env[seg_env == box_idxc], axis=0) for rgb_env, seg_env in zip(rgb, seg)])
         return colors / colors.sum(axis=-1, keepdims=True)
 
@@ -851,6 +846,7 @@ def test_debug_particle_tracking(renderer):
             ambient_light=(1.0, 1.0, 1.0),
             lights=[],
             debug=True,
+            split_envs=True,
         ),
         renderer=renderer,
         show_viewer=False,
@@ -864,26 +860,22 @@ def test_debug_particle_tracking(renderer):
             sampler="regular",
         ),
     )
-    cams = [
-        scene.add_camera(
-            res=RES,
-            pos=(0.0, -0.8, 0.2),
-            lookat=(0.0, 0.0, 0.2),
-            fov=40,
-            env_idx=env_idx,
-            debug=True,
-        )
-        for env_idx in range(2)
-    ]
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -0.8, 0.2),
+        lookat=(0.0, 0.0, 0.2),
+        fov=40,
+        debug=True,
+    )
     scene.build(n_envs=2)
 
     # Both markers start on the left. In the second environment one particle moves right and the other disappears.
     liquid.set_particles_pos(poss=[(-0.15, -0.2, 0.15), (-0.15, -0.2, 0.25)], particles_idx_local=[1, 5])
     marker = scene.draw_debug_particles(liquid, particles_idx_local=[1, 5], radius=0.04, color=(0.0, 1.0, 0.0, 1.0))
-    before = np.stack([cam.render()[0] for cam in cams])
+    before, *_ = cam.render()
     liquid.set_particles_pos(poss=(0.15, -0.2, 0.15), particles_idx_local=1, envs_idx=1)
     liquid.set_particles_active(actives=False, particles_idx_local=5, envs_idx=1)
-    after = np.stack([cam.render()[0] for cam in cams])
+    after, *_ = cam.render()
 
     for rgb, right in ((before, False), (after, True)):
         green = np.isclose(rgb, (0, 255, 0), atol=3.0).all(axis=-1)
@@ -891,7 +883,7 @@ def test_debug_particle_tracking(renderer):
         assert_equal(halves, [[True, False], [not right, right]])
 
     scene.clear_debug_object(marker)
-    cleared = np.stack([cam.render()[0] for cam in cams])
+    cleared, *_ = cam.render()
     assert not np.isclose(cleared, (0, 255, 0), atol=3.0).all(axis=-1).any()
 
     with pytest.raises(gs.GenesisException):
@@ -911,6 +903,7 @@ def test_muscle_groups_colors(renderer):
             ambient_light=(1.0, 1.0, 1.0),
             lights=[],
             debug=True,
+            split_envs=True,
         ),
         renderer=renderer,
         show_viewer=False,
@@ -928,17 +921,13 @@ def test_muscle_groups_colors(renderer):
             color=MUSCLE_COLOR,
         ),
     )
-    cams = [
-        scene.add_camera(
-            res=RES,
-            pos=(0.0, -0.8, 0.15),
-            lookat=(0.0, 0.0, 0.15),
-            fov=40,
-            env_idx=env_idx,
-            debug=True,
-        )
-        for env_idx in range(2)
-    ]
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -0.8, 0.15),
+        lookat=(0.0, 0.0, 0.15),
+        fov=40,
+        debug=True,
+    )
     scene.build(n_envs=2)
 
     # The camera looks along +y, so that the left half of the image shows the particles on the side of negative x
@@ -946,10 +935,10 @@ def test_muscle_groups_colors(renderer):
     groups_rgb = 255.0 * mu.hsv_to_rgb(np.array([0.0, LABELS_HUE_STEP]), saturation=0.8, value=0.95)
 
     def get_sides_color():
-        rgb, _, seg, _ = zip(*(cam.render(rgb=True, segmentation=True) for cam in cams))
-        is_muscle = np.stack(seg) == next(
-            idxc for idxc, key in scene.segmentation_idx_dict.items() if key == muscle.idx
-        )
+        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True)
+        rgb = rgb.reshape((2, RES[1], RES[0], 3))
+        seg = seg.reshape((2, RES[1], RES[0]))
+        is_muscle = seg == next(idxc for idxc, key in scene.segmentation_idx_dict.items() if key == muscle.idx)
         # The median over the pixels of each side leaves the antialiased edges and the middle column out
         return np.array(
             [

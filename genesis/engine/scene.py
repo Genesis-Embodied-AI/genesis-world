@@ -927,7 +927,7 @@ class Scene(BuildableMixin, RBC):
             ``VisOptions.debug``). The Rasterizer renders it whatever the renderer of the scene, so that it records the
             simulation at any resolution and from any pose without interfering with what robots perceive from their
             environment. Bound to no environment, it returns a single image of every rendered environment, laid out side
-            by side. Its pose is then in the frame of the first one. Defaults to False.
+            by side in the frame of the first one, unless ``VisOptions.split_envs`` is set. Defaults to False.
         lens : gs.options.ThinLens | gs.options.FisheyeLens | None
             The lens of a pinhole camera, which makes it a thin-lens camera, or the calibrated lens of a fisheye camera,
             None for a sharp pinhole image or an equidistant fisheye. Defaults to None.

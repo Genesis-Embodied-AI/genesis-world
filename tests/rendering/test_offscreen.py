@@ -1920,6 +1920,7 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
         ),
         vis_options=gs.options.VisOptions(
             show_world_frame=True,
+            split_envs=True,
             rendered_envs_idx=RENDERED_ENVS,
         ),
         viewer_options=gs.options.ViewerOptions(
@@ -1958,18 +1959,14 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
         fov=30,
         GUI=show_viewer,
     )
-    cams_debug = [
-        scene.add_camera(
-            res=CAM_RES,
-            pos=(3.5, 0.0, 2.5),
-            lookat=(0.0, 0.0, 0.5),
-            fov=30,
-            GUI=show_viewer,
-            env_idx=env_idx,
-            debug=True,
-        )
-        for env_idx in RENDERED_ENVS
-    ]
+    cam_debug = scene.add_camera(
+        res=CAM_RES,
+        pos=(3.5, 0.0, 2.5),
+        lookat=(0.0, 0.0, 0.5),
+        fov=30,
+        debug=True,
+        GUI=show_viewer,
+    )
     cam_bound = scene.add_camera(
         res=CAM_RES,
         pos=(3.5, 0.0, 2.5),
@@ -2026,10 +2023,11 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
 
     # Render both cameras
     rgb, *_ = cam.render(rgb=True)
-    rgb_debug = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
+    rgb_debug, *_ = cam_debug.render(rgb=True)
     assert rgb is not None and rgb_debug is not None
 
     assert rgb.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
+    assert rgb_debug.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
 
     # Batched set_pose: keep side view for env 0, switch to top-down view for env 1
     rgb_before = rgb.copy()
@@ -2107,21 +2105,20 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
     franka.set_dofs_position(dofs_pos[::-1])
     for _ in range(2):
         scene.step()
-    for cam_debug in cams_debug:
-        cam_debug.render(rgb=True)
+    cam_debug.render(rgb=True)
     scene.reset()
     franka.set_dofs_position(dofs_pos)
     scene.step()
-    rgb_debug_reset = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
+    rgb_debug_reset, *_ = cam_debug.render(rgb=True)
     assert_equal(rgb_debug_reset, rgb_debug)
 
     # The contacts of the latest step no longer hold after a reset, so their arrows, cyan and magenta, leave the arm
     # resting against the ground until the next step, while the frames of the links stay, and the arm in contact with
     # nothing renders as before.
     scene.reset(scene.get_state())
-    rgb_debug_hidden = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
+    rgb_debug_hidden, *_ = cam_debug.render(rgb=True)
     scene.step()
-    rgb_debug_step = np.stack([cam_debug.render(rgb=True)[0] for cam_debug in cams_debug])
+    rgb_debug_step, *_ = cam_debug.render(rgb=True)
     arrow_pixel_counts = []
     for rgb_debug_i in (rgb_debug, rgb_debug_hidden, rgb_debug_step):
         red, green, blue = np.moveaxis(rgb_debug_i[0], -1, 0)

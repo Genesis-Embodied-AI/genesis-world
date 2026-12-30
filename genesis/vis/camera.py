@@ -169,10 +169,10 @@ class Camera(BuildableMixin, RBC):
         n_envs = self._visualizer.scene.n_envs
         rendered_envs_idx = self._visualizer.context.rendered_envs_idx
         # A camera renders each environment apart, but for a debug camera bound to none, which lays them out side by
-        # side as the interactive viewer does
-        self._is_split = self._renderer.is_batched and not (self._debug and self._env_idx is None)
-        if self._renderer is self._visualizer.rasterizer and self._visualizer.context.split_envs is not None:
-            self._is_split = self._visualizer.context.split_envs
+        # side as the interactive viewer does unless the scene asks otherwise
+        self._is_split = self._renderer.is_batched and (
+            not self._debug or self._env_idx is not None or self._visualizer.context.split_envs
+        )
         self._is_batched = n_envs > 0 and self._is_split and self._env_idx is None
         if n_envs > 0:
             if self._env_idx is None:
@@ -410,7 +410,7 @@ class Camera(BuildableMixin, RBC):
         ----
         With parallel environments, a camera returns a stack of images, one per rendered environment (see
         ``VisOptions.rendered_envs_idx``). A camera bound to an environment (`env_idx`) returns one image of it, and a
-        debug camera bound to none returns one image of every rendered environment, laid out side by side.
+        debug camera bound to none returns a single image of them side by side, unless ``VisOptions.split_envs`` is set.
 
         Parameters
         ----------

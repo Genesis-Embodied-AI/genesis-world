@@ -317,6 +317,11 @@ class VisOptions(Options):
     plane_reflection : bool
         Whether a plane mirrors the scene in the rasterizer, as much as the reflectance of its surface gives and blurred
         by its roughness. It costs one more render of the scene per frame of each camera. Defaults to False.
+    split_envs : bool
+        Whether a debug camera bound to no environment renders each environment apart, as the other cameras do, or all
+        of them in one image, laid out side by side as the interactive viewer shows them. Apart, it returns one image
+        per rendered environment, at the cost of one render for each. In one image, it is cheaper and shows the
+        environments next to each other, with coarser shadows (see ``Scene.add_light``). Defaults to False.
     background_color : tuple of float, shape (3,)
         The color of the scene background.
     ambient_light : tuple of float, shape (3,)
@@ -359,7 +364,7 @@ class VisOptions(Options):
     show_cameras: StrictBool = False
     shadow: StrictBool = True
     plane_reflection: StrictBool = False
-    split_envs: StrictBool | None = None
+    split_envs: StrictBool = False
     background_color: UnitIntervalVec3Type = (0.04, 0.08, 0.12)
     ambient_light: UnitIntervalVec3Type = (0.1, 0.1, 0.1)
     visualize_mpm_boundary: StrictBool | None = None
@@ -392,15 +397,13 @@ class VisOptions(Options):
             )
         env_separate_rigid = data.pop("env_separate_rigid", None)
         if env_separate_rigid is not None:
+            gs.logger.warning(
+                "Viewer option 'env_separate_rigid' is deprecated and will be removed in a future release. "
+                "Please use 'split_envs' instead."
+            )
             if data.get("split_envs") is not None:
                 raise ValueError("Cannot specify both 'env_separate_rigid' and 'split_envs'.")
             data["split_envs"] = env_separate_rigid
-        if data.get("split_envs") is not None:
-            gs.logger.warning(
-                "Visualization options 'split_envs' and 'env_separate_rigid' are deprecated. A camera returns one "
-                "image per rendered environment, or that of its environment given 'env_idx'. Use "
-                "'scene.add_camera(debug=True)' for one image of every environment laid out side by side."
-            )
         for name, replacement in (
             ("show_link_frame", "'RigidOptions(vis=RigidVisOptions(link_frames={}))'"),
             ("link_frame_size", "'RigidOptions(vis=RigidVisOptions(link_frame_size={}))'"),
