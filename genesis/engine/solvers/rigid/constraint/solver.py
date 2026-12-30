@@ -6134,7 +6134,10 @@ def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
                 # The chord misses the rotation of the tangent. The norm remainder is
                 # T |unit - unit0|^2 / 2. Symmetrizing the remainder gives the derivative.
                 near = y0 / T0 if T0 <= T else y / T
-                turn = (qd.min(T0, T) / qd.max(T0, T)) * (v - beta * near).norm_sqr()
+                # Scale before squaring. Reassociation of min(T0, T) * |v - beta * near|^2
+                # can otherwise underflow even when the ratio of the two norms is near one.
+                scale = qd.sqrt(qd.min(T0, T) / qd.max(T0, T))
+                turn = (scale * (v - beta * near)).norm_sqr()
                 stick = 1.0 + 1.0 / cone.mu**2
                 radial0 = stick if zone0 == 1 else (gap0 / T0 if zone0 == 2 else 0.0)
                 radial = stick if zone == 1 else (gap / T if zone == 2 else 0.0)
