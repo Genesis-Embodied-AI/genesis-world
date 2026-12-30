@@ -12,11 +12,9 @@ from genesis.engine.render_context import StaticMeshBatch
 from genesis.utils.geom import pos_lookat_up_to_T, trans_quat_to_T, trans_to_T
 from genesis.utils.misc import tensor_to_array
 
-from ..conftest import SKIP_NO_LUISA, SKIP_NO_MADRONA
-from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
+from ..conftest import SKIP_NO_MADRONA
+from ..utils.assertions import assert_allclose, assert_equal, rgb_array_to_png_bytes
 
-# LuisaRenderPy is found through the path that genesis appends as it is imported
-ENABLE_RAYTRACER = find_spec("LuisaRenderPy") is not None
 ENABLE_MADRONA = find_spec("gs_madrona") is not None
 
 
@@ -276,6 +274,15 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
             color=(1.0, 0.5, 0.5),
         ),
     )
+    ghost = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=0.1,
+        ),
+        material=gs.materials.Kinematic(),
+        surface=gs.surfaces.Smooth(
+            color=(0.5, 0.5, 1.0),
+        ),
+    )
     camera = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=CAM_RES,
@@ -287,7 +294,10 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
     )
     scene.build(n_envs=2)
 
-    sphere.set_pos([[0.0, 0.0, 2.0], [1.0, 0.5, 0.3]])
+    # The kinematic sphere starts hidden inside the rigid one
+    spheres_pos = [[0.0, 0.0, 2.0], [1.0, 0.5, 0.3]]
+    sphere.set_pos(spheres_pos)
+    ghost.set_pos(spheres_pos)
     scene.step()
 
     data = camera.read()
@@ -304,6 +314,14 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
 
     for i in range(scene.n_envs):
         assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
+
+    # Taking the kinematic sphere out in one environment shows it in the image of that environment alone
+    ghost.set_pos((1.0, -0.8, 0.8), envs_idx=1)
+    scene.step()
+    rgb = camera.read().rgb
+    ghost_px = ((rgb[..., 2] > rgb[..., 0]) & (rgb[..., 2] - rgb[..., 0] > 100)).sum(dim=(-2, -1))
+    assert ghost_px[0] == 0
+    assert ghost_px[1] > 20
 
 
 @pytest.mark.slow  # ~200s
@@ -527,246 +545,6 @@ def test_batch_renderer_destroy():
     gc.collect()
 
     assert renderer_ref() is None
-    assert image_ref() is None
-
-
-@pytest.mark.required
-@pytest.mark.parametrize("n_envs", [0, 1])
-@pytest.mark.skipif(not ENABLE_RAYTRACER, reason=SKIP_NO_LUISA)
-def test_raytracer(n_envs, png_snapshot, tol):
-    # Relax pixel matching because RayTracer is not deterministic between different hardware (eg RTX6000 vs H100), even
-    # without denoiser.
-    png_snapshot.extension._blurred_kernel_size = 3
-
-    scene = gs.Scene(
-        renderer=gs.renderers.RayTracer(
-            env_surface=gs.surfaces.Emission(
-                emissive_texture=gs.textures.ColorTexture(
-                    color=(0.2, 0.3, 0.5),
-                ),
-            ),
-            env_radius=20.0,
-        ),
-        show_viewer=False,
-    )
-    scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    sphere = scene.add_entity(
-        morph=gs.morphs.Sphere(
-            radius=0.5,
-            pos=(0.0, 0.0, 1.0),
-        ),
-        surface=gs.surfaces.Default(
-            color=(1.0, 0.5, 0.5),
-        ),
-    )
-
-    scene.add_mesh_light(
-        morph=gs.morphs.Sphere(
-            pos=(2.0, 2.0, 5.0),
-            radius=0.5,
-        ),
-        color=(10.0, 10.0, 10.0, 1.0),
-        intensity=1.0,
-    )
-    camera_common_options = dict(
-        res=(128, 256),
-        pos=(-2.0, 0.0, 1.5),
-        lookat=(0.0, 0.0, 1.0),
-        up=(0.0, 0.0, 1.5),
-        fov=70.0,
-        model="pinhole",
-        spp=64,
-        denoise=False,
-    )
-    camera_1 = scene.add_sensor(
-        gs.sensors.RaytracerCameraOptions(
-            **camera_common_options,
-            env_surface=gs.surfaces.Emission(
-                emissive_texture=gs.textures.ColorTexture(
-                    color=(0.2, 0.3, 0.5),
-                ),
-            ),
-            env_radius=20.0,
-        )
-    )
-    camera_2 = sphere.add_sensor(
-        gs.sensors.RaytracerCameraOptions(
-            **camera_common_options,
-            offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
-        )
-    )
-    # Attached without offset_T, the pose given by pos, lookat and up becomes the offset relative to the link
-    camera_3 = sphere.add_sensor(
-        gs.sensors.RaytracerCameraOptions(
-            **camera_common_options,
-        )
-    )
-    scene_camera = scene.add_camera(
-        model="pinhole",
-        res=camera_common_options["res"],
-        fov=camera_common_options["fov"],
-        spp=camera_common_options["spp"],
-        denoise=False,
-        near=0.05,
-        far=100.0,
-        env_idx=None if n_envs == 0 else 0,
-    )
-
-    scene.build(n_envs=n_envs)
-
-    camera_offset_T = pos_lookat_up_to_T(
-        np.array(camera_common_options["pos"], dtype=gs.np_float),
-        np.array(camera_common_options["lookat"], dtype=gs.np_float),
-        np.array(camera_common_options["up"], dtype=gs.np_float),
-    )
-    scene_camera.attach(sphere.base_link, offset_T=camera_offset_T)
-
-    scene.step()
-    for camera in (camera_1, camera_2):
-        data = camera.read()
-        if n_envs > 0:
-            for i in range(n_envs):
-                assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
-        else:
-            assert rgb_array_to_png_bytes(data.rgb) == png_snapshot
-
-    scene_camera.move_to_attach()
-    scene_rgb, *_ = scene_camera.render(rgb=True)
-    camera_rgb = camera_3.read().rgb
-    # CameraSensorArray composes link and offset poses in gs.tc_float while Camera.move_to_attach multiplies 4x4
-    # matrices in float64. The two transforms agree to fp32 precision, while Monte Carlo path tracing turns a 1-ULP
-    # ray perturbation into a handful of pixel differences.
-    camera_pos = camera_3.get_pos()
-    camera_quat = camera_3.get_quat()
-    camera_T = trans_quat_to_T(
-        camera_pos if n_envs == 0 else camera_pos[0], camera_quat if n_envs == 0 else camera_quat[0]
-    )
-    assert_allclose(camera_T, scene_camera.transform, tol=tol)
-    assert_pixel_match(tensor_to_array(camera_rgb if n_envs == 0 else camera_rgb[0]), scene_rgb)
-
-
-@pytest.mark.required
-@pytest.mark.skipif(not ENABLE_RAYTRACER, reason=SKIP_NO_LUISA)
-def test_raytracer_thin_lens(show_viewer):
-    CAMERA_POS = (1.5, 0.0, 0.6)
-    CAMERA_LOOKAT = (0.0, 0.0, 0.1)
-
-    scene = gs.Scene(
-        renderer=gs.renderers.RayTracer(),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=CAMERA_POS,
-            camera_lookat=CAMERA_LOOKAT,
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.2, 0.2, 0.2),
-            pos=(0.0, 0.0, 0.1),
-        ),
-        surface=gs.surfaces.Default(
-            color=(1.0, 0.5, 0.2),
-        ),
-    )
-    scene.add_mesh_light(
-        morph=gs.morphs.Sphere(
-            pos=(2.0, 2.0, 5.0),
-            radius=0.5,
-        ),
-        color=(10.0, 10.0, 10.0, 1.0),
-        intensity=1.0,
-    )
-    sensors = []
-    for model, focal_len in (("pinhole", 0.05), ("thinlens", 0.05), ("thinlens", 0.3)):
-        sensor = scene.add_sensor(
-            gs.sensors.RaytracerCameraOptions(
-                res=(320, 240),
-                pos=CAMERA_POS,
-                lookat=CAMERA_LOOKAT,
-                fov=40.0,
-                model=model,
-                spp=64,
-                denoise=False,
-                aperture=2.0,
-                focal_len=focal_len,
-                focus_dist=np.linalg.norm(np.subtract(CAMERA_LOOKAT, CAMERA_POS)),
-            )
-        )
-        sensors.append(sensor)
-    camera = scene.add_camera(
-        res=(320, 240),
-        pos=CAMERA_POS,
-        lookat=CAMERA_LOOKAT,
-        fov=40.0,
-        spp=64,
-        denoise=False,
-        lens=gs.options.ThinLens(
-            aperture=2.0,
-            focal_len=0.3,
-        ),
-    )
-    scene.build()
-
-    scene.step()
-    images = [tensor_to_array(sensor.read().rgb) for sensor in sensors]
-    images.append(camera.render(rgb=True)[0])
-    boxes_extent, floor_sharpnesses = [], []
-    for rgb in images:
-        rgb = rgb.astype(np.float32)
-        ys, xs = np.nonzero(rgb[..., 0] - rgb[..., 2] > 60.0)
-        boxes_extent.append((xs.min(), xs.max(), ys.min(), ys.max()))
-        # The edges of the far floor, on the image averaged over blocks of pixels against the noise of the sampling
-        floor_luminance = rgb[24:72, :, :].mean(axis=-1).reshape((12, 4, 80, 4)).mean(axis=(1, 3))
-        floor_sharpnesses.append(np.hypot(*np.gradient(floor_luminance)).mean())
-
-    # The field of view frames the scene whatever the lens, as a short focal length shows the box around the focus
-    # distance sharp
-    assert_allclose(boxes_extent[1], boxes_extent[0], atol=1.0)
-    # A longer focal length at the same f-number is a wider lens, which blurs more the floor behind the box
-    assert floor_sharpnesses[2] < 0.85 * floor_sharpnesses[1]
-    # The lens of a camera of the scene renders as that of a camera sensor
-    assert_allclose(boxes_extent[3], boxes_extent[2], atol=1.0)
-    assert_allclose(floor_sharpnesses[3], floor_sharpnesses[2], rtol=0.02)
-
-
-@pytest.mark.required
-@pytest.mark.skipif(not ENABLE_RAYTRACER, reason=SKIP_NO_LUISA)
-def test_raytracer_destroy():
-    scene = gs.Scene(
-        renderer=gs.renderers.RayTracer(
-            env_surface=gs.surfaces.Emission(
-                emissive_texture=gs.textures.ColorTexture(color=(0.2, 0.3, 0.5)),
-            ),
-            env_radius=20.0,
-        ),
-        show_viewer=False,
-    )
-
-    cam1 = scene.add_sensor(
-        gs.sensors.RaytracerCameraOptions(
-            res=(64, 64),
-        )
-    )
-    cam2 = scene.add_sensor(
-        gs.sensors.RaytracerCameraOptions(
-            res=(64, 64),
-        )
-    )
-
-    scene.build()
-    cam1.read()
-    cam2.read()
-
-    # The frames die with the scene, whatever handle survives it
-    image_ref = weakref.ref(cam1._array.images[0])
-    scene.destroy()
-    gc.collect()
-
     assert image_ref() is None
 
 

@@ -9,11 +9,12 @@ from genesis.constants import IMAGE_TYPE
 from genesis.engine.light import LightsData
 from genesis.engine.render_context import DynamicMesh
 from genesis.engine.state_change import StateChange, Tracker
+from genesis.options.renderers import BatchRenderer as BatchRendererOptions
 from genesis.options.vis import FisheyeLens
-from genesis.repr_base import RBC
 from genesis.utils.geom import pixels_ray_cosine
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 
+from .base_renderer import CameraImages, Renderer
 from .camera import Camera
 from .rasterizer.context import SEGMENTATION_LEVELS, SegmentationColorMap
 
@@ -273,17 +274,17 @@ class Light:
         return self._attenuation
 
 
-class BatchRenderer(BuildableMixin, RBC):
+class BatchRenderer(Renderer[BatchRendererOptions]):
     """
     This class is used to manage batch rendering
     """
 
-    def __init__(self, visualizer, renderer_options, vis_options):
-        self._visualizer = visualizer
+    def __init__(self, visualizer, options, vis_options):
+        super().__init__(visualizer, options, vis_options)
         self._lights = gs.List()
         # The values of the lights of the scene among '_lights', None if it holds none of them
         self._scene_lights_data: LightsData | None = None
-        self._use_rasterizer = renderer_options.use_rasterizer
+        self._use_rasterizer = options.use_rasterizer
         self._renderer = None
         self._geom_retriever = GenesisGeomRetriever(self._visualizer.scene.rigid_solver, vis_options.segmentation_level)
         self._data_cache = {}
@@ -291,7 +292,17 @@ class BatchRenderer(BuildableMixin, RBC):
         self._trackers: list[Tracker] = []
         self._t = -1
 
-    def add_light(self, pos, dir, color, intensity, directional, castshadow, cutoff, attenuation):
+    def add_light(
+        self,
+        pos,
+        dir,
+        color=(1.0, 1.0, 1.0),
+        intensity=1.0,
+        directional=False,
+        castshadow=True,
+        cutoff=45.0,
+        attenuation=0.0,
+    ):
         self._lights.append(Light(pos, dir, color, intensity, directional, castshadow, cutoff, attenuation))
 
     @gs.assert_unbuilt
@@ -310,7 +321,7 @@ class BatchRenderer(BuildableMixin, RBC):
 
         # Extract the complete list of non-debug cameras
         self._cameras = gs.List(
-            [camera for camera in self._visualizer._cameras if not isinstance(camera, Camera) or not camera.debug]
+            [camera for camera in self._visualizer.cameras if not isinstance(camera, Camera) or not camera.debug]
         )
         if not self._cameras:
             gs.raise_exception("Please add at least one camera when using BatchRender.")
@@ -333,9 +344,9 @@ class BatchRenderer(BuildableMixin, RBC):
         # Merge scene lights: inherit positional lights from the scene's batch renderer (if another instance owns them),
         # then append any explicit scene lights (or fall back to the default scene light when no lights exist at all).
         scene = self._visualizer.scene
-        scene_br = scene.visualizer._batch_renderer
-        if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
-            self._lights.extend(scene_br._lights)
+        scene_renderer = scene.visualizer.renderer
+        if not self._lights and isinstance(scene_renderer, BatchRenderer) and scene_renderer is not self:
+            self._lights.extend(scene_renderer._lights)
         if scene.desc.lights or scene.options.vis.lights or not self._lights:
             self._scene_lights_data = lights_data = scene.read_lights()
             self._trackers += [changelog.track(StateChange.VISUAL) for changelog in lights_data.changelogs]
@@ -426,8 +437,18 @@ class BatchRenderer(BuildableMixin, RBC):
         )
         self._is_built = True
 
-    def update_scene(self):
-        self._visualizer._context.update()
+    def add_camera(self, camera):
+        if camera.env_idx is not None:
+            gs.raise_exception("Binding a camera to one specific environment index not supported by BatchRender.")
+
+    def update_camera(self, camera):
+        # The images are kept until the scene or one of the cameras changes
+        self.reset()
+
+    def render_camera(self, camera, rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False):
+        # All the cameras are rendered at once no matter what
+        images = self.render(rgb, depth, segmentation, normal, antialiasing)
+        return CameraImages(*(None if data is None else data[camera.idx] for data in images))
 
     def render(self, rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False):
         """
@@ -473,7 +494,7 @@ class BatchRenderer(BuildableMixin, RBC):
 
         # Early return if everything requested is already cached
         if not any(needed):
-            return tuple(arr if req else None for req, arr in zip(request, cached))
+            return CameraImages(*(arr if req else None for req, arr in zip(request, cached)))
 
         if self._scene_lights_data is not None and self._scene_lights_data.is_changed.any():
             gs.raise_exception(
@@ -483,7 +504,7 @@ class BatchRenderer(BuildableMixin, RBC):
             )
 
         # Update scene
-        self.update_scene()
+        self._visualizer.context.update()
 
         # Render only what is needed (flags still passed to renderer)
         cameras_pos = torch.stack([torch.atleast_2d(camera.get_pos()) for camera in self._cameras], dim=1)
@@ -541,7 +562,9 @@ class BatchRenderer(BuildableMixin, RBC):
                 self._data_cache[(img_type, cache_key)] = rendered[img_type]
 
         # Return in the required order, or None if not requested
-        return tuple(self._data_cache[(img_type, cache_key)] if request[img_type] else None for img_type in IMAGE_TYPE)
+        return CameraImages(
+            *(self._data_cache[(img_type, cache_key)] if request[img_type] else None for img_type in IMAGE_TYPE)
+        )
 
     def colorize_seg_idxc_arr(self, seg_idxc_arr):
         return self._geom_retriever.seg_color_map.colorize_seg_idxc_arr(seg_idxc_arr)
@@ -558,6 +581,10 @@ class BatchRenderer(BuildableMixin, RBC):
 
     def reset(self):
         self._t = -1
+
+    @property
+    def is_batched(self) -> bool:
+        return True
 
     @property
     def lights(self):

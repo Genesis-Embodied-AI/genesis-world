@@ -1728,17 +1728,6 @@ class RigidEntity(KinematicEntity):
         # (e.g. the ground plane).
         self._is_local_collision_mask = isinstance(self._morph, (gs.morphs.MJCF, gs.morphs.USD))
 
-        # Imported here since the couplers import the rigid entity package
-        from genesis.engine.couplers import IPCCoupler
-
-        # Make sure that the entity is not object
-        if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
-            and self.material.coup_type == "ipc_only"
-            and any(l_desc.is_robot for l_desc in self._desc.links)
-        ):
-            gs.raise_exception("`RigidMaterial.coup_type='ipc_only'` only supported by rigid non-articulated objects.")
-
         super()._load_model()
 
         # Gathered once every variant is added, since the collision geoms of the variants of a link follow its own

@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from pydantic import Field, PrivateAttr, StrictBool, StrictInt, field_validator, model_validator
@@ -7,6 +7,10 @@ import genesis as gs
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, StrEnumType, Vec3FType
 
 from .options import Options
+
+if TYPE_CHECKING:
+    from genesis.engine.couplers import Coupler
+    from genesis.engine.solvers.base_solver import Solver
 
 ############################ Top level: simulator and coupler ############################
 """
@@ -50,9 +54,14 @@ class SimOptions(Options):
     requires_grad: StrictBool = False
 
 
-class BaseCouplerOptions(Options):
+class BaseCouplerOptions[CouplerT: "Coupler"](Options):
     """
     Base class for all coupler options.
+
+    The coupler of an extension derives its options from this class and states them as its generic argument, e.g.
+    ``class MyCoupler(Coupler[MyCouplerOptions]): ...``. Naming the coupler in turn, e.g.
+    ``class MyCouplerOptions(BaseCouplerOptions["MyCoupler"]): ...``, lets Genesis find it in the package of its options
+    without importing it beforehand.
     """
 
     pass
@@ -374,6 +383,18 @@ Parameters in these solver-specific options will override SimOptions if availabl
 """
 
 
+class SolverOptions[SolverT: "Solver"](Options):
+    """
+    Base class for all solver options.
+
+    The scene creates one solver for each of the solver options it holds, of the class registered for them. A solver
+    states the class of its options as its generic argument, e.g. ``class MySolver(RigidSolver, Solver[MyOptions])``,
+    and a scene given ``MyOptions``, a subclass of the options of a built-in solver, is simulated by it instead.
+    Naming the solver in turn, e.g. ``class MyOptions(RigidOptions, SolverOptions["MySolver"])``, lets Genesis find it in
+    the package of its options without importing it beforehand.
+    """
+
+
 class TimeBasedMixin(Options):
     """
     A mixin adding the integration interval `dt` to the options of the solvers that integrate over one.
@@ -553,7 +574,7 @@ class PBDVisOptions(ParticleVisOptions):
     constraints: StrictBool = False
 
 
-class KinematicOptions(Options):
+class KinematicOptions(SolverOptions):
     """
     Options configuring the KinematicSolver (visualization-only solver).
 
@@ -581,7 +602,7 @@ class KinematicOptions(Options):
     vis: KinematicVisOptions = Field(default_factory=KinematicVisOptions)
 
 
-class RigidOptions(GravityMixin, TimeBasedMixin):
+class RigidOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the RigidSolver.
 
@@ -841,7 +862,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
             gs.raise_exception("'RigidVisOptions.hibernation' requires 'RigidOptions.use_hibernation'.")
 
 
-class MPMOptions(GravityMixin, TimeBasedMixin):
+class MPMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the MPMSolver.
 
@@ -897,7 +918,7 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
             gs.raise_exception("Invalid pair of upper_bound and lower_bound.")
 
 
-class SPHOptions(GravityMixin, TimeBasedMixin):
+class SPHOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the SPHSolver, which keeps the liquid incompressible with divergence-free smoothed particle
     hydrodynamics (DFSPH).
@@ -985,7 +1006,7 @@ class SPHOptions(GravityMixin, TimeBasedMixin):
             self._hash_grid_res = np.ceil(np.array(self.hash_grid_res) / self.hash_grid_cell_size).astype(int).tolist()
 
 
-class PBDOptions(GravityMixin, TimeBasedMixin):
+class PBDOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the PBDSolver.
 
@@ -1081,7 +1102,7 @@ class FEMVisOptions(Options):
     constraints: StrictBool = False
 
 
-class FEMOptions(GravityMixin, TimeBasedMixin):
+class FEMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the FEMSolver.
 

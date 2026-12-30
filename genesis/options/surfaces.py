@@ -224,8 +224,7 @@ class Surface(Options):
     def base_color_factor(self) -> tuple[float, float, float]:
         """Color that the rasterizer multiplies the color of the surface by.
 
-        It is the albedo of a metal, which the color of the surface tints as it does for the ray tracer, and white for
-        any other surface.
+        It is the albedo of a metal, which the color of the surface tints, and white for any other surface.
         """
         return (1.0, 1.0, 1.0)
 
@@ -339,7 +338,7 @@ class DiffuseSurface(Surface):
     occlusion_texture : gs.textures.ImageTexture | None, optional
         Ambient occlusion texture of the surface, the share of the ambient light reaching each point, read from its
         first channel. The rasterizer darkens creases and cavities by it, which its lighting cannot shade otherwise,
-        for one more texture lookup per pixel. The raytracer computes this occlusion itself and ignores the texture.
+        for one more texture lookup per pixel.
     emissive_texture : gs.textures.Texture | None, optional
         Emissive texture of the surface.
     """
@@ -687,7 +686,7 @@ class Glass(Surface):
     occlusion_texture : gs.textures.ImageTexture | None, optional
         Ambient occlusion texture of the surface, the share of the ambient light reaching each point, read from its
         first channel. The rasterizer darkens creases and cavities by it, which its lighting cannot shade otherwise,
-        for one more texture lookup per pixel. The raytracer computes this occlusion itself and ignores the texture.
+        for one more texture lookup per pixel.
     emissive_texture : gs.textures.Texture | None, optional
         Emissive texture of the surface.
     """
@@ -795,7 +794,7 @@ class Metal(DiffuseSurface):
     occlusion_texture : gs.textures.ImageTexture | None, optional
         Ambient occlusion texture of the surface, the share of the ambient light reaching each point, read from its
         first channel. The rasterizer darkens creases and cavities by it, which its lighting cannot shade otherwise,
-        for one more texture lookup per pixel. The raytracer computes this occlusion itself and ignores the texture.
+        for one more texture lookup per pixel.
     emissive_texture : gs.textures.Texture | None, optional
         Emissive texture of the surface.
     """
@@ -836,7 +835,7 @@ class Plastic(DiffuseSurface):
     occlusion_texture : gs.textures.ImageTexture | None, optional
         Ambient occlusion texture of the surface, the share of the ambient light reaching each point, read from its
         first channel. The rasterizer darkens creases and cavities by it, which its lighting cannot shade otherwise,
-        for one more texture lookup per pixel. The raytracer computes this occlusion itself and ignores the texture.
+        for one more texture lookup per pixel.
     emissive_texture : gs.textures.Texture | None, optional
         Emissive texture of the surface.
     """
@@ -875,7 +874,7 @@ class BSDF(DiffuseSurface):
     occlusion_texture : gs.textures.ImageTexture | None, optional
         Ambient occlusion texture of the surface, the share of the ambient light reaching each point, read from its
         first channel. The rasterizer darkens creases and cavities by it, which its lighting cannot shade otherwise,
-        for one more texture lookup per pixel. The raytracer computes this occlusion itself and ignores the texture.
+        for one more texture lookup per pixel.
     emissive_texture : gs.textures.Texture | None, optional
         Emissive texture of the surface.
     """
@@ -923,8 +922,7 @@ class BSDF(DiffuseSurface):
 
 class Emission(Surface):
     """
-    Emission surface. This surface emits light. Note that in Genesis's ray tracing pipeline, lights are not a special
-    type of objects, but simply entities with emission surfaces.
+    Emission surface. This surface emits light.
 
     Parameters
     ----------

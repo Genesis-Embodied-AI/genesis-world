@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, InstanceOf, StrictBool, model_validator
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -24,6 +24,7 @@ from genesis.utils.serialization import ignore_invalid_load
 
 from . import lights
 from .options import Options
+from .viewer_plugins import ImGuiOverlay, ViewerPluginOptions
 
 
 if TYPE_CHECKING:
@@ -86,6 +87,11 @@ class ViewerOptions(Options):
         the next refresh of the viewer, which a step triggers. A script calling setters without stepping then leaves
         the window as it is, unresponsive to input when the window has no thread of its own (see ``run_in_thread``).
         Defaults to True.
+    plugins : tuple[ViewerPluginOptions, ...], optional
+        The plugins to attach to the viewer, each given by its options, e.g. ``gs.viewer_plugins.MouseInteraction()``.
+        They are attached every time the scene is loaded from a file, unlike those attached afterwards with
+        ``scene.viewer.add_plugin``. ``gs.viewer_plugins.ImGuiOverlay`` configures the panel of `enable_gui`, which it
+        turns on. Default is none.
     """
 
     res: PositiveVec2IType | None = None
@@ -103,6 +109,7 @@ class ViewerOptions(Options):
     enable_default_keybinds: StrictBool = True
     enable_gui: StrictBool = False
     update_on_setters: StrictBool = True
+    plugins: Annotated[tuple[InstanceOf[ViewerPluginOptions], ...], Field(strict=False)] = ()
     # Deprecated alias for refresh_rate, resolved in model_post_init.
     max_FPS: PositiveInt | None = None
 
@@ -115,6 +122,10 @@ class ViewerOptions(Options):
                 gs.raise_exception("'max_FPS' is deprecated and replaced by 'refresh_rate'; set only one of them.")
             gs.logger.warning("'max_FPS' is deprecated and will be removed; it now maps to 'refresh_rate'.")
             self.refresh_rate = self.max_FPS
+        if any(isinstance(plugin, ImGuiOverlay) for plugin in self.plugins):
+            if not self.enable_gui and "enable_gui" in self.model_fields_set:
+                gs.raise_exception("'enable_gui' must be True when 'plugins' holds 'ImGuiOverlay'.")
+            self.enable_gui = True
         if not self.enable_gui:
             return
         # The GUI overlay renders its own controls and captures keyboard input, so the help-text overlay and default
@@ -177,29 +188,6 @@ class SpotLight(Options):
         axis_falloff = min((1.0 - np.cos(np.deg2rad(self.cutoff))) / 0.001, 1.0) ** 2
         intensity = self.intensity * axis_falloff
         return lights.SpotLight(intensity=intensity, outer_angle=self.cutoff, pos=self.pos, quat=quat, color=self.color)
-
-
-class ThinLens(Options):
-    """
-    The lens of a thin-lens camera, which blurs what lies away from its focus distance (depth of field).
-
-    Parameters
-    ----------
-    aperture : float, optional
-        The f-number of the lens: its focal length over the diameter of its opening. A smaller f-number widens the
-        opening and blurs more what lies away from the focus distance. Defaults to 2.8.
-    focal_len : float, optional
-        The focal length of the lens in meters. At the same f-number, a longer focal length widens the opening and blurs
-        more what lies away from the focus distance, while the field of view of the camera alone sets what it sees.
-        Defaults to 0.05.
-    focus_dist : float | None, optional
-        The distance in meters at which the camera is in focus, that from its position to the point it looks at if None.
-        Defaults to None.
-    """
-
-    aperture: PositiveFloat = 2.8
-    focal_len: PositiveFloat = 0.05
-    focus_dist: PositiveFloat | None = None
 
 
 class FisheyeLens(Options):

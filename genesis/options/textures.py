@@ -165,8 +165,7 @@ class ImageTexture(StaticTexture, SerializationMixin):
                 gs.raise_exception(f"File not found in either current directory or assets directory: '{image_path}'.")
             image_path = resolved_image_path
 
-            # Load image_path as actual image_array, unless for special texture images (e.g. `.hdr` and `.exr`) that
-            # are only supported by Raytracer.
+            # Load image_path as actual image_array, unless for HDR images, left to the renderers supporting them
             if image_path.endswith(HDR_EXTENSIONS):
                 data.setdefault("encoding", "linear")
                 if data["encoding"] != "linear":

@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING
 
+from genesis.options.viewer_plugins import DefaultControls
 from genesis.vis.keybindings import Key, Keybind
 from genesis.vis.rasterizer.constants import WireframeMode
 
@@ -10,15 +11,12 @@ if TYPE_CHECKING:
     from genesis.vis.rasterizer.scene import Node
 
 
-class DefaultControlsPlugin(ViewerPlugin):
+class DefaultControlsPlugin(ViewerPlugin[DefaultControls]):
     """
     Default keyboard controls for the Genesis viewer.
 
     This plugin handles the standard viewer keyboard shortcuts for recording, changing render modes, etc.
     """
-
-    def __init__(self):
-        super().__init__()
 
     def build(self, viewer, camera: "Node", scene: "Scene"):
         super().build(viewer, camera, scene)

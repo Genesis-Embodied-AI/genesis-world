@@ -190,7 +190,6 @@ SKIP_NO_GPU = _skip_reason("No GPU available on this machine")
 SKIP_METAL_64BIT = _skip_reason("Apple Metal GPU does not support 64bits precision.")
 SKIP_BACKEND_UNAVAILABLE = _skip_reason("Backend not available on this machine")
 SKIP_NO_MADRONA = _skip_reason("BatchRenderer is not supported because 'gs_madrona' is not available.")
-SKIP_NO_LUISA = _skip_reason("RayTracer is not supported because 'LuisaRenderPy' is not available.")
 SKIP_NO_VIEWER = _skip_reason("Interactive viewer not supported on this platform.")
 SKIP_NO_OMNIVERSE_KIT = _skip_reason("omniverse-kit support not available")
 SKIP_NO_IPC = _skip_reason("IPC Coupler is not supported because 'uipc' module is not available.")
@@ -1425,3 +1424,32 @@ def load_trajectory_snapshot(request):
         return gs.Scene.load_trajectory(path, show_viewer=show_viewer)
 
     return load
+
+
+@pytest.fixture
+def plugin_registries():
+    """Restore every plugin registry after a test declaring custom plugins, so they stay its own."""
+    from genesis.engine.couplers.base_coupler import COUPLERS_MAP
+    from genesis.engine.render_context import SCOPED_RENDER_CONTEXTS_MAP
+    from genesis.engine.sensors.sensor_manager import SensorManager
+    from genesis.engine.solvers.base_solver import SOLVERS_MAP
+    from genesis.options.entities import ENTITY_SPECS_MAP
+    from genesis.recorders.recorder_manager import RecorderManager
+    from genesis.vis.base_renderer import RENDERERS_MAP
+    from genesis.vis.viewer_plugins import VIEWER_PLUGINS_MAP
+
+    registries = (
+        SOLVERS_MAP,
+        COUPLERS_MAP,
+        ENTITY_SPECS_MAP,
+        RENDERERS_MAP,
+        VIEWER_PLUGINS_MAP,
+        RecorderManager.RECORDER_TYPES_MAP,
+        SCOPED_RENDER_CONTEXTS_MAP,
+        SensorManager.SENSOR_TYPES_MAP,
+    )
+    snapshots = [dict(registry) for registry in registries]
+    yield
+    for registry, snapshot in zip(registries, snapshots):
+        registry.clear()
+        registry.update(snapshot)

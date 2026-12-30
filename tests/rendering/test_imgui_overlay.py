@@ -163,8 +163,7 @@ def test_control_panel(png_snapshot, monkeypatch):
     _apply_deterministic_imgui_overrides(monkeypatch)
 
     # Pin the panel to a fixed width so changes in entity names / labels do not shift the layout.
-    imgui_plugin = ImGuiOverlayPlugin(panel_width=420)
-    scene.viewer.add_plugin(imgui_plugin)
+    scene.viewer.add_plugin(gs.viewer_plugins.ImGuiOverlay(panel_width=420))
 
     scene.build()
 
@@ -209,7 +208,6 @@ def test_editing_controls(png_snapshot, monkeypatch):
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason="Interactive viewer not supported on this platform.")
 @pytest.mark.skipif(not is_imgui_bundle_supported, reason=SKIP_NO_IMGUI_BUNDLE)
 def test_runtime_plugin_toggle_and_pause():
-    from genesis.vis.rasterizer.overlay.plugin import TOGGLEABLE_PLUGINS
     from genesis.vis.viewer_plugins import MouseInteractionPlugin, ViewerPlugin
 
     class DrawRecorder(ViewerPlugin):
@@ -243,13 +241,12 @@ def test_runtime_plugin_toggle_and_pause():
     viewer_window.switch_to()
     overlay = next(plugin for plugin in viewer.plugins if isinstance(plugin, ImGuiOverlayPlugin))
 
-    # The Plugins tab attaches and detaches whitelisted optional plugins on a live viewer through scene.viewer
-    # add_plugin / remove_plugin; the whitelisted mouse-interaction plugin starts detached.
-    assert MouseInteractionPlugin in (cls for _, cls in TOGGLEABLE_PLUGINS)
+    # The Plugins tab attaches and detaches optional plugins on a live viewer through scene.viewer
+    # add_plugin / remove_plugin; the mouse-interaction plugin starts detached.
     assert not any(isinstance(plugin, MouseInteractionPlugin) for plugin in viewer.plugins)
 
     # Enabling attaches a fresh instance, visible to the live dispatch loop.
-    mouse = viewer.add_plugin(MouseInteractionPlugin())
+    mouse = viewer.add_plugin(gs.viewer_plugins.MouseInteraction())
     assert mouse in viewer.plugins
     assert mouse in viewer_window.plugins
     viewer_window.on_draw()

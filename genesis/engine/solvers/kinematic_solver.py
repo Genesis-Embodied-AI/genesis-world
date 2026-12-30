@@ -161,7 +161,7 @@ def _fill_base_link_geom_offsets(offset_pos, offset_quat, entity, geoms, ranges)
         )
 
 
-class KinematicSolver(Solver):
+class KinematicSolver(Solver[KinematicOptions]):
     """
     Base solver for articulated kinematic entities (FK, rendering, state get/set).
 
@@ -238,8 +238,8 @@ class KinematicSolver(Solver):
                     break
             else:
                 gs.raise_exception(f"{type(self).__name__} simulates no entity described by {type(desc).__name__}.")
-        self._has_heterogeneous_entities |= bool(desc.variants)
         entity = entity_cls(self._sim.scene, self, idx, desc)
+        self._has_heterogeneous_entities |= bool(desc.variants)
         self._entities.append(entity)
         self._links.extend(entity.links)
         self._joints.extend(entity.joints)
@@ -804,10 +804,10 @@ class KinematicSolver(Solver):
     # -------------------------------- simulation no-ops ----------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int):
         pass
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         self.changelog.refresh(self.dyn_state.links.pos)
 
     @property

@@ -335,7 +335,7 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
             return int(next_particle[0])
         return torch.tensor(next_particle, device=gs.device)
 
-    def substep_pre_coupling(self) -> None:
+    def substep_pre_coupling(self, i_substep: int) -> None:
         self.apply_emissions()
 
     def apply_emissions(self) -> None:

@@ -16,6 +16,7 @@ from genesis.recorders.trajectory import TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
 from genesis.vis.keybindings import Key, KeyAction, Keybind, KeyMod, MouseButton
+from genesis.vis.viewer_plugins import ViewerPlugin
 from genesis.vis.viewer_plugins.plugins.mouse_interaction import GRAB_ACC
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_IMGUI_BUNDLE, SKIP_NO_VIEWER, is_imgui_bundle_supported
@@ -38,6 +39,56 @@ def wait_for_viewer_events(viewer, condition_fn, timeout=300.0, sleep_interval=0
         time.sleep(sleep_interval)
     else:
         raise AssertionError("Keyboard event not processed before timeout")
+
+
+@pytest.mark.required
+@pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
+def test_plugin_options(plugin_registries, tol, tmp_path):
+    class StepCounterOptions(gs.options.ViewerPluginOptions):
+        increment: int = 1
+
+    class StepCounterPlugin(ViewerPlugin[StepCounterOptions]):
+        def __init__(self, options):
+            super().__init__(options)
+            self.count = 0
+
+        def update_on_sim_step(self, advanced):
+            self.count += self.options.increment
+
+    with pytest.raises(gs.GenesisException, match="enable_gui"):
+        gs.options.ViewerOptions(
+            enable_gui=False,
+            plugins=(gs.viewer_plugins.ImGuiOverlay(),),
+        )
+    assert gs.options.ViewerOptions(plugins=(gs.viewer_plugins.ImGuiOverlay(),)).enable_gui
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            run_in_thread=False,
+            enable_help_text=False,
+            enable_default_keybinds=False,
+            plugins=(gs.viewer_plugins.MouseInteraction(spring_slack=0.05),),
+        ),
+        show_viewer=True,
+    )
+    (mouse,) = scene.viewer.plugins
+    assert isinstance(mouse, gs.vis.viewer_plugins.MouseInteractionPlugin)
+    assert_allclose(mouse.options.spring_slack, 0.05, tol=tol)
+    counter = scene.viewer.add_plugin(StepCounterOptions(increment=2))
+    scene.build()
+    counter_late = scene.viewer.add_plugin(StepCounterOptions())
+    scene.step()
+    scene.step()
+    assert counter.count == 4
+    assert counter_late.count == 2
+
+    # Viewer plugin options round-trip through scene export and load, leaving plugins added via add_plugin out
+    export_path = tmp_path / "viewer_plugins.gscene"
+    scene.export(export_path)
+    scene.destroy()
+    (loaded_mouse,) = gs.Scene.load(export_path, show_viewer=True).viewer.plugins
+    assert isinstance(loaded_mouse, gs.vis.viewer_plugins.MouseInteractionPlugin)
+    assert_allclose(loaded_mouse.options.spring_slack, 0.05, tol=tol)
 
 
 @pytest.mark.required
@@ -604,7 +655,7 @@ def test_mouse_interaction_plugin(
 
     scene.viewer.add_plugin(DrawProbe())
     scene.viewer.add_plugin(
-        gs.vis.viewer_plugins.MouseInteractionPlugin(
+        gs.viewer_plugins.MouseInteraction(
             use_force=use_force,
             spring_slack=SPRING_SLACK,
             use_visual_geom=use_visual_geom,

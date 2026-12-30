@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from enum import auto
+from enum import IntEnum, auto
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
@@ -560,7 +560,25 @@ class FEMData(Data):
         )
 
 
-class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
+class FEM_STAGE(IntEnum):
+    """The stages of a substep at which the FEM solver hands over to the coupler (see 'Coupler.resolve_handover')."""
+
+    SUBSTEP_START = 0
+    """The coupler simulates the FEM entities itself.
+
+    'Coupler.couple' writes the velocity of every vertex at the end of the substep (`vertices.vel_next`), which the
+    solver then advances the positions with.
+    """
+    FREE_SOLVE = 1
+    """The coupler solves the motion of the vertices from their momentum residual, given their predicted positions.
+
+    'Coupler.couple' writes the velocity of every vertex as for 'SUBSTEP_START'. The implicit solver alone has this
+    stage, the explicit one running its substep whole.
+    """
+
+
+class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
+    stage_cls = FEM_STAGE
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.FEM
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
@@ -577,9 +595,6 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
         self._damping = options.damping
         self._use_implicit_solver = options.use_implicit_solver
-        # Whether the coupler solves the motion of the implicit solver from the momentum residual at the start of each
-        # substep, which spares the free solve (see 'Simulator.build').
-        self._is_free_solve_skipped = False
         self._n_newton_iterations = options.n_newton_iterations
         self._newton_dx_threshold = options.newton_dx_threshold
         self._n_pcg_iterations = options.n_pcg_iterations
@@ -902,20 +917,15 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         """
         kernel_add_cloth(v_start, s_start, verts, tri2v_idx, tri2el_idx, self.fem_state, self.fem_info)
 
-    def substep_pre_coupling(self) -> None:
+    def substep_pre_coupling(self, i_substep: int) -> None:
         if not self.is_active:
             return
-        # The IPC coupler simulates the FEM entities itself. Imported here to avoid a circular dependency, the couplers
-        # depending on the solvers.
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._sim.coupler, IPCCoupler):
+        if self._handover_stage == FEM_STAGE.SUBSTEP_START:
             return
         links_state = self._sim.rigid_solver.dyn_state.links
         if self._use_implicit_solver:
             kernel_init_pos_next_and_predicted(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
-            # The SAP coupler solves the motion from the momentum residual instead (see 'Simulator.build')
-            if self._is_free_solve_skipped:
+            if self._handover_stage == FEM_STAGE.FREE_SOLVE:
                 kernel_precompute_material_data(self.fem_state, self.fem_info, self.fem_config)
             else:
                 solve_implicit(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
@@ -926,7 +936,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             kernel_apply_uniform_force(self.fem_state, self.fem_info)
             kernel_apply_soft_constraints(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
 
-    def substep_post_coupling(self) -> None:
+    def substep_post_coupling(self, i_substep: int) -> None:
         if not self.is_active:
             return
         kernel_compute_pos(self.fem_state, self.fem_info, self._errno)
@@ -1084,7 +1094,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         envs_idx : None | int | array_like, shape (M,), optional
             The indices of the environments to set. If None, all environments will be considered. Defaults to None.
         """
-        # Imported here to avoid a circular dependency (see 'substep_pre_coupling')
+        # Imported here to avoid a circular dependency, the couplers depending on the solvers
         from genesis.engine.couplers import IPCCoupler
 
         if isinstance(self._sim.coupler, IPCCoupler):

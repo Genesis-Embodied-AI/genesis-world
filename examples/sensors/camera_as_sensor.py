@@ -1,8 +1,8 @@
 """
 Example demonstrating camera sensors with different rendering backends.
 
-Creating cameras as sensors using add_sensor() with three backends
-Rasterizer, Raytracer and BatchRenderer.
+Creating cameras as sensors using add_sensor() with two backends
+Rasterizer and BatchRenderer.
 Test the attachment, add light, batch rendering functionalities.
 """
 
@@ -11,20 +11,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import genesis as gs
 from genesis.utils.misc import tensor_to_array
-from genesis.options.sensors import RasterizerCameraOptions, RaytracerCameraOptions, BatchRendererCameraOptions
+from genesis.options.sensors import RasterizerCameraOptions, BatchRendererCameraOptions
 
 # The batch renderer compared here requires CUDA, so this example has no CPU backend to offer.
 gs.init(seed=0, precision="32", backend=gs.gpu, logging_level="info")
-
-# Try to import LuisaRenderPy to determine if raytracer is available
-try:
-    import LuisaRenderPy
-
-    ENABLE_RAYTRACER = True
-    print("[ok] LuisaRenderPy available - Raytracer will be enabled")
-except ImportError:
-    ENABLE_RAYTRACER = False
-    print("[--] LuisaRenderPy not available - Raytracer will be disabled")
 
 try:
     import gs_madrona
@@ -35,22 +25,8 @@ except ImportError:
     ENABLE_MADRONA = False
     print("[--] gs_madrona not available - BatchRenderer will be disabled")
 ENABLE_MADRONA = ENABLE_MADRONA and (gs.backend == gs.cuda)
-# Choose renderer based on raytracer availability
-if ENABLE_RAYTRACER:
-    renderer = gs.renderers.RayTracer(
-        env_surface=gs.surfaces.Emission(
-            emissive_texture=gs.textures.ColorTexture(
-                color=(0.2, 0.3, 0.5),
-            ),
-        ),
-        env_radius=20.0,
-    )
-else:
-    # Use Rasterizer as fallback renderer
-    renderer = gs.renderers.Rasterizer()
 
 scene = gs.Scene(
-    renderer=renderer,
     show_viewer=False,
 )
 
@@ -89,15 +65,6 @@ scene.add_light(
         outer_angle=45.0,
     )
 )
-if ENABLE_RAYTRACER:
-    scene.add_mesh_light(
-        morph=gs.morphs.Sphere(
-            pos=(2.0, 2.0, 5.0),
-            radius=0.5,
-        ),
-        color=(10.0, 10.0, 10.0, 1.0),
-        intensity=1.0,
-    )
 
 # Define common camera parameters
 CAMERA_COMMON_KWARGS = dict(
@@ -150,7 +117,6 @@ CAMERA_SENSORS_KWARGS = [
 # Create camera configurations for all backends
 backends = [
     ("rasterizer", RasterizerCameraOptions, True),  # Always enabled
-    ("raytracer", RaytracerCameraOptions, ENABLE_RAYTRACER),
     ("batch_render", BatchRendererCameraOptions, ENABLE_MADRONA),
 ]
 
@@ -189,23 +155,6 @@ for backend_name, options_class, enabled in backends:
         # Add backend-specific parameters
         if options_class is RasterizerCameraOptions:
             options_kwargs.update({"near": CAMERA_COMMON_KWARGS["near"], "far": CAMERA_COMMON_KWARGS["far"]})
-        elif options_class is RaytracerCameraOptions:
-            options_kwargs.update(
-                {
-                    "model": "pinhole",
-                    "spp": 64,
-                    "denoise": False,
-                }
-            )
-            if attachment is None:  # Only add env surface for non-attached cameras
-                options_kwargs.update(
-                    {
-                        "env_surface": gs.surfaces.Emission(
-                            emissive_texture=gs.textures.ColorTexture(color=(0.2, 0.3, 0.5)),
-                        ),
-                        "env_radius": 20.0,
-                    }
-                )
         elif options_class is BatchRendererCameraOptions:
             options_kwargs.update({"use_rasterizer": True})
 

@@ -165,7 +165,7 @@ def test_batch_deformable_render(monkeypatch, png_snapshot):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER, RENDERER_TYPE.RAYTRACER])
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapshot, backend):
     # FIXME: On the macOS CI runners the GPU is a virtualized "Apple Paravirtual device". This test drives that
     # virtualized Metal driver into a persistent, VM-wide broken state: afterwards newComputePipelineStateWithFunction
@@ -173,12 +173,6 @@ def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapsh
     # within the VM (survives MTLCompilerService restart and process exit) and cascades to every later test in the job.
     if sys.platform == "darwin" and backend != gs.cpu and os.environ.get("QD_ENABLE_METAL", "1") != "0":
         pytest.skip("FEM implicit (PCG) solve wedges the virtualized Apple Metal GPU on macOS CI runners.")
-
-    # Relax pixel matching because RayTracer is not deterministic between different hardware (eg RTX6000 vs H100), even
-    # without denoiser.
-    if renderer_type == RENDERER_TYPE.RAYTRACER:
-        png_snapshot.extension._std_err_threshold = 3.0
-        png_snapshot.extension._blurred_kernel_size = 3
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -199,12 +193,11 @@ def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapsh
         show_FPS=False,
     )
 
-    # Add ground plane. For the Rasterizer, keep it small enough to stay within the camera frustum: the Apple
-    # Software Renderer misrasterizes a plane whose vertices fall outside the view, breaking pixel matching. The
-    # RayTracer is unaffected, so keep its default size to preserve the existing snapshot.
+    # Add ground plane. Keep it small enough to stay within the camera frustum: the Apple Software Renderer
+    # misrasterizes a plane whose vertices fall outside the view, breaking pixel matching.
     scene.add_entity(
         morph=gs.morphs.Plane(
-            plane_size=(1.3, 1.3) if renderer_type == RENDERER_TYPE.RASTERIZER else (1e3, 1e3),
+            plane_size=(1.3, 1.3),
         ),
         surface=gs.surfaces.Aluminium(
             ior=10.0,
@@ -249,8 +242,6 @@ def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapsh
         pos=(1.5, 1.5, 1),
         lookat=(0.0, 0.0, 0.3),
         fov=45,
-        spp=64,
-        denoise=False,
         GUI=show_viewer,
     )
 

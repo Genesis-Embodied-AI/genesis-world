@@ -21,7 +21,6 @@ EXAMPLE_DEPENDENCIES = {
     "usd": ["pxr"],  # USD examples require the usd-core package (provides pxr module)
     "ipc": ["uipc"],  # Requires pyuipc package (provides uipc module)
     "single_franka_batch_render.py": ["gs_madrona"],
-    "demo.py": ["LuisaRenderPy"],
 }
 # Examples running on a CUDA GPU alone, which the CPU fallback of 'gs.gpu' cannot stand in for
 CUDA_SCRIPT_NAMES = {"single_franka_batch_render.py"}

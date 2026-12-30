@@ -18,18 +18,6 @@ def main():
             camera_lookat=(3.0, 0.0, 0.5),
             camera_fov=50,
         ),
-        renderer=gs.renderers.RayTracer(  # type: ignore
-            env_surface=gs.surfaces.Emission(
-                emissive_texture=gs.textures.ImageTexture(
-                    image_path="textures/indoor_bright.png",
-                ),
-            ),
-            env_radius=15.0,
-            env_euler=(0, 0, 180),
-            lights=[
-                {"pos": (0.0, 0.0, 10.0), "radius": 3.0, "color": (15.0, 15.0, 15.0)},
-            ],
-        ),
         show_viewer=args.vis,
     )
 
@@ -159,7 +147,6 @@ def main():
         lookat=(3.0, 0.0, 0.7),
         fov=60,
         GUI=args.vis,
-        spp=512,
     )
     scene.build()
     scene.reset()

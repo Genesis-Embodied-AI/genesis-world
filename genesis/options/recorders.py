@@ -1,4 +1,4 @@
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import av
 from pydantic import BeforeValidator, Field, StrictBool
@@ -17,8 +17,11 @@ from genesis.typing import (
 
 from .options import Options
 
+if TYPE_CHECKING:
+    from genesis.recorders.base_recorder import Recorder
 
-class RecorderOptions(Options):
+
+class RecorderOptions[RecorderT: "Recorder"](Options):
     """
     Options for recording simulation data by automatically sampling data from a data source, e.g. a sensor.
 
@@ -40,7 +43,7 @@ class RecorderOptions(Options):
     buffer_full_wait_time: PositiveFloat = 0.1
 
 
-class BaseFileWriterOptions(RecorderOptions):
+class BaseFileWriterOptions[RecorderT: "Recorder"](RecorderOptions[RecorderT]):
     """
     Base class for file writer options.
 
@@ -173,7 +176,7 @@ class TrajectoryFile(BaseFileWriterOptions):
     max_size: PositiveInt | None = 2**31
 
 
-class BasePlotterOptions(RecorderOptions):
+class BasePlotterOptions[RecorderT: "Recorder"](RecorderOptions[RecorderT]):
     """
     Base class for plot visualization.
 

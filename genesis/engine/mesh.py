@@ -524,7 +524,7 @@ class Mesh(RBC, serialization.SerializationMixin):
                 else:
                     gs.raise_exception(f"Unsupported Trimesh material type '{type(material)}'.")
             else:
-                # TODO: support vertex/face colors in luisa
+                # TODO: support vertex/face colors
                 color_factor = tuple(np.array(visual.main_color, dtype=np.float32) / 255.0)
         elif isinstance(surface.texture, gs.textures.ColorTexture):
             color_factor = surface.texture.color

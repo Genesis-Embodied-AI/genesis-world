@@ -3,11 +3,15 @@ import sys
 import pyglet
 
 import genesis as gs
+from genesis.engine.solvers import KinematicSolver
 from genesis.engine.state_change import StateChange, Subscriber, Tracker
 from genesis.repr_base import RBC
 from genesis.typing import IndexType
 from genesis.utils.misc import BuildableMixin
 
+# Imported for the batch renderer to be registered for its options
+from . import batch_renderer  # noqa: F401
+from .base_renderer import RENDERERS_MAP
 from .camera import Camera
 from .rasterizer import Rasterizer
 
@@ -39,8 +43,7 @@ class Visualizer(BuildableMixin, RBC):
         self._context = None
         self._viewer = None
         self._rasterizer = None
-        self._raytracer = None
-        self._batch_renderer = None
+        self._renderer = None
         self._cameras = gs.List()
         self.viewer_lock = DummyViewerLock()
 
@@ -94,19 +97,12 @@ class Visualizer(BuildableMixin, RBC):
                     "Interactive viewer running in main thread. It will only be responsive if a simulation is running."
                 )
 
-        # Rasterizer is always needed for depth and segmentation mask rendering.
-        self._rasterizer = Rasterizer(self._viewer, self._context)
-
-        if isinstance(renderer_options, gs.renderers.BatchRenderer):
-            from .batch_renderer import BatchRenderer
-
-            self._renderer = self._batch_renderer = BatchRenderer(self, renderer_options, vis_options)
-        elif isinstance(renderer_options, gs.renderers.RayTracer):
-            from .raytracer import Raytracer
-
-            self._renderer = self._raytracer = Raytracer(renderer_options, vis_options)
-        elif isinstance(renderer_options, gs.renderers.Rasterizer):
-            self._renderer = self._rasterizer
+        self._renderer = RENDERERS_MAP.create(renderer_options, self, vis_options=vis_options)
+        # The interactive viewer and the debug cameras are always drawn by the rasterizer, whatever the renderer
+        if isinstance(self._renderer, Rasterizer):
+            self._rasterizer = self._renderer
+        else:
+            self._rasterizer = Rasterizer(self, gs.renderers.Rasterizer(), vis_options)
 
     def __del__(self):
         self.destroy()
@@ -117,27 +113,23 @@ class Visualizer(BuildableMixin, RBC):
             camera.destroy()
         self._trackers.clear()
 
+        if self._renderer is not None and self._renderer is not self._rasterizer:
+            self._renderer.destroy()
+        self._renderer = None
         if self._rasterizer is not None:
             self._rasterizer.destroy()
             self._rasterizer = None
         if self._viewer is not None:
             self._viewer.destroy()
             self._viewer = None
-        if self._batch_renderer is not None:
-            self._batch_renderer.destroy()
-            self._batch_renderer = None
-        if self._raytracer is not None:
-            self._raytracer.destroy()
-            self._raytracer = None
         if self._context is not None:
             self._context.destroy()
             del self._context
             self._context = None
         self.viewer_lock = None
-        self._renderer = None
         self._is_built = False
 
-    def add_camera(self, res, pos, lookat, up, model, fov, lens, GUI, spp, denoise, near, far, env_idx, debug):
+    def add_camera(self, res, pos, lookat, up, model, fov, lens, GUI, near, far, env_idx, debug):
         cam_idx = len([camera for camera in self._cameras if camera.debug == debug])
         camera = Camera(
             self,
@@ -150,8 +142,6 @@ class Visualizer(BuildableMixin, RBC):
             fov,
             lens,
             GUI,
-            spp,
-            denoise,
             near,
             far,
             env_idx=env_idx,
@@ -159,28 +149,6 @@ class Visualizer(BuildableMixin, RBC):
         )
         self._cameras.append(camera)
         return camera
-
-    def add_mesh_light(self, mesh, color, intensity, pos, quat, revert_dir, double_sided, cutoff):
-        if self._raytracer is not None:
-            self._raytracer.add_mesh_light(mesh, color, intensity, pos, quat, revert_dir, double_sided, cutoff)
-        else:
-            gs.raise_exception("`add_mesh_light` is specific to raytracer renderer.")
-
-    def add_light(
-        self,
-        pos,
-        dir,
-        color=(1.0, 1.0, 1.0),
-        intensity=1.0,
-        directional=False,
-        castshadow=True,
-        cutoff=45.0,
-        attenuation=0.0,
-    ):
-        if self._batch_renderer is not None:
-            self._batch_renderer.add_light(pos, dir, color, intensity, directional, castshadow, cutoff, attenuation)
-        else:
-            gs.raise_exception("`add_light` is specific to batch renderer.")
 
     @gs.assert_built
     def reset(self, refresh_viewer=True):
@@ -193,11 +161,7 @@ class Visualizer(BuildableMixin, RBC):
 
         self._context.reset()
 
-        if self._raytracer is not None:
-            self._raytracer.reset()
-
-        if self._batch_renderer is not None:
-            self._batch_renderer.reset()
+        self._renderer.reset()
 
         if self._viewer is not None:
             if refresh_viewer:
@@ -224,10 +188,7 @@ class Visualizer(BuildableMixin, RBC):
         # A change of appearance is no change of a solver, so it makes the renderers stale as it happens. The context of
         # the rasterizer follows the render context itself.
         def on_visual_change(changes: frozenset[StateChange], **indices: IndexType | None) -> None:
-            if self._raytracer is not None:
-                self._raytracer.reset()
-            if self._batch_renderer is not None:
-                self._batch_renderer.reset()
+            self._renderer.reset()
             refresh_viewer(changes)
 
         if self._viewer is not None:
@@ -245,8 +206,6 @@ class Visualizer(BuildableMixin, RBC):
             self.viewer_lock = self._viewer.lock
 
         self._rasterizer.build()
-        if self._raytracer is not None:
-            self._raytracer.build(self._scene)
 
         for camera in self._cameras:
             camera.build()
@@ -256,9 +215,8 @@ class Visualizer(BuildableMixin, RBC):
         self._context.reset()
         self._context.update()
 
-        # Batch renderer needs to be built after cameras are built
-        if self._batch_renderer is not None:
-            self._batch_renderer.build()
+        if self._renderer is not self._rasterizer:
+            self._renderer.build()
 
         # Fully initialized at this point
         self._is_built = True
@@ -303,10 +261,7 @@ class Visualizer(BuildableMixin, RBC):
                     camera.update_following()
 
     def colorize_seg_idxc_arr(self, seg_idxc_arr):
-        if self._batch_renderer is not None:
-            return self._batch_renderer.colorize_seg_idxc_arr(seg_idxc_arr)
-        else:
-            return self._context.colorize_seg_idxc_arr(seg_idxc_arr)
+        return self._renderer.colorize_seg_idxc_arr(seg_idxc_arr)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -327,17 +282,7 @@ class Visualizer(BuildableMixin, RBC):
     @gs.assert_built
     @property
     def is_software(self):
-        if self._batch_renderer is not None or self._raytracer is not None:
-            return False
-        if self._viewer is not None:
-            assert self._viewer._window is not None
-            return self._viewer._window.is_software
-        assert self._rasterizer is not None and self._rasterizer._renderer is not None
-        return self._rasterizer._renderer.is_software
-
-    @property
-    def batch_renderer(self):
-        return self._batch_renderer
+        return self._renderer.is_software
 
     @property
     def context(self):
@@ -347,22 +292,19 @@ class Visualizer(BuildableMixin, RBC):
     def link_frames(self) -> bool:
         """Whether the frames of the links of every kinematic and rigid entity are drawn (see
         ``KinematicVisOptions.link_frames``)."""
-        sim = self._scene.sim
-        solvers = (sim.kinematic_solver, sim.rigid_solver)
-        return all(solver.render_context.link_frames for solver in solvers if solver.is_active)
+        return all(
+            solver.render_context.link_frames
+            for solver in self._scene.sim.active_solvers
+            if isinstance(solver, KinematicSolver)
+        )
 
     @gs.assert_built
     def set_link_frames(self, link_frames: bool) -> None:
         """Draw the frames of the links of every kinematic and rigid entity, or stop drawing them (see
         ``KinematicVisOptions.link_frames``)."""
-        sim = self._scene.sim
-        for solver in (sim.kinematic_solver, sim.rigid_solver):
-            if solver.is_active:
+        for solver in self._scene.sim.active_solvers:
+            if isinstance(solver, KinematicSolver):
                 solver.render_context.set_link_frames(link_frames)
-
-    @property
-    def raytracer(self):
-        return self._raytracer
 
     @property
     def renderer(self):
@@ -382,7 +324,4 @@ class Visualizer(BuildableMixin, RBC):
 
     @property
     def segmentation_idx_dict(self):
-        if self._batch_renderer is not None:
-            return self._batch_renderer.seg_idxc_map
-        else:
-            return self._context.seg_idxc_map
+        return self._renderer.seg_idxc_map
