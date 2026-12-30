@@ -705,8 +705,7 @@ class Camera(BuildableMixin, RBC):
         Called again after `camera.pause_recording()`, it resumes the very same video, in which case neither the
         filename nor the framerate may be given since they are fixed for the whole of a video.
 
-        A camera returning one image per environment records each to its own video file, identified by the index of the
-        environment.
+        A camera returning one image per environment writes one video file for each, named after its index.
 
         Parameters
         ----------

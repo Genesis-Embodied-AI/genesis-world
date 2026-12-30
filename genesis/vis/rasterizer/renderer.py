@@ -266,7 +266,7 @@ class Renderer:
         if env_idx is not None:
             envs_idx = (env_idx,)
             is_env_stacked = False
-        elif flags & RenderFlags.ENV_SEPARATE and flags & RenderFlags.OFFSCREEN and scene.n_envs > 1:
+        elif not is_grid:
             envs_idx = range(scene.n_envs)
             is_env_stacked = True
         else:

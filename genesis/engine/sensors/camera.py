@@ -680,9 +680,6 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
         # Ensure contiguous layout because the rendered array may have negative strides.
         rgb_tensor = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
 
-        if rgb_tensor.ndim == 3:
-            # Single environment rendered - add batch dimension.
-            rgb_tensor = rgb_tensor.unsqueeze(0)
         self.images[i_s].copy_(rgb_tensor)
 
 

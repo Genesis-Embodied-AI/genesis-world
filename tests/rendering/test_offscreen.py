@@ -2287,7 +2287,8 @@ def test_rasterizer_offset_mesh_rotation(renderer, n_envs):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer):
+@pytest.mark.parametrize("n_envs", [0, 1])
+def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show_viewer):
     DT = 0.01
     # One frame every other step, so that a span of N_STEPS resolves 2 frames and the paused span below skips 2
     FPS = 50.0
@@ -2318,7 +2319,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
         pos=(2.5, 0.0, 1.5),
         lookat=(0.0, 0.0, 0.5),
     )
-    scene.build()
+    scene.build(n_envs=n_envs)
 
     # Encoding is lossy, so the frames handed to the encoder are intercepted to compare them exactly
     frames_encoded = []
@@ -2336,8 +2337,9 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
         cam.pause_recording()
 
     # One frame every 1 / FPS of simulated time, whether or not 'render' is ever called by the user
-    video_path = tmp_path / "paused.mp4"
-    cam.start_recording(save_to_filename=video_path, fps=FPS)
+    # A camera returning one image per environment writes one video for each
+    video_suffix = "_0" if n_envs > 0 else ""
+    cam.start_recording(save_to_filename=tmp_path / "paused.mp4", fps=FPS)
     with pytest.raises(gs.GenesisException, match="Recording already started"):
         cam.start_recording()
     for _ in range(N_STEPS):
@@ -2358,24 +2360,24 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     # Refreshing the visualization after the step is what puts the state that step produced in the video: the last
     # frame is the final state itself, and the one before it is genuinely different
     rgb_final, *_ = cam.render(rgb=True, depth=False, segmentation=False, normal=False)
-    assert_equal(frames_encoded[-1], rgb_final)
-    assert not np.array_equal(frames_encoded[-2], rgb_final)
+    assert_equal(np.broadcast_to(frames_encoded[-1], rgb_final.shape), rgb_final)
+    assert rgb_final.shape == (*((n_envs,) if n_envs > 0 else ()), 64, 64, 3)
+    assert not np.array_equal(frames_encoded[-2], frames_encoded[-1])
 
     # The two recorded spans each contribute one frame per cadence, and the paused one contributes none
     steps_per_frame = round(1.0 / (FPS * DT))
-    with av.open(video_path) as container:
+    with av.open(tmp_path / f"paused{video_suffix}.mp4") as container:
         stream = container.streams.video[0]
         assert stream.average_rate == FPS
         assert sum(1 for _ in container.decode(stream)) == 2 * N_STEPS // steps_per_frame
 
     # Recording again writes a separate video, and the framerate may differ from the previous one
-    video_path_fast = tmp_path / "fast.mp4"
-    cam.start_recording(save_to_filename=video_path_fast, fps=2.0 * FPS)
+    cam.start_recording(save_to_filename=tmp_path / "fast.mp4", fps=2.0 * FPS)
     for _ in range(N_STEPS):
         scene.step()
     cam.stop_recording()
 
-    with av.open(video_path_fast) as container:
+    with av.open(tmp_path / f"fast{video_suffix}.mp4") as container:
         stream = container.streams.video[0]
         assert stream.average_rate == 2.0 * FPS
         # Twice the framerate resolves twice as many frames out of the same simulated span, capped at one per step
@@ -2383,14 +2385,13 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 
     # Steps vetoed by another callback advance no simulated time, so they contribute no frame, and a recording that
     # never gets one leaves no file behind
-    video_path_vetoed = tmp_path / "vetoed.mp4"
-    cam.start_recording(save_to_filename=video_path_vetoed, fps=FPS)
+    cam.start_recording(save_to_filename=tmp_path / "vetoed.mp4", fps=FPS)
     scene.register_pre_step_callback(lambda: True)
     for _ in range(N_STEPS):
         scene.step()
     cam.stop_recording()
 
-    assert not video_path_vetoed.exists()
+    assert not (tmp_path / f"vetoed{video_suffix}.mp4").exists()
 
 
 @pytest.mark.required

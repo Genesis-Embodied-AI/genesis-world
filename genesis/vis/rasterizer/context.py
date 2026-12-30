@@ -963,9 +963,8 @@ class RasterizerContext(BuildableMixin):
                         self._update_vertices(nodes[n_parts * i_r + i_p], verts_part[i_r])
         elif isinstance(shape, (Frames, Lines)):
             if isinstance(shape, Frames):
-                # The transforms of the instances of each node drawing the frames: one node per frame, holding one
-                # instance per rendered environment. They scale the frame of unit length, so that a frame resized keeps
-                # its nodes.
+                # The transforms of the instances of each node, one node per frame and one instance per environment.
+                # They scale the frame of unit length, so that a frame resized keeps its nodes.
                 nodes_T = gu.trans_quat_to_T(
                     self._read(shape.pos, shape_nodes, arrays_host), self._read(shape.quat, shape_nodes, arrays_host)
                 )
