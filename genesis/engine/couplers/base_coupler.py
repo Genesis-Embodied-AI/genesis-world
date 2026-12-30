@@ -48,7 +48,7 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
     def is_active(self) -> bool:
         """Whether the coupler has work to do in the scene, once it is built. True by default.
 
-        The substeps skip 'preprocess' and 'couple' otherwise.
+        The substeps skip 'preprocess', 'couple' and 'postprocess' otherwise.
         """
         return True
 
@@ -118,3 +118,6 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
         It runs after the 'substep_pre_coupling' of every solver and before the 'substep_post_coupling' of any.
         `i_substep` is the index of the substep within the step, from which 'func_get_time' gets the time.
         """
+
+    def postprocess(self, i_substep: int) -> None:
+        """Finish the coupling of a substep, once every solver ended the substep. Does nothing by default."""

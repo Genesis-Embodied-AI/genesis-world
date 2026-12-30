@@ -653,6 +653,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if is_coupled:
             self._coupler.couple(i_substep)
         self.substep_post_coupling(i_substep)
+        if is_coupled:
+            self._coupler.postprocess(i_substep)
         # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
         if self._rigid_mpm_hybrid is not None:
             self._rigid_mpm_hybrid.update_soft_parts()

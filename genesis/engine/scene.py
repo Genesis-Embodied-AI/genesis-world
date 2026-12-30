@@ -599,7 +599,9 @@ class Scene(BuildableMixin, RBC):
         cutoff: float | None = 180.0,
     ):
         """
-        Add a mesh light to the scene. Only supported by RayTracer.
+        Add a mesh light to the scene.
+
+        The renderer of the scene must support mesh lights, such as the ray tracer. It raises otherwise.
 
         Parameters
         ----------
@@ -1794,7 +1796,9 @@ class Scene(BuildableMixin, RBC):
         antialiasing=False,
     ):
         """
-        Render the scene for all cameras using the batch renderer.
+        Render the scene from all its cameras at once.
+
+        The renderer of the scene must support it, such as the batch renderer. It raises otherwise.
 
         Parameters
         ----------

@@ -450,7 +450,7 @@ class ForceFields:
 
     @qd.func
     def func_add_acc(
-        self, i_p: int, acc: qd.types.vector(3), pos: qd.types.vector(3), vel: qd.types.vector(3), t: float
+        self, i_p: int, pos: qd.types.vector(3), vel: qd.types.vector(3), acc: qd.types.vector(3), t: float
     ):
         """
         Return an acceleration plus those of the force fields at a point, added one field after the other.

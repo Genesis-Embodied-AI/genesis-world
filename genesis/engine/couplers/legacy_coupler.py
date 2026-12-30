@@ -106,6 +106,7 @@ from genesis.utils.simt import (
     qd_block_sum,
     qd_segmented_sum,
     qd_slot_neighbors,
+    requires_deterministic_accumulation,
 )
 
 from .base_coupler import Coupler
@@ -1401,6 +1402,13 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 self.rigid_solver.collider.sdf.sdf_info,
                 self.legacy_coupler_info,
                 self.legacy_coupler_config,
+            )
+
+    def postprocess(self, i_substep: int) -> None:
+        # The rigid geoms push the MPM particles up to the end of the substep of the MPM solver, with CPIC
+        if self.legacy_coupler_config.has_rigid_mpm and requires_deterministic_accumulation():
+            kernel_flush_external_wrenches(
+                i_b_start=0, n_envs=self.n_envs_, links_state=self.rigid_solver.dyn_state.links
             )
 
     @property

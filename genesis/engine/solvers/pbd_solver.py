@@ -596,7 +596,7 @@ def kernel_apply_external_force(
             vel = pbd_state.particles.vel[i_p, i_b] + pbd_info.gravity[i_b] * dt
             pos = pbd_state.particles.pos[i_p, i_b]
             t = func_get_time(i_b, i_substep, sim_state, sim_info)
-            acc = force_fields.func_add_acc(i_p, acc=qd.Vector.zero(gs.qd_float, 3), pos=pos, vel=vel, t=t)
+            acc = force_fields.func_add_acc(i_p, pos, vel, acc=qd.Vector.zero(gs.qd_float, 3), t=t)
             vel = vel + acc * dt
             if pbd_info.particles.material_type[i_p] == PBDSolver.MATERIAL.CLOTH:
                 f_air_resistance = pbd_info.particles.air_resistance[i_p] * vel.norm() * vel
