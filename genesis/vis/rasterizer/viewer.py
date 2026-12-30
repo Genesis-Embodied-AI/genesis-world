@@ -269,6 +269,11 @@ class Viewer(pyglet.window.Window):
         return self._trackball
 
     @property
+    def is_software(self):
+        """bool : Whether the OpenGL context of the window is rendered on the CPU, which makes rendering slow."""
+        return self._is_software
+
+    @property
     def is_active(self):
         """bool : Whether the viewer window (and its background thread, if threaded) is running."""
         return self._is_active and (not self._run_in_thread or self._thread.is_alive())

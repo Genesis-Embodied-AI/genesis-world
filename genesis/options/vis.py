@@ -318,10 +318,11 @@ class VisOptions(Options):
         Whether a plane mirrors the scene in the rasterizer, as much as the reflectance of its surface gives and blurred
         by its roughness. It costs one more render of the scene per frame of each camera. Defaults to False.
     split_envs : bool
-        Whether a debug camera bound to no environment renders each environment apart, as the other cameras do, or all
-        of them in one image, laid out side by side as the interactive viewer shows them. Apart, it returns one image
-        per rendered environment, at the cost of one render for each. In one image, it is cheaper and shows the
-        environments next to each other, with coarser shadows (see ``Scene.add_light``). Defaults to False.
+        Whether the debug cameras render each environment apart, as the other cameras do, or all of them in one image,
+        laid out side by side as the interactive viewer shows them. Apart, a camera returns one image per rendered
+        environment, at the cost of one render for each, or that of the environment it is bound to. In one image, it is
+        cheaper and shows the environments next to each other, with coarser shadows (see ``Scene.add_light``). Defaults
+        to False.
     background_color : tuple of float, shape (3,)
         The color of the scene background.
     ambient_light : tuple of float, shape (3,)

@@ -69,7 +69,7 @@ class Rasterizer(BaseRenderer[RasterizerOptions]):
     def render_camera(self, camera, rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False):
         """Render the requested images of a camera, in the current state of the scene.
 
-        A camera sensor gets one image per environment, rendered from the pose it holds in each. A camera of the scene
+        A camera sensor gets one image per rendered environment, from the pose it holds in each. A camera of the scene
         gets the same, or the image of the environment it is bound to, if it renders them apart (see 'Camera.build'). It
         gets one image of the environments laid out side by side otherwise.
         """

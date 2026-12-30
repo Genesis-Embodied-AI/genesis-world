@@ -691,17 +691,11 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             rho=200.0,
         ),
     )
-    cam_debug = scene.add_camera(
-        res=(640, 480),
-        pos=(1.5, 0.5, 1.5),
-        lookat=(0.0, 0.0, 0.5),
-        fov=45,
-        debug=True,
-        GUI=show_viewer,
-    )
+    # The rasterizer draws the environments side by side in the debug cameras alone
+    is_grid = n_envs > 0 and not IS_BATCHRENDER
     cameras = []
     for i in range(max(1 if IS_BATCHRENDER else n_envs, 1)):
-        env_idx = None if IS_BATCHRENDER or n_envs == 0 else i
+        env_idx = None if i < 1 else i
         cam_0 = scene.add_camera(
             res=CAM_RES,
             pos=(1.5, 0.5, 1.5),
@@ -710,6 +704,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             near=0.05,
             far=100.0,
             env_idx=env_idx,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cam_1 = scene.add_camera(
@@ -720,6 +715,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             near=0.05,
             far=100.0,
             env_idx=env_idx,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cam_2 = scene.add_camera(
@@ -728,9 +724,18 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             env_idx=env_idx,
             near=0.05,
             far=100.0,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cameras += (cam_0, cam_1, cam_2)
+    cam_debug = scene.add_camera(
+        res=(640, 480),
+        pos=(1.5, 0.5, 1.5),
+        lookat=(0.0, 0.0, 0.5),
+        fov=45,
+        debug=True,
+        GUI=show_viewer,
+    )
     if IS_BATCHRENDER:
         scene.add_light(
             pos=(0.0, 0.0, 1.5),
@@ -773,10 +778,6 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
         qvel[:6] = torch.as_tensor(np.random.rand(6), dtype=gs.tc_float, device=gs.device) - 0.5
         robot.set_dofs_velocity(qvel, envs_idx=([i] if n_envs else None))
 
-    # A marker in front of the robot, which the debug camera draws whatever the renderer of the scene, the Rasterizer
-    # rendering it, and the camera sharing its pose leaves out.
-    scene.draw_debug_sphere(pos=(0.3, 0.1, 0.9), radius=0.1, color=(1.0, 0.0, 1.0, 1.0))
-
     # Run a few simulation steps while monitoring the result
     cam_debug.start_recording(save_to_filename=(tmp_path / "video.mp4"))
 
@@ -801,8 +802,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             rgb_all, depth_all, seg_all, normal_all = zip(
                 *(
                     camera.render(rgb=True, depth=True, segmentation=True, colorize_seg=True, normal=True)
-                    for camera in scene._visualizer._cameras
-                    if not camera.debug
+                    for camera in cameras
                 )
             )
             if n_envs > 0:
@@ -864,8 +864,12 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
 
     cam_debug.stop_recording()
 
-    rgb_0, *_ = cam_0.render(rgb=True)
-    for rgb_i, is_marker_drawn in ((rgb_debug, True), (tensor_to_array(rgb_0), False)):
+    # A marker in front of the robot, which the debug cameras draw whatever the renderer of the scene, the Rasterizer
+    # rendering them, and the other cameras leave out.
+    scene.draw_debug_sphere(pos=(0.3, 0.1, 0.9), radius=0.1, color=(1.0, 0.0, 1.0, 1.0))
+    rgb_debug, *_ = cam_debug.render(rgb=True)
+    rgb_0, *_ = cameras[0].render(rgb=True)
+    for rgb_i, is_marker_drawn in ((rgb_debug, True), (tensor_to_array(rgb_0), is_grid)):
         red, green, blue = np.moveaxis(rgb_i, -1, 0)
         assert ((red > 150) & (green < 80) & (blue > 150)).any() == is_marker_drawn
 
@@ -2284,7 +2288,7 @@ def test_rasterizer_offset_mesh_rotation(renderer, n_envs):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-@pytest.mark.parametrize("n_envs", [0, 1])
+@pytest.mark.parametrize("n_envs", [0, 1, 2])
 def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show_viewer):
     DT = 0.01
     # One frame every other step, so that a span of N_STEPS resolves 2 frames and the paused span below skips 2
@@ -2305,7 +2309,7 @@ def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    scene.add_entity(
+    box = scene.add_entity(
         gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.5),
@@ -2317,6 +2321,9 @@ def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show
         lookat=(0.0, 0.0, 0.5),
     )
     scene.build(n_envs=n_envs)
+    # The box stands at a place of its own in each environment, which tells their videos apart
+    if n_envs > 0:
+        box.set_pos([[0.0, 0.3 * i_b, 0.5] for i_b in range(n_envs)])
 
     # Encoding is lossy, so the frames handed to the encoder are intercepted to compare them exactly
     frames_encoded = []
@@ -2333,9 +2340,10 @@ def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show
     with pytest.raises(gs.GenesisException, match="Recording not started"):
         cam.pause_recording()
 
-    # One frame every 1 / FPS of simulated time, whether or not 'render' is ever called by the user
     # A camera returning one image per environment writes one video for each
-    video_suffix = "_0" if n_envs > 0 else ""
+    video_suffixes = [f"_{i_b}" for i_b in range(n_envs)] if n_envs > 0 else [""]
+
+    # One frame every 1 / FPS of simulated time, whether or not 'render' is ever called by the user
     cam.start_recording(save_to_filename=tmp_path / "paused.mp4", fps=FPS)
     with pytest.raises(gs.GenesisException, match="Recording already started"):
         cam.start_recording()
@@ -2357,16 +2365,22 @@ def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show
     # Refreshing the visualization after the step is what puts the state that step produced in the video: the last
     # frame is the final state itself, and the one before it is genuinely different
     rgb_final, *_ = cam.render(rgb=True, depth=False, segmentation=False, normal=False)
-    assert_equal(np.broadcast_to(frames_encoded[-1], rgb_final.shape), rgb_final)
     assert rgb_final.shape == (*((n_envs,) if n_envs > 0 else ()), 64, 64, 3)
-    assert not np.array_equal(frames_encoded[-2], frames_encoded[-1])
+    n_videos = len(video_suffixes)
+    frames_prev, frames_final = frames_encoded[-2 * n_videos : -n_videos], frames_encoded[-n_videos:]
+    assert_equal(np.stack(frames_final), rgb_final.reshape((n_videos, 64, 64, 3)))
+    for frame_prev, frame_final in zip(frames_prev, frames_final):
+        assert (frame_prev != frame_final).any()
+    if n_envs > 1:
+        assert (frames_final[0] != frames_final[1]).any()
 
     # The two recorded spans each contribute one frame per cadence, and the paused one contributes none
     steps_per_frame = round(1.0 / (FPS * DT))
-    with av.open(tmp_path / f"paused{video_suffix}.mp4") as container:
-        stream = container.streams.video[0]
-        assert stream.average_rate == FPS
-        assert sum(1 for _ in container.decode(stream)) == 2 * N_STEPS // steps_per_frame
+    for video_suffix in video_suffixes:
+        with av.open(tmp_path / f"paused{video_suffix}.mp4") as container:
+            stream = container.streams.video[0]
+            assert stream.average_rate == FPS
+            assert sum(1 for _ in container.decode(stream)) == 2 * N_STEPS // steps_per_frame
 
     # Recording again writes a separate video, and the framerate may differ from the previous one
     cam.start_recording(save_to_filename=tmp_path / "fast.mp4", fps=2.0 * FPS)
@@ -2374,11 +2388,12 @@ def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show
         scene.step()
     cam.stop_recording()
 
-    with av.open(tmp_path / f"fast{video_suffix}.mp4") as container:
-        stream = container.streams.video[0]
-        assert stream.average_rate == 2.0 * FPS
-        # Twice the framerate resolves twice as many frames out of the same simulated span, capped at one per step
-        assert sum(1 for _ in container.decode(stream)) == N_STEPS
+    for video_suffix in video_suffixes:
+        with av.open(tmp_path / f"fast{video_suffix}.mp4") as container:
+            stream = container.streams.video[0]
+            assert stream.average_rate == 2.0 * FPS
+            # Twice the framerate resolves twice as many frames out of the same simulated span, capped at one per step
+            assert sum(1 for _ in container.decode(stream)) == N_STEPS
 
     # Steps vetoed by another callback advance no simulated time, so they contribute no frame, and a recording that
     # never gets one leaves no file behind
@@ -2388,7 +2403,7 @@ def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show
         scene.step()
     cam.stop_recording()
 
-    assert not (tmp_path / f"vetoed{video_suffix}.mp4").exists()
+    assert not list(tmp_path.glob("vetoed*"))
 
 
 @pytest.mark.required
