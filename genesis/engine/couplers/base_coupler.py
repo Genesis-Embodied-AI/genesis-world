@@ -46,10 +46,9 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
 
     @property
     def is_active(self) -> bool:
-        """Whether the coupler acts on the entities of the scene, once it is built. True by default.
+        """Whether the coupler has work to do in the scene, once it is built. True by default.
 
-        The steps of a scene skip an inactive coupler when a single solver is active and advances its entities alone
-        (see 'Solver.is_standalone').
+        The substeps skip 'preprocess' and 'couple' otherwise.
         """
         return True
 

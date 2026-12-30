@@ -52,7 +52,7 @@ from genesis.utils.simt import (
     qd_block_sum,
 )
 
-from .base_solver import ERROR_CODE, SimulatorState, Solver
+from .base_solver import ERROR_CODE, SimulatorInfo, SimulatorState, Solver, func_get_time
 from .particle_solver import ParticlesInfo, ParticlesState, ParticleSolver
 
 if TYPE_CHECKING:
@@ -638,8 +638,17 @@ class SPHSolver(ParticleSolver, Solver[SPHOptions]):
             self.sph_info,
             self.sph_config,
         )
+        i_substep = self._sim.cur_substep_global % self._substeps
         kernel_compute_non_pressure_forces(
-            i_b_start, n_envs, self._sim_state, self.sph_state, self.sph_info, self.sph_config, self._force_fields
+            i_b_start,
+            n_envs,
+            i_substep,
+            self._sim_state,
+            self.sph_state,
+            self._sim_info,
+            self.sph_info,
+            self.sph_config,
+            self._force_fields,
         )
         kernel_solve_density(
             i_b_start,
@@ -1176,8 +1185,10 @@ def func_task_compute_non_pressure_forces(
 def kernel_compute_non_pressure_forces(
     i_b_start: int,
     n_envs: int,
+    i_substep: int,
     sim_state: SimulatorState,
     sph_state: SPHState,
+    sim_info: SimulatorInfo,
     sph_info: SPHInfo,
     sph_config: qd.template(),
     force_fields: qd.template(),
@@ -1223,7 +1234,7 @@ def kernel_compute_non_pressure_forces(
                 sph_info.gravity[i_b] + ret.acc,
                 sph_state.particles_reordered.pos[i_p_, i_w],
                 sph_state.particles_reordered.vel[i_p_, i_w],
-                sim_state.t[i_b],
+                func_get_time(i_b, i_substep, sim_state, sim_info),
                 i_p_,
             )
             # Neighbors still read the sorted velocities. Stage the prediction in the original order

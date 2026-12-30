@@ -274,7 +274,6 @@ class RIGID_STAGE(IntEnum):
 
 class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOptions]):
     stage_cls = RIGID_STAGE
-    is_standalone = True
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Rigid
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.RigidEntity
 

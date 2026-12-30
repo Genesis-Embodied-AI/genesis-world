@@ -96,15 +96,21 @@ class ERROR_CODE(IntFlag):
         return 1 << bit
 
 
-class SimulatorState(Data, kind=DataKind.SCRATCH):
-    """
-    Runtime state of the simulator that the kernels of the solvers read.
+class SimulatorState(Data, kind=DataKind.STATE):
+    """Runtime state of the simulator, which the kernels of the solvers and couplers read."""
 
-    `t` is the time of the substep being run in each environment, in seconds, written at the start of every substep from
-    the steps the environment counted (see 'Simulator.get_time'), since the environments step and reset independently.
-    """
+    # A count of seconds would drift, since rounding errors add up over the steps
+    steps: qd.Tensor = field(int, shape=(ENVS,))
+    """The number of steps each environment has started since its last reset, the one being run included."""
 
-    t: qd.Tensor = field(float, shape=(ENVS,))
+
+class SimulatorInfo(Data, kind=DataKind.CONSTANT):
+    """Constants of the simulator, which the kernels of the solvers and couplers read."""
+
+    n_substeps: qd.Tensor = field(int, shape=())
+    """The number of substeps of a step."""
+    substep_dt: qd.Tensor = field(float, shape=())
+    """The interval of a substep, in seconds."""
 
 
 class TimeBasedMixin:
@@ -127,6 +133,7 @@ class TimeBasedMixin:
         self._substeps = max(1, round(sim.dt / options.dt)) if "dt" in options.model_fields_set else sim.substeps
         self._substep_dt = sim.dt / self._substeps
         self._sim_state: SimulatorState | None = None
+        self._sim_info: SimulatorInfo | None = None
 
     @property
     def substep_dt(self):
@@ -626,10 +633,6 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
     # Whether the solver supports a scene with `requires_grad`, which every active solver of such a scene must
     is_differentiable: bool = False
-    # Whether the solver defines 'substep', advancing its entities over a whole substep without a coupler. The simulator
-    # then runs nothing else in a scene where it is the only active solver, unless the coupler is active in it (see
-    # 'Coupler.is_active').
-    is_standalone: ClassVar[bool] = False
     # The enumeration of the stages of a substep at which the solver can hand over to the coupler, None if it always
     # runs its substep whole (see 'Coupler.resolve_handover')
     stage_cls: ClassVar[type[IntEnum] | None] = None
@@ -1135,14 +1138,15 @@ def kernel_get_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), i
             values[i_item_] = items_values[i_item]
 
 
+@qd.func
+def func_get_time(i_b: int, i_substep: int, sim_state: SimulatorState, sim_info: SimulatorInfo):
+    """Return the time at the start of the given substep of the step being run in an environment, in seconds."""
+    return ((sim_state.steps[i_b] - 1) * sim_info.n_substeps[None] + i_substep) * sim_info.substep_dt[None]
+
+
 @no_grad
 @qd.kernel(fastcache=True)
-def kernel_set_time(
-    i_substep: int, n_steps: qd.types.ndarray(), sim_state: SimulatorState, n_substeps: int, substep_dt: float
-):
-    """Set the time of the given substep of the step being run in each environment, from the steps it counted.
-
-    `n_substeps` is the number of substeps of a step and `substep_dt` their interval.
-    """
-    for i_b in range(n_steps.shape[0]):
-        sim_state.t[i_b] = ((n_steps[i_b] - 1) * n_substeps + i_substep) * substep_dt
+def kernel_count_step(sim_state: SimulatorState):
+    """Count one more step in every environment."""
+    for i_b in range(sim_state.steps.shape[0]):
+        sim_state.steps[i_b] = sim_state.steps[i_b] + 1

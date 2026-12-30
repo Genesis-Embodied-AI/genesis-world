@@ -13,7 +13,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 from genesis.engine.boundaries import func_impose_cube_boundary
-from genesis.engine.solvers.base_solver import SimulatorState
+from genesis.engine.solvers.base_solver import SimulatorInfo, SimulatorState, func_get_time
 from genesis.engine.solvers.fem_solver import SURFACES, VERTICES, FEMInfo, FEMState
 from genesis.engine.solvers.mpm_solver import (
     MPMInfo,
@@ -416,8 +416,9 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
 
     @property
     def is_active(self) -> bool:
-        # The coupler exchanges momentum between the entities of different solvers alone
-        return sum(solver.is_active for solver in self.sim.solvers) > 1
+        # The rigid solver alone needs nothing from the coupler, which updates the grid of the MPM solver and the surface
+        # of the FEM entities even where they are alone
+        return any(solver.is_active for solver in (self.mpm_solver, self.sph_solver, self.pbd_solver, self.fem_solver))
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- Initialization -----------------------------------
@@ -1342,13 +1343,16 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
     def couple(self) -> None:
         # MPM <-> all others
         if self.mpm_solver.is_active:
+            i_substep = self.sim.cur_substep_global % self.sim.substeps
             kernel_mpm_grid_update(
+                i_substep,
                 self.sim.sim_state,
                 self.mpm_solver.mpm_state,
                 self.sph_solver.sph_state,
                 self.pbd_solver.pbd_state,
                 self.rigid_solver.dyn_state.geoms,
                 self.rigid_solver.dyn_state.links,
+                self.sim.sim_info,
                 self.mpm_solver.mpm_info,
                 self.sph_solver.sph_info,
                 self.pbd_solver.pbd_info,
@@ -1554,12 +1558,14 @@ def func_mpm_cell_vel_after_exchange_with_particles(
 @reversed_with(is_backward=True)
 @qd.kernel
 def kernel_mpm_grid_update(
+    i_substep: int,
     sim_state: SimulatorState,
     mpm_state: MPMState,
     sph_state: SPHState,
     pbd_state: PBDState,
     geoms_state: GeomsState,
     links_state: LinksState,
+    sim_info: SimulatorInfo,
     mpm_info: MPMInfo,
     sph_info: SPHInfo,
     pbd_info: PBDInfo,
@@ -1590,8 +1596,9 @@ def kernel_mpm_grid_update(
             mass_mpm = mass_cell / mpm_info.particle_volume_scale[None]
 
             # External force fields, each one integrated on its own
+            t = func_get_time(i_b, i_substep, sim_state, sim_info)
             for i_ff in qd.static(range(len(force_fields.fields))):
-                acc = force_fields.fields[i_ff].func_get_acc(pos, vel_mpm, sim_state.t[i_b], -1)
+                acc = force_fields.fields[i_ff].func_get_acc(pos, vel_mpm, t, -1)
                 vel_mpm += acc * mpm_info.substep_dt[None]
 
             #################### MPM <-> Rigid ####################

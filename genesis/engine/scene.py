@@ -72,7 +72,14 @@ from genesis.repr_base import RBC
 from genesis.typing import IndexType, UnitIntervalVec4Type
 from genesis.utils import serialization
 from genesis.utils.data import Namespace, namespace
-from genesis.utils.misc import BuildableMixin, indices_to_mask, sanitize_index, tensor_to_array
+from genesis.utils.misc import (
+    BuildableMixin,
+    indices_to_mask,
+    qd_from_torch,
+    qd_to_torch,
+    sanitize_index,
+    tensor_to_array,
+)
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME, pixel_less_textures
 from genesis.utils.tools import RunningMean
 from genesis.utils.warnings import warn_once
@@ -1229,12 +1236,14 @@ class Scene(BuildableMixin, RBC):
         # Snapshot the current state before the backward pass rewinds the physics. The clocks go with it: the backward
         # pass of each step winds them down, and the restore below puts the physics back where they were.
         snapshot = self._sim.get_state()
-        steps = self._sim.steps.clone()
+        steps = qd_to_torch(self._sim.sim_state.steps, copy=True)
         # The autograd nodes of the steps unroll the rollout within this backward pass (see genesis.grad.bridge).
         torch.autograd.backward(loss, *args, **kwargs)
         # Resume the same rollout without replacing the state registered by 'reset'
         self._reset(snapshot)
-        self._sim.steps.copy_(steps)
+        qd_from_torch(self._sim.sim_state.steps, steps)
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            torch.mps.synchronize()
         return snapshot
 
     @gs.assert_built
