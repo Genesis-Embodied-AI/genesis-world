@@ -597,7 +597,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 kernel_count_step(self.sim_state)
             for i_substep in range(self._substeps):
                 with record.saving(i_substep) if record is not None else contextlib.nullcontext():
-                    self.substep()
+                    self.substep(i_substep)
                 self._cur_substep_global += 1
         # The inputs held over the step, which the next write or read of them puts back first
         for solver in self._active_solvers:
@@ -625,7 +625,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         restore_checkpoints(boundary_checkpoints)
         for i_substep in range(self._substeps - 1):
             with record.replaying(i_substep):
-                self.substep()
+                self.substep(i_substep)
             self._cur_substep_global += 1
             substeps_checkpoints.append(
                 [(solver, solver.save_checkpoint(boundary_only=True)) for solver in differentiable_solvers]
@@ -636,24 +636,25 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if not is_last_substep:
                 restore_checkpoints(substeps_checkpoints[i_substep])
             with record.replaying(i_substep), LaunchRecorder() as recorder:
-                self.substep()
+                self.substep(i_substep)
             recorder.reverse()
         self._cur_substep_global = substep_start
         qd_from_torch(self.sim_state.steps, steps_start)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def substep(self):
+    def substep(self, i_substep: int):
+        """Run one substep of the current step, `i_substep` being its index within the step."""
         # The launches of the substep go untracked, which run no refresh first (see 'ChangeLog.refresh_states')
         for solver in self._active_solvers:
             solver.changelog.refresh_states()
         is_coupled = self._coupler.is_active
         if is_coupled:
-            self._coupler.preprocess()
-        self.substep_pre_coupling()
+            self._coupler.preprocess(i_substep)
+        self.substep_pre_coupling(i_substep)
         if is_coupled:
-            self._coupler.couple()
-        self.substep_post_coupling()
+            self._coupler.couple(i_substep)
+        self.substep_post_coupling(i_substep)
         # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
         if self._rigid_mpm_hybrid is not None:
             self._rigid_mpm_hybrid.update_soft_parts()
@@ -664,14 +665,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver.changelog.commit()
 
     # -------------- pre coupling --------------
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int):
         for solver in self._active_solvers:
-            solver.substep_pre_coupling()
+            solver.substep_pre_coupling(i_substep)
 
     # -------------- post coupling --------------
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         for solver in self._active_solvers:
-            solver.substep_post_coupling()
+            solver.substep_post_coupling(i_substep)
 
     # ------------------------------------------------------------------------------------
     # --------------------------------------- io -----------------------------------------

@@ -1620,7 +1620,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
     # Its launches compute the derived arrays the next ones read, so they go untracked, the substep recording what it
     # wrote at once (see 'untracked_launches').
     @untracked_launches()
-    def substep(self):
+    def substep(self, i_substep: int):
         # The substep writes the state and computes what derives from it, committed once it is over, so that couplers
         # and other solvers read its arrays fresh within the substep (see 'Simulator.substep'). Derived arrays:
         # * At its start after another substep with nothing written in between, the common case, every derived array is
@@ -1705,7 +1705,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 )
             # The external wrench holds over one step. Reversing its clearing keeps the adjoint that the next steps left
             # on it out of this one.
-            if (self._sim.cur_substep_global + 1) % self._substeps == 0:
+            if i_substep == self._substeps - 1:
                 self.clear_external_force()
         elif self._handover_stage == RIGID_STAGE.CONSTRAINT_ASSEMBLY:
             # The coupler's own solve replaces the constraint solve, so such a substep keeps its own launches.
@@ -2026,11 +2026,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             is_backward=False,
         )
 
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int):
         if self.is_active and self._handover_stage != RIGID_STAGE.SUBSTEP_START:
-            self.substep()
+            self.substep(i_substep)
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         if not self.is_active:
             return
 
@@ -2044,7 +2044,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             with untracked_launches():
                 self._finish_substep()
         elif self._handover_stage == RIGID_STAGE.SUBSTEP_START:
-            self.substep()
+            self.substep(i_substep)
 
     @property
     def is_differentiable(self) -> bool:

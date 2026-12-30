@@ -1820,7 +1820,7 @@ class SAPCoupler(Coupler[SAPCouplerOptions]):
     # -------------------------------------- Main ----------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def preprocess(self):
+    def preprocess(self, i_substep: int):
         rigid_solver, fem_solver = self.rigid_solver, self.fem_solver
         if self._has_fem_pressure:
             kernel_compute_fem_pressure_grad(fem_solver.fem_state, self.sap_state, fem_solver.fem_info, self.sap_info)
@@ -1879,7 +1879,7 @@ class SAPCoupler(Coupler[SAPCouplerOptions]):
             self.sap_state, fem_solver.fem_info, rigid_solver.rigid_info, self.sap_info, self.sap_config, *self.handlers
         )
 
-    def couple(self):
+    def couple(self, i_substep: int):
         # The solve runs at every substep, the environments without constraint leaving it at once (see
         # kernel_init_sap_solve), so that whether anything is in contact never goes back to the host.
         fem_solver, rigid_solver = self.fem_solver, self.rigid_solver

@@ -108,12 +108,14 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
         The state of a checkpointable coupler is written back beforehand by 'set_state'. Does nothing by default.
         """
 
-    def preprocess(self) -> None:
+    def preprocess(self, i_substep: int) -> None:
         """Prepare the coupling of a substep, before any solver starts the substep. Does nothing by default."""
 
     @abstractmethod
-    def couple(self) -> None:
+    def couple(self, i_substep: int) -> None:
         """Apply the interactions between the solvers within a substep.
 
         It runs after the 'substep_pre_coupling' of every solver and before the 'substep_post_coupling' of any.
+        `i_substep` is the index of the substep within the step, from which 'func_get_time' computes the time of each
+        environment.
         """

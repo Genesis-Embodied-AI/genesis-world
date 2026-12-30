@@ -88,7 +88,7 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
                     self.register_errors(self.state.errno, {})
                     self._is_built = True
 
-                def couple(self):
+                def couple(self, i_substep):
                     for entity in self.sim.fem_solver.entities:
                         speed = self.options.speed
                         if isinstance(entity.material, SlippingElastic):
@@ -185,7 +185,7 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol, tmp_path):
                 def build(self, n_envs):
                     super().build(n_envs)
 
-                def couple(self):
+                def couple(self, i_substep):
                     pass
 
         coupler_mod = importlib.reload(sys.modules[f"{package}.coupler"])
@@ -245,7 +245,7 @@ def test_custom_coupler_constraint_solve(
             super().build(n_envs)
             self._is_built = True
 
-        def couple(self):
+        def couple(self, i_substep):
             rigid_solver = self.sim.rigid_solver
             constraint_state = rigid_solver.constraint_solver.constraint_state
             kernel_lift(

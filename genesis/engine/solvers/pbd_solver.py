@@ -418,11 +418,10 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self):
-        super().substep_pre_coupling()
+    def substep_pre_coupling(self, i_substep: int):
+        super().substep_pre_coupling(i_substep)
         if not self.is_active:
             return
-        i_substep = self._sim.cur_substep_global % self._substeps
         kernel_apply_external_force(
             i_substep, self._sim_state, self.pbd_state, self._sim_info, self.pbd_info, self._force_fields
         )
@@ -441,7 +440,7 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
         kernel_solve_collision(self.pbd_state, self.pbd_info)
         kernel_compute_velocity(self.pbd_state, self.pbd_info)
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         if self.is_active:
             kernel_copy_from_reordered(self.pbd_state)
             kernel_solve_boundary_collision(self.pbd_state, self.pbd_info)

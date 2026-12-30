@@ -804,10 +804,10 @@ class KinematicSolver(Solver[KinematicOptions]):
     # -------------------------------- simulation no-ops ----------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int):
         pass
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         self.changelog.refresh(self.dyn_state.links.pos)
 
     @property

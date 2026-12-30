@@ -913,7 +913,7 @@ class IPCCoupler(Coupler[IPCCouplerOptions]):
     # Section 2: Core implementation
     # ============================================================
 
-    def couple(self):
+    def couple(self, i_substep: int):
         """
         Execute IPC coupling step with per-entity coupling types.
 

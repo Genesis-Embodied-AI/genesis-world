@@ -1204,7 +1204,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def preprocess(self) -> None:
+    def preprocess(self, i_substep: int) -> None:
         if self.sph_solver.sph_config.has_boundary:
             # The substep of the liquid starts here instead of in 'SPHSolver.substep_pre_coupling'
             self.sph_solver.apply_emissions()
@@ -1253,7 +1253,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 # The rigid solver consumes external forces in its pre-coupling step. Solve against the current boundary
                 # velocities and apply the reaction before the links advance, all in the same substep.
                 boundaries_acc = self.sph_boundaries.links_gravity if self.legacy_coupler_config.has_rigid_sph else None
-                self.sph_solver.advance_velocity(i_b_start, n_envs, boundaries_acc)
+                self.sph_solver.advance_velocity(i_b_start, n_envs, i_substep, boundaries_acc)
                 if self.legacy_coupler_config.has_rigid_sph and self._has_world_grid:
                     kernel_sph_crossings(
                         i_b_start,
@@ -1340,10 +1340,9 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 self.rigid_solver.collider.sdf.sdf_info,
             )
 
-    def couple(self) -> None:
+    def couple(self, i_substep: int) -> None:
         # MPM <-> all others
         if self.mpm_solver.is_active:
-            i_substep = self.sim.cur_substep_global % self.sim.substeps
             kernel_mpm_grid_update(
                 i_substep,
                 self.sim.sim_state,

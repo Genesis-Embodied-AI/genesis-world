@@ -611,22 +611,24 @@ class SPHSolver(ParticleSolver, Solver[SPHOptions]):
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self):
-        super().substep_pre_coupling()
+    def substep_pre_coupling(self, i_substep: int):
+        super().substep_pre_coupling(i_substep)
         # With coupled boundaries the coupler already advanced the liquid when it computed the reaction
         if self.is_active and not self.sph_config.has_boundary:
             kernel_reorder_particles(self.sph_state)
             n_workers = self.sph_state.wall_grad.shape[1]
             for i_b_start in range(0, self.n_envs_, n_workers):
                 n_envs = min(n_workers, self.n_envs_ - i_b_start)
-                self.advance_velocity(i_b_start, n_envs)
+                self.advance_velocity(i_b_start, n_envs, i_substep)
                 kernel_copy_from_reordered(i_b_start, n_envs, self.sph_state)
 
     def _reset_emitted_particles(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor) -> None:
         # The refresh of the pressure and film ran before the substep (see 'reset_pressure_and_film' in 'build')
         kernel_clear_particles_pressure(particles_idx, envs_idx, self.sph_state)
 
-    def advance_velocity(self, i_b_start: int, n_envs: int, boundaries_acc: qd.Tensor | None = None) -> None:
+    def advance_velocity(
+        self, i_b_start: int, n_envs: int, i_substep: int, boundaries_acc: qd.Tensor | None = None
+    ) -> None:
         """Advance particle velocities, accounting for wall acceleration in the hydrostatic pressure when available."""
         kernel_solve_divergence(
             i_b_start,
@@ -638,7 +640,6 @@ class SPHSolver(ParticleSolver, Solver[SPHOptions]):
             self.sph_info,
             self.sph_config,
         )
-        i_substep = self._sim.cur_substep_global % self._substeps
         kernel_compute_non_pressure_forces(
             i_b_start,
             n_envs,
@@ -660,7 +661,7 @@ class SPHSolver(ParticleSolver, Solver[SPHOptions]):
             self.sph_config,
         )
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         if self.is_active:
             kernel_advect_position(self.sph_state, self.sph_info)
 

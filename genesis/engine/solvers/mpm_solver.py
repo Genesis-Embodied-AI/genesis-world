@@ -542,8 +542,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self) -> None:
-        super().substep_pre_coupling()
+    def substep_pre_coupling(self, i_substep: int) -> None:
+        super().substep_pre_coupling(i_substep)
         if self._requires_grad:
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, compute_svd=False)
             kernel_reset_grid(self.mpm_state)
@@ -564,7 +564,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             is_backward=False,
         )
 
-    def substep_post_coupling(self) -> None:
+    def substep_post_coupling(self, i_substep: int) -> None:
         rigid_solver = self._sim.rigid_solver
         # With gradient, the advection of the particles reads back the velocity they gathered, which the backward pass
         # of the gather reverses alone (see kernel_transfer_grid_to_particles_grad)

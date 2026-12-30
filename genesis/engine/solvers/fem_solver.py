@@ -917,7 +917,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
         """
         kernel_add_cloth(v_start, s_start, verts, tri2v_idx, tri2el_idx, self.fem_state, self.fem_info)
 
-    def substep_pre_coupling(self) -> None:
+    def substep_pre_coupling(self, i_substep: int) -> None:
         if not self.is_active:
             return
         if self._handover_stage == FEM_STAGE.SUBSTEP_START:
@@ -936,7 +936,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
             kernel_apply_uniform_force(self.fem_state, self.fem_info)
             kernel_apply_soft_constraints(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
 
-    def substep_post_coupling(self) -> None:
+    def substep_post_coupling(self, i_substep: int) -> None:
         if not self.is_active:
             return
         kernel_compute_pos(self.fem_state, self.fem_info, self._errno)
