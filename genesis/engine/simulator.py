@@ -589,7 +589,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The solvers record what their substeps write at once (see 'ChangeLog.commit'), the couplers and the
         # solvers reading the derived arrays of another one refreshing them first as the step starts.
         with untracked_launches(refresh=True):
-            kernel_count_step(self.sim_state)
+            # On Metal, the synchronization a write through the view takes costs much more than the kernel launch it saves
+            if gs.use_zerocopy and gs.backend != gs.metal:
+                steps = qd_to_torch(self.sim_state.steps, copy=False)
+                steps += 1
+            else:
+                kernel_count_step(self.sim_state)
             for i_substep in range(self._substeps):
                 with record.saving(i_substep) if record is not None else contextlib.nullcontext():
                     self.substep()
@@ -642,10 +647,11 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The launches of the substep go untracked, which run no refresh first (see 'ChangeLog.refresh_states')
         for solver in self._active_solvers:
             solver.changelog.refresh_states()
-        if self._coupler.is_active:
+        is_coupled = self._coupler.is_active
+        if is_coupled:
             self._coupler.preprocess()
         self.substep_pre_coupling()
-        if self._coupler.is_active:
+        if is_coupled:
             self._coupler.couple()
         self.substep_post_coupling()
         # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
