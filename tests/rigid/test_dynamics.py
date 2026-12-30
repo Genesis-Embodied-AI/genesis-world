@@ -1036,9 +1036,9 @@ def test_static_equilibrium(xml_path, contact_resolution, show_viewer, tol):
 )
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, show_viewer, tol):
-    crossed = model_name == "crossed_chains"
-    DT = 0.005 if crossed else 0.001
-    N_STEPS = 20 if crossed else 10
+    is_crossed = model_name == "crossed_chains"
+    DT = 0.005 if is_crossed else 0.001
+    N_STEPS = 20 if is_crossed else 10
     TIP_HALF_Z = 0.032
     OFFSETS = (0.0, -1e-6, 1e-6, -1e-5, 1e-5)
 
@@ -1047,15 +1047,15 @@ def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, 
             dt=DT,
         ),
         rigid_options=gs.options.RigidOptions(
-            integrator=gs.integrator.approximate_implicitfast if crossed else gs.integrator.Euler,
+            integrator=gs.integrator.approximate_implicitfast if is_crossed else gs.integrator.Euler,
             friction_cone=gs.friction_cone.elliptic,
             contact_resolution=contact_resolution,
-            enable_torsional_friction=not crossed,
-            impratio=1000.0 if crossed else None,
+            enable_torsional_friction=not is_crossed,
+            impratio=1000.0 if is_crossed else None,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(2.3, -4.4, 1.55),
-            camera_lookat=(2.3, 0.0, 0.2),
+            camera_pos=(0.2, -0.5, 0.4) if is_crossed else (2.3, -4.4, 1.55),
+            camera_lookat=(-0.12, -0.12, 0.0) if is_crossed else (2.3, 0.0, 0.2),
         ),
         show_viewer=show_viewer,
     )
@@ -1064,9 +1064,9 @@ def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, 
             file=xml_path,
         ),
     )
-    scene.build(n_envs=len(OFFSETS) if crossed else 2)
+    scene.build(n_envs=len(OFFSETS) if is_crossed else 2)
 
-    if crossed:
+    if is_crossed:
         # A small offset changes which capsules carry the impact on step five.
         qpos = chain.get_qpos()
         qpos[:, 0] += qpos.new_tensor(OFFSETS)
@@ -1076,12 +1076,13 @@ def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, 
             scene.step()
         mass_mat = chain.get_mass_mat()
         scene.step()
-        # The free roots translate without joint damping. Check each chain's linear momentum
-        # balance to within 5% of its weight, about 0.025 N.
-        n_dofs = chain.n_dofs // 2
-        translations = [0, 1, 2, n_dofs, n_dofs + 1, n_dofs + 2]
+        # The free roots translate without joint damping. Their equations give each chain's
+        # linear momentum balance even when the internal joints have large damping forces.
+        dofs_per_chain = chain.n_dofs // 2
+        translations = [0, 1, 2, dofs_per_chain, dofs_per_chain + 1, dofs_per_chain + 2]
         inertial_force = (mass_mat[:, translations, :] @ chain.get_dofs_acc()[..., None])[..., 0]
-        assert_allclose(inertial_force, chain.get_dofs_force(dofs_idx_local=translations), atol=0.025)
+        force_tol = 1e-3 if contact_resolution == gs.contact_resolution.convex else 2e-2
+        assert_allclose(inertial_force, chain.get_dofs_force(dofs_idx_local=translations), atol=force_tol)
 
         for _ in range(N_STEPS - 5):
             scene.step()

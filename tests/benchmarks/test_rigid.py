@@ -435,13 +435,17 @@ def make_cable_drag(n_envs, **scene_kwargs):
     # target, so measuring a step includes contact with another dynamic tree and no control updates.
     step_dt = 0.005
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(dt=step_dt),
+        sim_options=gs.options.SimOptions(
+            dt=step_dt,
+        ),
         rigid_options=gs.options.RigidOptions(
             friction_cone=gs.friction_cone.elliptic,
             contact_resolution=gs.contact_resolution.convex,
             contact_pruning_tolerance=0.001,
         ),
-        profiling_options=gs.options.ProfilingOptions(show_FPS=False),
+        profiling_options=gs.options.ProfilingOptions(
+            show_FPS=False,
+        ),
         **{"show_viewer": False, **scene_kwargs},
     )
     model = ET.Element("mujoco")
@@ -456,14 +460,18 @@ def make_cable_drag(n_envs, **scene_kwargs):
             ET.SubElement(link, "joint", type="ball", stiffness="0.0011", damping="1.5e-5", armature="2e-7")
         ET.SubElement(link, "geom", type="capsule", size="0.0035", fromto="0 0 0 0 0.012 0")
     rig = scene.add_entity(
-        gs.morphs.MJCF(file=ET.tostring(model, encoding="unicode")),
-        material=gs.materials.Rigid(friction=0.3),
+        gs.morphs.MJCF(
+            file=ET.tostring(model, encoding="unicode"),
+        ),
+        material=gs.materials.Rigid(
+            friction=0.3,
+        ),
     )
     time_start = time.time()
     scene.build(n_envs=n_envs)
     compile_time = time.time() - time_start
-    rig.set_dofs_kv([10.0], dofs_idx_local=[0])
-    rig.control_dofs_velocity([1.0], dofs_idx_local=[0])
+    rig.set_dofs_kv(10.0, dofs_idx_local=[0])
+    rig.control_dofs_velocity(1.0, dofs_idx_local=[0])
     step = partial(scene.step, update_visualizer=False)
     return scene, step, SceneMeta(compile_time, step_dt, duration_warmup=20.0, duration_record=5.0)
 

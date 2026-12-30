@@ -1108,7 +1108,9 @@ def func_exit_island_before_factor(
         is_flat, is_stalled = func_exit_criteria(
             grad_sq, constraint_state.island.ls_improvement[i_island, i_b], tol_scaled
         )
-        is_improved = not (is_flat or (is_stalled and qd.static(not rigid_config.use_convex_tree_cone)))
+        is_improved = not is_flat
+        if qd.static(not rigid_config.use_convex_tree_cone):
+            is_improved = is_improved and not is_stalled
         # Every lane reads is_improved to enter, before the first one clears it
         qd.simt.block.sync()
         if tid == 0 and not is_improved:

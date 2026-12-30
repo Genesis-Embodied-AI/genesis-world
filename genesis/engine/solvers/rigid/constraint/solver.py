@@ -2289,7 +2289,7 @@ def _func_cone_slip_metric(rows_jaref, T: float, tangent, cone: qd.template()):
     dx = cone.step[0]
     prev = cone.friction[1:CONE_DIM] * (rows_jaref[1:CONE_DIM] - cone.step[1:CONE_DIM])
     S = prev.norm()
-    if (dx != 0.0 or dy.norm_sqr() > 0.0) and S > 0.0 and ratio < 1.0:
+    if (qd.abs(dx) > 0.0 or dy.norm_sqr() > 0.0) and S > 0.0 and ratio < 1.0:
         # The norm remainder |y + dy| - T - u.dy is bounded by kappa |b| over the
         # observed chord, where kappa = across / along. Split the product with d by
         # Young's inequality, minimizing the trace added to the normal and tangent blocks.
@@ -2663,9 +2663,9 @@ def func_solve_island_trees(
     p_dot_Hp = gs.qd_float(0.0)
     alpha = gs.qd_float(0.0)
     # A reduced tree fitting one spatial block can keep the three translation modes in registers.
-    is_compact = (
-        qd.static(rigid_config.use_convex_tree_cone) and n_trees == 2 and n_dofs - (i_d_long_end - i_d_long_start) <= 6
-    )
+    is_compact = False
+    if qd.static(rigid_config.use_convex_tree_cone):
+        is_compact = n_trees == 2 and n_dofs - (i_d_long_end - i_d_long_start) <= 6
     i_small_start = -1
     support_w = gs.qd_float(0.0)
     support_count = 0
@@ -2692,7 +2692,7 @@ def func_solve_island_trees(
                 r_dot_p=gs.qd_float(0.0),
                 is_coupled=is_coupled and not is_initial,
                 is_on_long=is_on_long,
-                is_lift=is_lift,
+                has_direction=n_iters > 0 and not recompute,
             )
             recompute = False
             rz = rz_first
@@ -2713,7 +2713,7 @@ def func_solve_island_trees(
                         )
             if not is_on_long:
                 r_dot_Hp = gs.qd_float(0.0)
-                if alpha != 0.0 and is_condensed:
+                if sweep.has_direction and is_condensed:
                     # In exact arithmetic a line minimization leaves r orthogonal to p. A stiff
                     # contact can spoil this identity in the lift. Project in the pivot metric
                     # and use Hestenes-Stiefel to make the next direction conjugate to p.
@@ -2764,9 +2764,12 @@ def func_solve_island_trees(
                         is_condensed = False
                         recompute = True
                         sweep.use_solution = True
-                        alpha = 0.0
                     else:
                         break
+                # A restart discards the previous direction. The first condensed direction
+                # can instead start from the common translation of both supports.
+                if sweep.has_direction and not sweep.use_solution:
+                    sweep.beta = -r_dot_Hp / p_dot_Hp if is_condensed else rz / rz_prev
                 if qd.static(rigid_config.use_convex_tree_cone):
                     if is_compact and is_condensed and i_pass == 1 and support_count > 0:
                         rz = rz + _func_add_translation_modes(
@@ -2779,8 +2782,7 @@ def func_solve_island_trees(
                             rigid_info=rigid_info,
                         )
                         sweep.beta = 1.0
-                if alpha != 0.0:
-                    sweep.beta = -r_dot_Hp / p_dot_Hp if is_condensed else rz / rz_prev
+                        sweep.has_direction = True
                 rz_prev = rz
                 p_dot_Hp = 0.0
             for i_t_ in range(n_trees):
@@ -2929,11 +2931,10 @@ def func_solve_island_trees(
                 # If they are exhausted, spend the remaining iterations on the full residual.
                 dimension = n_dofs - (i_d_long_end - i_d_long_start)
             if qd.static(rigid_config.enable_elliptic_friction and not rigid_config.enable_mujoco_compatibility):
-                if (
-                    (qd.static(rigid_config.enable_signorini_contact) or not is_condensed)
-                    and is_coupled
-                    and balance_sq > 0.0
-                ):
+                use_forcing = not is_condensed
+                if qd.static(rigid_config.enable_signorini_contact):
+                    use_forcing = True
+                if use_forcing and is_coupled and balance_sq > 0.0:
                     # Inexact Newton forcing for full PCG and the Signorini fixed point.
                     # As the force balance closes, eta = sqrt(||g|| / scale) makes the
                     # linear solve error of order ||g||^(3/2), without a dimensional cutoff.
@@ -6058,7 +6059,8 @@ def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
     zone0, N0, T0 = _func_cone_zone(cone.jaref, cone, rigid_config)
     zone, N, T = _func_cone_zone(trial, cone, rigid_config)
     if qd.static(CENTERED):
-        if alpha == 0.0:
+        # At the origin, classify both endpoints with the same rounding on a cone boundary.
+        if qd.abs(alpha) <= 0.0:
             zone, N, T = zone0, N0, T0
     cost = gs.qd_float(0.0)
     dcost = gs.qd_float(0.0)
@@ -6074,7 +6076,11 @@ def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
             dcost = dcost + dcost0
             cost = cost + alpha * dcost0
     elif zone == 1 or zone0 == 1:
-        if qd.static(not CENTERED) or zone == 0 or zone0 == 0:
+        # The centered sliding formula below already includes transitions to and from sticking.
+        use_endpoint = True
+        if qd.static(CENTERED):
+            use_endpoint = zone == 0 or zone0 == 0
+        if use_endpoint:
             if zone == 1:
                 force = cone.efc_D * trial
                 cost = 0.5 * force.dot(trial)

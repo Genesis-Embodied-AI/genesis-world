@@ -1038,7 +1038,7 @@ def func_reduce_tree(
     if qd.static(is_pcg):
         # The lift has no source beyond the last cross-tree row. A backward sweep of those
         # descendants would propagate zero, including through their fixed contacts.
-        is_lift = sweep.is_lift
+        is_lift = sweep.is_on_long and sweep.is_coupled
         i_explicit_start = sweep.i_explicit_start
         if is_lift:
             n_dofs = sweep.i_explicit_end - i_d_start
@@ -1057,7 +1057,7 @@ def func_reduce_tree(
                     # During residual replacement the link loads hold H x. Reduce H x - g
                     # with the same sign as a product, then negate its reduced coordinates.
                     joint_force = constraint_state.mv[i_d, i_b] - rhs[i_d, i_b]
-                elif sweep.alpha == 0.0:
+                elif not sweep.has_direction:
                     joint_force = rhs[i_d, i_b]
                 else:
                     joint_force = constraint_state.mv[i_d, i_b]
@@ -1074,7 +1074,7 @@ def func_reduce_tree(
         if qd.static(is_pcg):
             if sweep.recompute:
                 x = -x
-            elif sweep.alpha != 0.0 and not is_lift:
+            elif sweep.has_direction and not is_lift:
                 product = x
                 x = out[i_d, i_b] - sweep.alpha * product
                 if sweep.is_condensed:
@@ -1110,17 +1110,20 @@ def func_expand_dof(
         acc = rigid_info.dofs_link_acc[i_parent, i_b]
         if qd.static(is_pcg):
             sweep.acc_error = qd.Vector.zero(gs.qd_float, 6)
+    is_compensated = False
+    if qd.static(is_pcg):
+        is_compensated = not is_reduced
     shift = qd.Vector.zero(gs.qd_float, 3)
     if i_parent >= 0:
         offset = func_parent_offset(i_d, i_parent, i_b, dyn_state, rigid_info)
         omega = acc[3:6]
         if qd.static(is_pcg):
-            if not is_reduced:
+            if is_compensated:
                 omega = omega + sweep.acc_error[3:6]
         shift = omega.cross(offset)
 
     x = p
-    if is_reduced or qd.static(not is_pcg):
+    if not is_compensated:
         acc[0:3] = acc[0:3] + shift
         shift = qd.Vector.zero(gs.qd_float, 3)
     if is_reduced:
@@ -1131,7 +1134,7 @@ def func_expand_dof(
     motion[3:6] = dof_ang * x
     updated = acc + motion
     if qd.static(is_pcg):
-        if not is_reduced:
+        if is_compensated:
             # Compensate the explicit residual. A small relative motion between links
             # magnifies the effect of rounding along a chain. In FastTwoSum, updated
             # has the sign of high and updated - high that of low (or either is zero).
@@ -1189,7 +1192,7 @@ def func_expand_tree(
                     if i_d >= sweep.i_explicit_end:
                         p = 0.0
                 else:
-                    if sweep.beta != 0.0:
+                    if sweep.has_direction:
                         p = p + sweep.beta * constraint_state.cg_Mgrad_prev[i_d, i_b]
                     constraint_state.cg_Mgrad_prev[i_d, i_b] = p
         x, acc = func_expand_dof(i_d, i_b, p, acc, dyn_state, rigid_info, sweep, is_reduced=not use_solution)
