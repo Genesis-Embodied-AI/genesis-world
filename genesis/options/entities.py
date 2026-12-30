@@ -47,8 +47,8 @@ def get_entity_spec_cls(material: Material) -> type["Spec"]:
     A material goes to the class admitting the nearest of its bases, so a subclass a user declares goes where the
     material it derives from goes, unless an entity spec class admits that subclass itself.
     """
-    # The generic argument of a material names its entity instead of its spec, so nothing is left to discover by name
-    # (see 'Registry.lookup')
+    # The generic argument of a material names its entity instead of its spec, so 'Registry.lookup' has no
+    # name left to discover
     for material_cls in type(material).__mro__:
         if material_cls in ENTITY_SPECS_MAP:
             return ENTITY_SPECS_MAP[material_cls]

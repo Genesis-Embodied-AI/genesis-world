@@ -5,7 +5,7 @@ import pkgutil
 import sys
 import traceback
 import types
-from typing import ForwardRef, TypeVar, get_args, get_origin
+from typing import Any, ForwardRef, TypeVar, get_args, get_origin
 
 import genesis as gs
 from genesis.options.options import Options
@@ -59,19 +59,32 @@ class Registry[KeyT, ValueT](dict[type[KeyT], type[ValueT]]):
         if args and not isinstance(args[0], TypeVar):
             self[args[0]] = cls
 
-    def lookup(self, key: type[KeyT]) -> type[ValueT] | None:
+    def lookup(self, key: KeyT | type[KeyT]) -> type[ValueT] | None:
         """Return the class recorded for the nearest class in the hierarchy of a key, None if there is none.
+
+        The key is a class or an instance of it, such as the options a user passes.
 
         An options class may name the class it configures as its generic argument, such as
         ``class MySensorOptions(SensorOptions["MySensor"])``. If that class is not recorded yet, the modules sitting
         next to the one declaring the options are imported to find it, and it raises if none of them records it.
         """
-        for key_cls in key.__mro__:
+        for key_cls in (key if isinstance(key, type) else type(key)).__mro__:
             if key_cls not in self and issubclass(key_cls, Options):
                 self._discover(key_cls)
             if key_cls in self:
                 return self[key_cls]
         return None
+
+    def create(self, options: KeyT, *args: Any, **kwargs: Any) -> ValueT:
+        """Create an instance of the class recorded for some options, raising if there is none.
+
+        The constructor of the class takes the options as its argument named 'options', and the other arguments as they
+        are given here.
+        """
+        cls = self.lookup(options)
+        if cls is None:
+            gs.raise_exception(f"No class is registered for {type(options).__name__}. Import the module declaring it.")
+        return cls(*args, options=options, **kwargs)
 
     def _discover(self, options_cls: type[Options]) -> None:
         # An options class naming nothing is left to its bases: importing the modules next to it would run code the

@@ -35,14 +35,13 @@ class SceneOptions(Options):
     reads the resolved value.
     """
 
-    # The scene creates its solvers from the solver options in the order they are declared, which they are stepped in
     sim: SimOptions = Field(default_factory=SimOptions)
     rigid: RigidOptions = Field(default_factory=RigidOptions)
     kinematic: KinematicOptions = Field(default_factory=KinematicOptions)
     mpm: MPMOptions = Field(default_factory=MPMOptions)
     sph: SPHOptions = Field(default_factory=SPHOptions)
-    pbd: PBDOptions = Field(default_factory=PBDOptions)
     fem: FEMOptions = Field(default_factory=FEMOptions)
+    pbd: PBDOptions = Field(default_factory=PBDOptions)
     coupler: BaseCouplerOptions = Field(default_factory=LegacyCouplerOptions)
     vis: VisOptions = Field(default_factory=VisOptions)
     viewer: ViewerOptions = Field(default_factory=ViewerOptions)

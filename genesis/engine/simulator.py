@@ -10,7 +10,6 @@ import torch
 import genesis as gs
 from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
 from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, RolloutGraph
-from genesis.options.solvers import SolverOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_data, iter_data
 from genesis.utils.misc import (
@@ -126,18 +125,23 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         )
         self._is_forward_ready = True
 
-        # solvers, one for each of the solver options of the scene, keyed by the name of these options
-        self._solvers_by_name: dict[str, "Solver"] = {}
-        for name, solver_options in options:
-            if isinstance(solver_options, SolverOptions):
-                solver_cls = SOLVERS_MAP.lookup(type(solver_options))
-                if solver_cls is None:
-                    gs.raise_exception(
-                        f"No solver class is registered for {type(solver_options).__name__}. Import the module "
-                        "declaring it before creating the scene."
-                    )
-                self._solvers_by_name[name] = solver_cls(self, solver_options)
-        self._solvers: list["Solver"] = gs.List(self._solvers_by_name.values())
+        # solvers, listed in the order they are stepped in
+        self.rigid_solver: "RigidSolver" = SOLVERS_MAP.create(options.rigid, self)
+        self.kinematic_solver: "KinematicSolver" = SOLVERS_MAP.create(options.kinematic, self)
+        self.mpm_solver: "MPMSolver" = SOLVERS_MAP.create(options.mpm, self)
+        self.sph_solver: "SPHSolver" = SOLVERS_MAP.create(options.sph, self)
+        self.pbd_solver: "PBDSolver" = SOLVERS_MAP.create(options.pbd, self)
+        self.fem_solver: "FEMSolver" = SOLVERS_MAP.create(options.fem, self)
+        self._solvers: list["Solver"] = gs.List(
+            [
+                self.rigid_solver,
+                self.kinematic_solver,
+                self.mpm_solver,
+                self.sph_solver,
+                self.pbd_solver,
+                self.fem_solver,
+            ]
+        )
         # The solver simulating the entities of each entity spec class, a subclass going where its base goes
         self._solvers_by_spec_cls: dict[type[gs.entities.Spec], "Solver"] = {
             solver.entity_spec_cls: solver for solver in self._solvers
@@ -151,15 +155,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._rigid_mpm_hybrid: RigidMPMHybrid | None = None
 
         # coupler
-        coupler_cls = COUPLERS_MAP.lookup(type(options.coupler))
-        if coupler_cls is None:
-            gs.raise_exception(
-                f"No coupler class is registered for {type(options.coupler).__name__}. Import the module declaring it "
-                "before creating the scene."
-            )
-        self._coupler = coupler_cls(self, options.coupler)
+        self._coupler = COUPLERS_MAP.create(options.coupler, self)
         for solver in self._solvers:
-            solver._check_entity = self._coupler.check_entity
+            solver.check_entity = self._coupler.check_entity
 
         # entities
         self._entities: list["Entity"] = gs.List()
@@ -724,32 +722,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def _B(self) -> int:
         warn_once(self, "'Simulator._B' is deprecated. Please use 'Simulator.n_envs_' instead.")
         return self.n_envs_
-
-    # Shortcuts to the solver of each solver options of the scene (see 'SceneOptions')
-
-    @property
-    def rigid_solver(self) -> "RigidSolver":
-        return self._solvers_by_name["rigid"]
-
-    @property
-    def kinematic_solver(self) -> "KinematicSolver":
-        return self._solvers_by_name["kinematic"]
-
-    @property
-    def mpm_solver(self) -> "MPMSolver":
-        return self._solvers_by_name["mpm"]
-
-    @property
-    def sph_solver(self) -> "SPHSolver":
-        return self._solvers_by_name["sph"]
-
-    @property
-    def pbd_solver(self) -> "PBDSolver":
-        return self._solvers_by_name["pbd"]
-
-    @property
-    def fem_solver(self) -> "FEMSolver":
-        return self._solvers_by_name["fem"]
 
     @property
     def render_context(self) -> RenderContext:

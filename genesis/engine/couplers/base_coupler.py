@@ -116,6 +116,5 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
         """Apply the interactions between the solvers within a substep.
 
         It runs after the 'substep_pre_coupling' of every solver and before the 'substep_post_coupling' of any.
-        `i_substep` is the index of the substep within the step, from which 'func_get_time' computes the time of each
-        environment.
+        `i_substep` is the index of the substep within the step, from which 'func_get_time' gets the time.
         """

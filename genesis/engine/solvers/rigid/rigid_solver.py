@@ -64,7 +64,7 @@ from genesis.options.morphs import Drone, Morph, Terrain
 from genesis.options.solvers import RigidOptions
 from genesis.options.surfaces import Surface
 from genesis.typing import FArrayType, IndexType, Vec2FType, Vec3FType
-from genesis.utils.data import ConfigItem, DataItem, DataKind, is_opted_in, iter_data
+from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data
 from genesis.utils.misc import (
     DeprecationError,
     assign_indexed_tensor,
@@ -156,7 +156,6 @@ from .abd.misc import (
     kernel_apply_links_external_wrench,
     kernel_clear_external_force,
     kernel_clear_hibernated_mass_mat_updated,
-    kernel_flush_external_wrenches,
     kernel_init_entity_fields,
     kernel_init_equality_fields,
     kernel_init_geom_fields,
@@ -1138,7 +1137,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         # rigid_solver.dyn_state.links, etc. regardless of the solver is active or not.
         self.data_manager = RigidData(self, kinematic_only=False)
         self._errno = self.data_manager.errno
-        self._is_external_wrench_exact = is_opted_in(RigidData.dyn_state.links.cfrc_external_sums)
 
         self.rigid_info = self.data_manager.rigid_info
         self.dyn_info = self.data_manager.dyn_info
@@ -1667,8 +1665,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             substep_status &= ~FORWARD_UPDATED
         enable_constraint = not self._disable_constraint
 
-        # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
-        # in abd/misc.py).
+        # The forces of the previous coupling phase may target hibernated links (see 'kernel_wake_up_coupled_links').
         if self._use_hibernation and self._is_coupled:
             kernel_wake_up_coupled_links(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
@@ -1754,33 +1751,19 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                         constraint_solver._n_iterations,
                     )
             if self._handover_stage != RIGID_STAGE.CONSTRAINT_SOLVE:
-                self._finish_substep()
+                kernel_substep_post(
+                    self.dyn_state,
+                    self.island_state,
+                    collider.collider_state,
+                    constraint_solver.constraint_state,
+                    self.dyn_info,
+                    self.rigid_info,
+                    self.rigid_config,
+                    enable_constraint=enable_constraint,
+                    run_noslip=self._options.noslip_iterations > 0,
+                    errno=self._errno,
+                )
         self.changelog.commit()
-
-    def _finish_substep(self) -> None:
-        kernel_substep_post(
-            self.dyn_state,
-            self.island_state,
-            self.collider.collider_state,
-            self.constraint_solver.constraint_state,
-            self.dyn_info,
-            self.rigid_info,
-            self.rigid_config,
-            enable_constraint=not self._disable_constraint,
-            run_noslip=self._options.noslip_iterations > 0,
-            errno=self._errno,
-        )
-
-    def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
-        """Add the wrenches that another solver summed exactly to the external wrench of the links.
-
-        A solver or a coupler applying forces with `is_exact` calls it once it summed them (see
-        'func_add_external_wrench').
-        """
-        if self._is_external_wrench_exact:
-            if n_envs is None:
-                n_envs = self.n_envs_ - i_b_start
-            kernel_flush_external_wrenches(i_b_start, n_envs, self.dyn_state.links)
 
     # An explicit detection computes current-pose contacts outside a step, leaving ChangeLog contacts and forces stale
     # in the selected environments (while Collider tracks detected contact points for get_contacts).
@@ -2042,7 +2025,18 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         elif self._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE:
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
-                self._finish_substep()
+                kernel_substep_post(
+                    self.dyn_state,
+                    self.island_state,
+                    self.collider.collider_state,
+                    self.constraint_solver.constraint_state,
+                    self.dyn_info,
+                    self.rigid_info,
+                    self.rigid_config,
+                    enable_constraint=not self._disable_constraint,
+                    run_noslip=self._options.noslip_iterations > 0,
+                    errno=self._errno,
+                )
         elif self._handover_stage == RIGID_STAGE.SUBSTEP_START:
             self.substep(i_substep)
 

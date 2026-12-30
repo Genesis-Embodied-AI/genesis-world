@@ -52,12 +52,7 @@ class RecorderManager(BuildableMixin):
         recorder : Recorder
             The created recorder object.
         """
-        recorder_cls = RecorderManager.RECORDER_TYPES_MAP.lookup(type(rec_options))
-        if recorder_cls is None:
-            gs.raise_exception(
-                f"No recorder class is registered for {type(rec_options).__name__}. Import the module declaring it."
-            )
-        recorder = recorder_cls(self, rec_options, data_func)
+        recorder = RecorderManager.RECORDER_TYPES_MAP.create(rec_options, self, data_func=data_func)
         self._recorders.append(recorder)
         return recorder
 

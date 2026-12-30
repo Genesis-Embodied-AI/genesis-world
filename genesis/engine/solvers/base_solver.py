@@ -667,8 +667,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self._handover_stage: IntEnum | None = None
         # Whether the coupler is active, which the simulator sets once it is built (see 'Coupler.is_active')
         self._is_coupled: bool = False
-        # 'Coupler.check_entity', which the simulator sets once it created the coupler, before any entity
-        self._check_entity: Callable[[EntityDescription], None] | None = None
+        # Raises if the coupler of the scene does not support an entity, before it is created. The simulator sets it to
+        # 'Coupler.check_entity' once it created the coupler.
+        self.check_entity: Callable[[EntityDescription], None] | None = None
 
         # The part of the render context the solver draws, set as it builds
         self.render_context: "ScopedRenderContext | None" = None
@@ -686,10 +687,6 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
         self.changelog.add(*[item.array for item in items if isinstance(item, ArrayItem)], envs_idx=envs_idx)
         return items
-
-    def check_entity(self, desc: EntityDescription) -> None:
-        """Raise if the coupler of the scene does not support an entity, before it is created."""
-        self._check_entity(desc)
 
     @gs.assert_unbuilt
     def _add_force_field(self, force_field: ForceField) -> None:

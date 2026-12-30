@@ -1232,11 +1232,11 @@ def kernel_compute_non_pressure_forces(
                 ret.acc[i] = qd_block_sum(ret.acc[i], sph_config.log2_n_neighbor_lanes)
         if is_active and i_lane == 0:
             acc = force_fields.func_add_acc(
-                sph_info.gravity[i_b] + ret.acc,
-                sph_state.particles_reordered.pos[i_p_, i_w],
-                sph_state.particles_reordered.vel[i_p_, i_w],
-                func_get_time(i_b, i_substep, sim_state, sim_info),
                 i_p_,
+                acc=sph_info.gravity[i_b] + ret.acc,
+                pos=sph_state.particles_reordered.pos[i_p_, i_w],
+                vel=sph_state.particles_reordered.vel[i_p_, i_w],
+                t=func_get_time(i_b, i_substep, sim_state, sim_info),
             )
             # Neighbors still read the sorted velocities. Stage the prediction in the original order
             sph_state.particles.vel[i_p, i_b] = (

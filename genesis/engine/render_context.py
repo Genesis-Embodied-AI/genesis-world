@@ -1265,7 +1265,7 @@ class RenderContext:
         **kwargs : object
             The arguments the component passes down to the constructor of its scoped context.
         """
-        scoped_context_cls = SCOPED_RENDER_CONTEXTS_MAP.lookup(type(owner)) or ScopedRenderContext
+        scoped_context_cls = SCOPED_RENDER_CONTEXTS_MAP.lookup(owner) or ScopedRenderContext
         if is_empty or scoped_context_cls is ScopedRenderContext:
             # The base class draws nothing, accepting the debug representations of the class it stands for
             scoped_context = ScopedRenderContext(owner, self)

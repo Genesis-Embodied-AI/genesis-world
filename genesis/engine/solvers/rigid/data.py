@@ -361,7 +361,7 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # The forces and torques the other solvers apply the links over a substep, summed exactly whatever their order, slot
     # 6 i_l + i holding the torque then the force components of link i_l. The solvers coupled with the rigid solver
     # opt it in when the accumulation order must be fixed, and add it to the external wrench of the links within the
-    # same substep (see 'RigidSolver.flush_external_wrenches').
+    # same substep (see 'kernel_flush_external_wrenches').
     cfrc_external_sums: ExactSums = field(opt_in=True, kind=DataKind.SCRATCH, labels=DYNAMICS)
     # Orientation and angular velocity of each link at the start of the last substep (the instant acc_lin and cacc_ang
     # describe). Opted in only when an IMU sensor is attached or a link carries a non-zero pose offset so transporting

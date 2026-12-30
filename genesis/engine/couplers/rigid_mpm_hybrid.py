@@ -9,7 +9,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities import HybridEntity
 from genesis.engine.solvers.mpm_solver import MPMInfo, MPMSolver, MPMState, func_add_particle_vel
-from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
+from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench, kernel_flush_external_wrenches
 from genesis.engine.solvers.rigid.data import GeomsInfo, LinksState
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.grad.bridge import reversed_with
@@ -171,4 +171,6 @@ class RigidMPMHybrid(BuildableMixin):
             is_backward=False,
         )
         if self.mpm_solver.mpm_config.is_deterministic:
-            self.rigid_solver.flush_external_wrenches()
+            kernel_flush_external_wrenches(
+                i_b_start=0, n_envs=self.rigid_solver.n_envs_, links_state=self.rigid_solver.dyn_state.links
+            )

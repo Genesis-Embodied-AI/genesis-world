@@ -17,8 +17,7 @@ class Recorder[OptionsT: RecorderOptions](BuildableMixin):
     Base class for all recorders.
 
     A recorder class states the class of the options configuring it as its generic argument, such as
-    ``class MyRecorder(Recorder[MyRecorderOptions])``. Recording with these options, or with a subclass of them, creates
-    the recorder.
+    ``class MyRecorder(Recorder[MyRecorderOptions])``. Recording with these options or a subclass creates the recorder.
 
     Note that modifying the signature of this class in recorder implementations should be avoided since instantiation is
     done through the RecorderManager.

@@ -30,7 +30,7 @@ from genesis.engine.solvers.particle_solver import (
 )
 from genesis.engine.solvers.pbd_solver import PBDInfo, PBDState
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
-from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
+from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench, kernel_flush_external_wrenches
 from genesis.engine.solvers.rigid.data import (
     EntitiesInfo,
     GeomsInfo,
@@ -1292,7 +1292,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 # Flush the exact sums before rigid integration so they act at the same time as forces applied directly
                 # to links.
                 if self.legacy_coupler_config.is_external_wrench_exact:
-                    self.rigid_solver.flush_external_wrenches(i_b_start, n_envs)
+                    kernel_flush_external_wrenches(i_b_start, n_envs, self.rigid_solver.dyn_state.links)
 
                 if self.legacy_coupler_config.has_fixed_rigid_sph:
                     kernel_sweep_sph_walls(
@@ -1325,7 +1325,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                                 first=i_iter == 0,
                             )
                             if self.legacy_coupler_config.is_external_wrench_exact:
-                                self.rigid_solver.flush_external_wrenches(i_b_start, n_envs)
+                                kernel_flush_external_wrenches(i_b_start, n_envs, self.rigid_solver.dyn_state.links)
                 kernel_copy_from_reordered(i_b_start, n_envs, self.sph_solver.sph_state)
 
         # preprocess for MPM CPIC
@@ -1597,7 +1597,7 @@ def kernel_mpm_grid_update(
             # External force fields, each one integrated on its own
             t = func_get_time(i_b, i_substep, sim_state, sim_info)
             for i_ff in qd.static(range(len(force_fields.fields))):
-                acc = force_fields.fields[i_ff].func_get_acc(pos, vel_mpm, t, -1)
+                acc = force_fields.fields[i_ff].func_get_acc(i_p=-1, pos=pos, vel=vel_mpm, t=t)
                 vel_mpm += acc * mpm_info.substep_dt[None]
 
             #################### MPM <-> Rigid ####################

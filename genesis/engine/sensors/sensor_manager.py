@@ -48,7 +48,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
         # free to attach the same sensor to another entity. The copy is shallow: the sensor assigns whole fields, and
         # options of plugins may hold native objects that cannot be copied (the assets of a renderer).
         sensor_options = sensor_options.model_copy()
-        sensor_cls = SensorManager.SENSOR_TYPES_MAP.lookup(type(sensor_options))
+        sensor_cls = SensorManager.SENSOR_TYPES_MAP.lookup(sensor_options)
         if sensor_cls is None:
             options_name = type(sensor_options).__name__
             gs.raise_exception(

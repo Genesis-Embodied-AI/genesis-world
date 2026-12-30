@@ -25,7 +25,7 @@ from genesis.engine.render_context import (
     select_view_shapes,
 )
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
-from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
+from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench, kernel_flush_external_wrenches
 from genesis.engine.solvers.rigid.data import GEOMS, GeomsInfo, GeomsState, LinksState, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, mutates
 from genesis.engine.states.solvers import SystemCheckpoint
@@ -589,10 +589,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
                 self._errno,
             )
 
-        # The forces summed exactly over the substep, by the coupling with the rigid geoms included, join the wrench of
-        # the links
+        # Add the exact sums of the forces on the links, those of the coupling with the rigid geoms included
         if self.mpm_config.is_deterministic:
-            rigid_solver.flush_external_wrenches()
+            kernel_flush_external_wrenches(i_b_start=0, n_envs=self.n_envs_, links_state=rigid_solver.dyn_state.links)
 
         # The particle constraints apply once the particles left the grid
         if self._is_constrained:

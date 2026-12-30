@@ -469,12 +469,7 @@ class Viewer(BuildableMixin, RBC):
             The viewer plugin added.
         """
         if isinstance(plugin, ViewerPluginOptions):
-            plugin_cls = VIEWER_PLUGINS_MAP.lookup(type(plugin))
-            if plugin_cls is None:
-                gs.raise_exception(
-                    f"No viewer plugin is registered for {type(plugin).__name__}. Import the module declaring it."
-                )
-            plugin = plugin_cls(plugin)
+            plugin = VIEWER_PLUGINS_MAP.create(plugin)
 
         # Register first so a failure in the plugin's build() leaves the viewer's plugin set unchanged; the plugin
         # is only recorded once it has successfully attached. The render lock serializes the attach with the viewer
