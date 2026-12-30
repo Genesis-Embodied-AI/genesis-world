@@ -1030,23 +1030,28 @@ def test_static_equilibrium(xml_path, contact_resolution, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.precision("32")
-@pytest.mark.parametrize("model_name", ["stiff_contact_chain"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
+@pytest.mark.parametrize(
+    "model_name", ["stiff_contact_chain", pytest.param("crossed_chains", marks=pytest.mark.performance_mode(True))]
+)
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer, tol):
-    DT = 0.001
-    N_STEPS = 10
+def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, show_viewer, tol):
+    crossed = model_name == "crossed_chains"
+    DT = 0.005 if crossed else 0.001
+    N_STEPS = 20 if crossed else 10
     TIP_HALF_Z = 0.032
+    OFFSETS = (0.0, -1e-6, 1e-6, -1e-5, 1e-5)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=DT,
         ),
         rigid_options=gs.options.RigidOptions(
-            integrator=gs.integrator.Euler,
+            integrator=gs.integrator.approximate_implicitfast if crossed else gs.integrator.Euler,
             friction_cone=gs.friction_cone.elliptic,
             contact_resolution=contact_resolution,
-            enable_torsional_friction=True,
+            enable_torsional_friction=not crossed,
+            impratio=1000.0 if crossed else None,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.3, -4.4, 1.55),
@@ -1059,7 +1064,32 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
             file=xml_path,
         ),
     )
-    scene.build(n_envs=2)
+    scene.build(n_envs=len(OFFSETS) if crossed else 2)
+
+    if crossed:
+        # A small offset changes which capsules carry the impact on step five.
+        qpos = chain.get_qpos()
+        qpos[:, 0] += qpos.new_tensor(OFFSETS)
+        chain.set_qpos(qpos)
+        energy_init = chain.get_total_energy()
+        for _ in range(4):
+            scene.step()
+        mass_mat = chain.get_mass_mat()
+        scene.step()
+        # The free roots translate without joint damping. Check each chain's linear momentum
+        # balance to within 5% of its weight, about 0.025 N.
+        n_dofs = chain.n_dofs // 2
+        translations = [0, 1, 2, n_dofs, n_dofs + 1, n_dofs + 2]
+        inertial_force = (mass_mat[:, translations, :] @ chain.get_dofs_acc()[..., None])[..., 0]
+        assert_allclose(inertial_force, chain.get_dofs_force(dofs_idx_local=translations), atol=0.025)
+
+        for _ in range(N_STEPS - 5):
+            scene.step()
+        assert (chain.get_total_energy() < energy_init).all()
+        heights = chain.get_links_pos()[..., 1:, 2]
+        # The lowest capsule rests one radius above the floor, within 2% of its radius.
+        assert_allclose(heights.amin(dim=-1), 0.005, atol=1e-4)
+        return
 
     # Slight 3D bend couples every DOF into the 6D contact twist of the heavy tip box, producing a nearly rank-deficient
     # Hessian whose float32 Cholesky pivots cancel without diagonal regularization.

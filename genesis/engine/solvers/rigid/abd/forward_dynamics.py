@@ -403,7 +403,12 @@ def func_mass_mat_assemble_tree_cooperative(
 
 @qd.func
 def func_mass_mat_assemble_dof(
-    i_d: int, i_b: int, dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()
+    i_d: int,
+    i_b: int,
+    dyn_state: DynState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    diagonal_only: qd.template() = False,
 ):
     """Write the row of one dof in its mass block up to the diagonal, mirroring each entry onto its column.
 
@@ -416,7 +421,10 @@ def func_mass_mat_assemble_dof(
     if qd.static(rigid_config.use_hibernation):
         is_awake = not dyn_state.dofs.is_hibernated[i_d, i_b]
     if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
-        for j_d in range(rigid_info.dofs_mass_block_start[i_d], qd.min(i_d + 1, rigid_info.dofs_mass_block_end[i_d])):
+        j_start = i_d
+        if qd.static(not diagonal_only):
+            j_start = rigid_info.dofs_mass_block_start[i_d]
+        for j_d in range(j_start, qd.min(i_d + 1, rigid_info.dofs_mass_block_end[i_d])):
             M_ij = (
                 dyn_state.dofs.f_ang[i_d, i_b].dot(dyn_state.dofs.cdof_ang[j_d, i_b])
                 + dyn_state.dofs.f_vel[i_d, i_b].dot(dyn_state.dofs.cdof_vel[j_d, i_b])
@@ -483,17 +491,20 @@ def func_compute_mass_matrix_and_link_force(
             )
 
     # The fused mass factor assembles the matrix itself (see func_factor_mass)
-    if qd.static(assembly == MASS_MAT_ASSEMBLY.ASSEMBLE and not rigid_config.enable_fused_smooth_acc_solve):
+    diagonal_only = qd.static(assembly == MASS_MAT_ASSEMBLY.DIAGONAL)
+    if qd.static(
+        diagonal_only or (assembly == MASS_MAT_ASSEMBLY.ASSEMBLE and not rigid_config.enable_fused_smooth_acc_solve)
+    ):
         # The assembly in shared memory computes the forces and the diagonal terms along. The reverse of a
         # differentiable scene reads the forces though.
-        if qd.static(rigid_config.requires_grad or not rigid_config.enable_shared_mass_assembly):
+        if qd.static(rigid_config.requires_grad or diagonal_only or not rigid_config.enable_shared_mass_assembly):
             qd.loop_config(name="mass_mat", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
             for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
                 func_mass_mat_force(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
 
         # The cooperative assembly syncs the lanes of a block, which autodiff cannot reverse, so its reverse goes
         # through the rows of one thread each (see kernel_forward_dynamics_without_qacc)
-        if qd.static(rigid_config.enable_cooperative_constraint_kernels and not is_backward):
+        if qd.static(rigid_config.enable_cooperative_constraint_kernels and not (is_backward or diagonal_only)):
             BLOCK_DIM = qd.static(32)
             n_trees = rigid_info.trees_root_idx.shape[0]
             qd.loop_config(name="mass_mat_assemble", block_dim=BLOCK_DIM)
@@ -510,9 +521,9 @@ def func_compute_mass_matrix_and_link_force(
                 name="mass_mat_assemble", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
             )
             for i_d, i_b in qd.ndrange(*dyn_state.dofs.f_ang.shape, axes=qd.static(eoa(dyn_state.dofs.f_ang))):
-                func_mass_mat_assemble_dof(i_d, i_b, dyn_state, rigid_info, rigid_config)
+                func_mass_mat_assemble_dof(i_d, i_b, dyn_state, rigid_info, rigid_config, diagonal_only)
 
-        if qd.static(is_backward or not rigid_config.enable_shared_mass_assembly):
+        if qd.static(is_backward or diagonal_only or not rigid_config.enable_shared_mass_assembly):
             qd.loop_config(name="armature", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
             for i_d, i_b in qd.ndrange(*dyn_state.dofs.f_ang.shape, axes=qd.static(eoa(dyn_state.dofs.f_ang))):
                 func_mass_mat_add_diag(
@@ -673,34 +684,81 @@ def func_parent_offset(i_d: int, i_d_parent: int, i_b: int, dyn_state: DynState,
 
 
 @qd.func
+def func_load_link_inertia_sqrt(i_d: int, i_b: int, rigid_info: RigidInfo):
+    """Expand the ten entries of the upper Cholesky factor of a rigid body into its spatial form."""
+    link = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+    tri = qd.Matrix.zero(gs.qd_float, 6, 6)
+    tri[0:3, 0:3] = link[0] * qd.Matrix.identity(gs.qd_float, 3)
+    tri[0:3, 3:6] = gu.qd_vec_to_skew(link[1:4])
+    for i in qd.static(range(3)):
+        for j in qd.static(range(i, 3)):
+            tri[i + 3, j + 3] = link[qd.static(4 + 3 * i - i * (i + 1) // 2 + j)]
+    return tri
+
+
+@qd.func
+def func_load_inertia_sqrt(i_d: int, i_b: int, factors: qd.Tensor):
+    """Read the upper triangle of a spatial inertia factor."""
+    tri = qd.Matrix.zero(gs.qd_float, 6, 6)
+    for i in qd.static(range(6)):
+        for j in qd.static(range(i, 6)):
+            i_upper = qd.static(i * 6 - i * (i + 1) // 2 + j)
+            tri[i, j] = factors[i_d, i_b][i_upper]
+    return tri
+
+
+@qd.func
+def func_store_inertia_sqrt(i_d: int, i_b: int, tri: qd.types.matrix(6, 6), factors: qd.Tensor):
+    """Write the upper triangle of a spatial inertia factor."""
+    for i in qd.static(range(6)):
+        for j in qd.static(range(i, 6)):
+            i_upper = qd.static(i * 6 - i * (i + 1) // 2 + j)
+            factors[i_d, i_b][i_upper] = tri[i, j]
+
+
+@qd.func
 def func_eliminate_tree(
     i_t: int,
     i_b: int,
+    i_cut: int,
     dyn_state: DynState,
+    constraint_state: qd.template(),
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_mass: qd.template(),
     implicit_damping: qd.template(),
+    fold: bool = False,
 ):
     """Eliminate a tree from its leaves up, keeping the factor in registers along consecutive edges.
 
     Each dof adds R^T R - force force^T / pivot to its parent's articulated-body inertia. Here force is R^T R s
     for the motion axis s, and pivot is the inertia s^T R^T R s plus the diagonal term of that dof.
+
+    For a Hessian factor the same sweep reduces the gradient and returns its squared preconditioned norm.
+    On a serial chain the full gradient equals the reduced one plus the projection of all
+    reactions removed by the eliminations below this joint. Accumulate just these reactions
+    so the two gradients agree even when large local forces balance to a small residual.
     """
     i_d_start = rigid_info.trees_dof_start[i_t]
     n_dofs = rigid_info.trees_n_dofs[i_t]
     aba_sqrt = qd.Matrix.zero(gs.qd_float, 6, 6)
+    rz = gs.qd_float(0.0)
+    balance_sq = gs.qd_float(0.0)
+    carry = qd.Vector.zero(gs.qd_float, 6)
+    reaction_sum = qd.Vector.zero(gs.qd_float, 6)
     i_d_parent = -1
     for i_d_ in range(n_dofs):
         i_d = i_d_start + n_dofs - 1 - i_d_
         if i_d_parent != i_d:
-            aba_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d, i_b]
+            aba_sqrt = func_load_inertia_sqrt(i_d, i_b, rigid_info.dofs_aba_inertia_sqrt)
         diag = gs.qd_float(0.0)
         if qd.static(is_mass):
             diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
         else:
             diag = rigid_info.dofs_aba_pivot[i_d, i_b]
+            if i_d == i_cut:
+                func_store_inertia_sqrt(i_d, i_b, aba_sqrt, rigid_info.dofs_aba_inertia_sqrt)
         dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
         momentum = aba_sqrt[:, 0:3] @ dof_vel + aba_sqrt[:, 3:6] @ dof_ang
         pivot = momentum.norm_sqr() + diag
@@ -709,20 +767,47 @@ def func_eliminate_tree(
         rigid_info.dofs_aba_pivot[i_d, i_b] = pivot
         if qd.static(is_mass):
             rigid_info.mass_mat_D_inv[i_d, i_b] = 1.0 / pivot
+        else:
+            link_force = carry
+            if func_has_link_inertia(i_d, rigid_info):
+                link_force = rigid_info.dofs_link_force[i_d, i_b] + carry
+                rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
+            # Apply the articulated reduction to each local force before it is summed into the
+            # full gradient. Subtracting two subtree sums loses the residual on a light link.
+            joint_force = constraint_state.grad[i_d, i_b] + dof_vel.dot(link_force[0:3]) + dof_ang.dot(link_force[3:6])
+            x = joint_force / pivot
+            reaction = force * x
+            if fold:
+                constraint_state.grad[i_d, i_b] = (
+                    joint_force + dof_vel.dot(reaction_sum[0:3]) + dof_ang.dot(reaction_sum[3:6])
+                )
+                reaction_sum = reaction_sum + reaction
+            link_force = link_force - reaction
+            carry = func_pass_link_force(i_d, i_b, link_force, dyn_state, rigid_info)
+            constraint_state.cg_grad_prev[i_d, i_b] = x
+            if qd.static(rigid_config.enable_elliptic_friction and not rigid_config.enable_mujoco_compatibility):
+                # Squared size of the two forces in the balance g = M a - J^T f - qf_smooth,
+                # in units of energy using each joint pivot as its inertia.
+                load = dyn_state.dofs.qf_smooth[i_d, i_b]
+                g = constraint_state.grad[i_d, i_b]
+                balance_sq = balance_sq + (load**2 + (load + g) ** 2) / pivot
+            rz = rz + pivot * x * x
         i_d_parent = rigid_info.dofs_parent_idx[i_d]
         if i_d_parent >= 0:
             # At the root of a long chain fp32 loses the remaining inertia as a difference of inertias. Reflect
-            # the rows of the factor instead (Householder) and append them to the parent by rotations.
+            # the rows of the factor instead (Householder) and merge them with the parent by the same construction.
             aba_sqrt = aba_sqrt - momentum.outer_product(force) / (pivot + qd.sqrt(pivot * diag))
             if func_has_link_inertia(i_d_parent, rigid_info):
                 offset = func_parent_offset(i_d, i_d_parent, i_b, dyn_state, rigid_info)
+                if qd.static(not is_mass):
+                    if fold:
+                        reaction_sum[3:6] = reaction_sum[3:6] + offset.cross(reaction_sum[0:3])
                 aba_sqrt[:, 3:6] = aba_sqrt[:, 3:6] - aba_sqrt[:, 0:3] @ gu.qd_vec_to_skew(offset)
-                parent_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d_parent, i_b]
-                for i in range(6):
-                    parent_sqrt = gu.qd_append_row_to_triangular(parent_sqrt, aba_sqrt[i, :])
-                aba_sqrt = parent_sqrt
+                parent_sqrt = func_load_inertia_sqrt(i_d_parent, i_b, rigid_info.dofs_aba_inertia_sqrt)
+                aba_sqrt = gu.qd_append_rows_to_triangular(parent_sqrt, aba_sqrt)
                 if i_d_parent != i_d - 1:
-                    rigid_info.dofs_aba_inertia_sqrt[i_d_parent, i_b] = aba_sqrt
+                    func_store_inertia_sqrt(i_d_parent, i_b, aba_sqrt, rigid_info.dofs_aba_inertia_sqrt)
+    return rz, balance_sq
 
 
 @qd.func
@@ -767,14 +852,21 @@ def func_update_tree_inertia(
             tri_sqrt = qd.Matrix.zero(gs.qd_float, 6, 6)
             tri_sqrt[0:3, 0:3] = mass_sqrt * qd.Matrix.identity(gs.qd_float, 3)
             tri_sqrt[0:3, 3:6] = -mass_sqrt * gu.qd_vec_to_skew(offset)
-            for i in range(3 if i_l_dof == i_l else 9):
-                row = qd.Vector.zero(gs.qd_float, 6)
-                if i < 3:
-                    row[3:6] = rot_sqrt[i, :]
-                else:
-                    row = rigid_info.dofs_inertia_sqrt[i_d, i_b][i - 3, :]
-                tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, row)
-            rigid_info.dofs_inertia_sqrt[i_d, i_b] = tri_sqrt
+            rows = qd.Matrix.zero(gs.qd_float, 6, 6)
+            rows[3:6, 3:6] = rot_sqrt
+            if i_l_dof != i_l:
+                rows[0:3, :] = tri_sqrt[0:3, :]
+                tri_sqrt = func_load_link_inertia_sqrt(i_d, i_b, rigid_info)
+            tri_sqrt = gu.qd_append_rows_to_triangular(tri_sqrt, rows)
+            rigid_info.dofs_inertia_sqrt[i_d, i_b][0] = tri_sqrt[0, 0]
+            for i in qd.static(range(3)):
+                rigid_info.dofs_inertia_sqrt[i_d, i_b][1 + i] = tri_sqrt[
+                    qd.static((i + 2) % 3), qd.static(3 + (i + 1) % 3)
+                ]
+                for j in qd.static(range(i, 3)):
+                    rigid_info.dofs_inertia_sqrt[i_d, i_b][qd.static(4 + 3 * i - i * (i + 1) // 2 + j)] = tri_sqrt[
+                        i + 3, j + 3
+                    ]
 
 
 @qd.func
@@ -820,14 +912,17 @@ def func_factor_mass_tree_aba(
         i_d_tree_end = i_d_tree_start + rigid_info.trees_n_dofs[i_t]
         for i_d in range(i_d_tree_start, i_d_tree_end):
             if func_has_link_inertia(i_d, rigid_info):
-                rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+                tri_sqrt = func_load_link_inertia_sqrt(i_d, i_b, rigid_info)
+                func_store_inertia_sqrt(i_d, i_b, tri_sqrt, rigid_info.dofs_aba_inertia_sqrt)
         func_eliminate_tree(
             i_t,
             i_b,
-            dyn_state,
-            dyn_info,
-            rigid_info,
-            rigid_config,
+            i_cut=-1,
+            dyn_state=dyn_state,
+            constraint_state=None,
+            dyn_info=dyn_info,
+            rigid_info=rigid_info,
+            rigid_config=rigid_config,
             is_mass=True,
             implicit_damping=qd.static(implicit_damping or is_damping_assembled),
         )
@@ -888,20 +983,6 @@ def func_pass_link_force(i_d: int, i_b: int, force: qd.types.vector(6), dyn_stat
 
 
 @qd.func
-def func_parent_acc(i_d: int, i_b: int, acc: qd.types.vector(6), dyn_state: DynState, rigid_info: RigidInfo):
-    """Shift the parent acceleration to the child, reading the previous iterate directly on a chain."""
-    i_d_parent = rigid_info.dofs_parent_idx[i_d]
-    if i_d_parent >= 0:
-        if i_d_parent != i_d - 1:
-            acc = rigid_info.dofs_link_acc[i_d_parent, i_b]
-        offset = func_parent_offset(i_d, i_d_parent, i_b, dyn_state, rigid_info)
-        acc[0:3] = acc[0:3] + acc[3:6].cross(offset)
-    else:
-        acc = qd.Vector.zero(gs.qd_float, 6)
-    return acc
-
-
-@qd.func
 def func_solve_tree(
     i_t: int,
     i_b: int,
@@ -921,36 +1002,230 @@ def func_solve_tree(
     """
     i_d_start = rigid_info.trees_dof_start[i_t]
     n_dofs = rigid_info.trees_n_dofs[i_t]
-    force_dot_acc = gs.qd_float(0.0)
     if qd.static(not has_link_force):
         for i_d in range(i_d_start, i_d_start + n_dofs):
             if func_has_link_inertia(i_d, rigid_info):
                 rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
+    force_dot_acc = func_reduce_tree(i_t, i_b, rhs, out, dyn_state, constraint_state=None, rigid_info=rigid_info)
+    func_expand_tree(
+        i_t, i_b, out, out, dyn_state, constraint_state=None, dyn_info=None, rigid_info=rigid_info, rigid_config=None
+    )
+    return force_dot_acc
+
+
+@qd.func
+def func_reduce_tree(
+    i_t: int,
+    i_b: int,
+    rhs: qd.Tensor,
+    out: qd.Tensor,
+    dyn_state: DynState,
+    constraint_state: qd.template(),
+    rigid_info: RigidInfo,
+    sweep: qd.template() = None,
+) -> float:
+    """Apply D^-1 L^-T for the tree factor L^T D L and return the squared D-norm of the result.
+
+    For PCG the initial pass reduces the gradient. Later passes subtract alpha times the reduced Hessian
+    product from the residual in out. The product holds applied forces, whereas the direct mass
+    solve subtracts the bias forces of the links. The sign of the reverse sweep follows that convention.
+    """
+    is_pcg = qd.static(isinstance(sweep, qd.Struct))
+    is_lift = False
+    i_explicit_start = -1
+    i_d_start = rigid_info.trees_dof_start[i_t]
+    n_dofs = rigid_info.trees_n_dofs[i_t]
+    if qd.static(is_pcg):
+        # The lift has no source beyond the last cross-tree row. A backward sweep of those
+        # descendants would propagate zero, including through their fixed contacts.
+        is_lift = sweep.is_lift
+        i_explicit_start = sweep.i_explicit_start
+        if is_lift:
+            n_dofs = sweep.i_explicit_end - i_d_start
+    force_dot_acc = gs.qd_float(0.0)
     carry = qd.Vector.zero(gs.qd_float, 6)
     for i_d_ in range(n_dofs):
         i_d = i_d_start + n_dofs - 1 - i_d_
         dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
         force = carry
-        if func_has_link_inertia(i_d, rigid_info):
+        if (not is_lift or i_d >= i_explicit_start) and func_has_link_inertia(i_d, rigid_info):
             force = rigid_info.dofs_link_force[i_d, i_b] + carry
-        joint_force = rhs[i_d, i_b] - dof_vel.dot(force[0:3]) - dof_ang.dot(force[3:6])
-        x = joint_force / rigid_info.dofs_aba_pivot[i_d, i_b]
-        force_dot_acc = force_dot_acc + joint_force * x
-        out[i_d, i_b] = x
-        force = force + rigid_info.dofs_aba_force[i_d, i_b] * x
+        joint_force = gs.qd_float(0.0)
+        if qd.static(is_pcg):
+            if not is_lift:
+                if sweep.recompute:
+                    # During residual replacement the link loads hold H x. Reduce H x - g
+                    # with the same sign as a product, then negate its reduced coordinates.
+                    joint_force = constraint_state.mv[i_d, i_b] - rhs[i_d, i_b]
+                elif sweep.alpha == 0.0:
+                    joint_force = rhs[i_d, i_b]
+                else:
+                    joint_force = constraint_state.mv[i_d, i_b]
+            joint_force = joint_force + dof_vel.dot(force[0:3]) + dof_ang.dot(force[3:6])
+        else:
+            joint_force = rhs[i_d, i_b] - dof_vel.dot(force[0:3]) - dof_ang.dot(force[3:6])
+        pivot = rigid_info.dofs_aba_pivot[i_d, i_b]
+        x = joint_force / pivot
+        if qd.static(is_pcg):
+            force = force - rigid_info.dofs_aba_force[i_d, i_b] * x
+        else:
+            force = force + rigid_info.dofs_aba_force[i_d, i_b] * x
         carry = func_pass_link_force(i_d, i_b, force, dyn_state, rigid_info)
+        if qd.static(is_pcg):
+            if sweep.recompute:
+                x = -x
+            elif sweep.alpha != 0.0 and not is_lift:
+                product = x
+                x = out[i_d, i_b] - sweep.alpha * product
+                if sweep.is_condensed:
+                    old_p = constraint_state.cg_Mgrad_prev[i_d, i_b]
+                    constraint_state.mv[i_d, i_b] = product
+                    sweep.p_dot_p = sweep.p_dot_p + pivot * old_p * old_p
+                    sweep.r_dot_p = sweep.r_dot_p + pivot * old_p * x
+            joint_force = pivot * x
+        out[i_d, i_b] = x
+        if not is_lift:
+            force_dot_acc = force_dot_acc + joint_force * x
+    return force_dot_acc
+
+
+@qd.func
+def func_expand_dof(
+    i_d: int,
+    i_b: int,
+    p: float,
+    acc: qd.types.vector(6),
+    dyn_state: DynState,
+    rigid_info: RigidInfo,
+    sweep: qd.template() = None,
+    is_reduced: bool = True,
+):
+    """Propagate joint and spatial accelerations, solving for the joint if p is a reduced coordinate."""
+    is_pcg = qd.static(isinstance(sweep, qd.Struct))
+    dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+    i_parent = rigid_info.dofs_parent_idx[i_d]
+    if i_parent < 0:
+        acc = qd.Vector.zero(gs.qd_float, 6)
+    elif i_parent != i_d - 1:
+        acc = rigid_info.dofs_link_acc[i_parent, i_b]
+        if qd.static(is_pcg):
+            sweep.acc_error = qd.Vector.zero(gs.qd_float, 6)
+    shift = qd.Vector.zero(gs.qd_float, 3)
+    if i_parent >= 0:
+        offset = func_parent_offset(i_d, i_parent, i_b, dyn_state, rigid_info)
+        omega = acc[3:6]
+        if qd.static(is_pcg):
+            if not is_reduced:
+                omega = omega + sweep.acc_error[3:6]
+        shift = omega.cross(offset)
+
+    x = p
+    if is_reduced or qd.static(not is_pcg):
+        acc[0:3] = acc[0:3] + shift
+        shift = qd.Vector.zero(gs.qd_float, 3)
+    if is_reduced:
+        force = rigid_info.dofs_aba_force[i_d, i_b]
+        x = p - force.dot(acc) / rigid_info.dofs_aba_pivot[i_d, i_b]
+    motion = qd.Vector.zero(gs.qd_float, 6)
+    motion[0:3] = dof_vel * x + shift
+    motion[3:6] = dof_ang * x
+    updated = acc + motion
+    if qd.static(is_pcg):
+        if not is_reduced:
+            # Compensate the explicit residual. A small relative motion between links
+            # magnifies the effect of rounding along a chain. In FastTwoSum, updated
+            # has the sign of high and updated - high that of low (or either is zero).
+            # Using magnitudes keeps fast math from cancelling (high - updated) + low.
+            is_acc_larger = qd.abs(acc) >= qd.abs(motion)
+            high = qd.select(is_acc_larger, acc, motion)
+            low = qd.select(is_acc_larger, motion, acc)
+            lost = qd.abs(low) - qd.abs(qd.abs(updated) - qd.abs(high))
+            sweep.acc_error = sweep.acc_error + qd.select(low < 0.0, -lost, lost)
+    return x, updated
+
+
+@qd.func
+def func_expand_tree(
+    i_t: int,
+    i_b: int,
+    residual: qd.Tensor,
+    out: qd.Tensor,
+    dyn_state: DynState,
+    constraint_state: qd.template(),
+    dyn_info: qd.template(),
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    sweep: qd.template() = None,
+) -> float:
+    """Apply L^-1 to recover joint and link accelerations from the reduced coordinates.
+
+    A coupled solve forms the conjugate direction and starts its Hessian product with the mass terms.
+    An uncoupled solve writes the solution directly.
+    """
+    is_pcg = qd.static(isinstance(sweep, qd.Struct))
+    use_solution = False
+    is_coupled = False
+    is_on_long = False
+    i_explicit_start = -1
+    curvature = gs.qd_float(0.0)
+    i_d_start = rigid_info.trees_dof_start[i_t]
+    n_dofs = rigid_info.trees_n_dofs[i_t]
+    if qd.static(is_pcg):
+        is_on_long = sweep.is_on_long
+        is_coupled = sweep.is_coupled
+        use_solution = sweep.use_solution
+        i_explicit_start = sweep.i_explicit_start
+        if is_on_long:
+            n_dofs = qd.min(n_dofs, sweep.i_cut + 1 - i_d_start)
+        sweep.acc_error = qd.Vector.zero(gs.qd_float, 6)
     acc = qd.Vector.zero(gs.qd_float, 6)
     for i_d in range(i_d_start, i_d_start + n_dofs):
-        dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
-        acc = func_parent_acc(i_d, i_b, acc, dyn_state, rigid_info)
-        force = rigid_info.dofs_aba_force[i_d, i_b]
-        x = out[i_d, i_b] - force.dot(acc) / rigid_info.dofs_aba_pivot[i_d, i_b]
-        out[i_d, i_b] = x
-        acc[0:3] = acc[0:3] + dof_vel * x
-        acc[3:6] = acc[3:6] + dof_ang * x
+        p = residual[i_d, i_b]
+        if qd.static(is_pcg):
+            if use_solution:
+                p = out[i_d, i_b]
+            elif is_coupled:
+                if is_on_long:
+                    if i_d >= sweep.i_explicit_end:
+                        p = 0.0
+                else:
+                    if sweep.beta != 0.0:
+                        p = p + sweep.beta * constraint_state.cg_Mgrad_prev[i_d, i_b]
+                    constraint_state.cg_Mgrad_prev[i_d, i_b] = p
+        x, acc = func_expand_dof(i_d, i_b, p, acc, dyn_state, rigid_info, sweep, is_reduced=not use_solution)
+        link_acc = acc
+        if qd.static(is_pcg):
+            if use_solution:
+                link_acc = link_acc + sweep.acc_error
+        if not is_coupled:
+            out[i_d, i_b] = x
         if func_has_link_inertia(i_d, rigid_info):
-            rigid_info.dofs_link_acc[i_d, i_b] = acc
-    return force_dot_acc
+            # A serial prefix without cross-tree loads never needs a stored acceleration or force.
+            if not is_on_long or i_d >= i_explicit_start:
+                rigid_info.dofs_link_acc[i_d, i_b] = link_acc
+                if qd.static(is_pcg):
+                    if is_on_long:
+                        rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
+        if qd.static(is_pcg):
+            if is_coupled:
+                constraint_state.search[i_d, i_b] = x
+                link_momentum = qd.Vector.zero(gs.qd_float, 6)
+                if func_has_link_inertia(i_d, rigid_info):
+                    # Outside the explicit interval a consecutive child left the local factor
+                    # of mass and fixed contacts untouched. At the cut it includes the whole tail.
+                    tri_sqrt = qd.Matrix.zero(gs.qd_float, 6, 6)
+                    if is_on_long and (i_d < i_explicit_start or i_d >= sweep.i_explicit_end):
+                        tri_sqrt = func_load_inertia_sqrt(i_d, i_b, rigid_info.dofs_aba_inertia_sqrt)
+                    else:
+                        tri_sqrt = func_load_link_inertia_sqrt(i_d, i_b, rigid_info)
+                    link_momentum = tri_sqrt @ link_acc
+                    if not is_on_long:
+                        rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
+                has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+                diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
+                constraint_state.mv[i_d, i_b] = diag * x
+                curvature = curvature + link_momentum.norm_sqr() + diag * x**2
+    return curvature
 
 
 @qd.func
@@ -1564,9 +1839,10 @@ def func_factor_mass(
                 implicit_damping,
                 is_damping_assembled=qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast),
             )
-        qd.loop_config(name="factor_mass_rows", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_d, i_b in qd.ndrange(rigid_info.mass_mat.shape[0], B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
-            func_factor_mass_row_aba(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
+        if qd.static(assembly != MASS_MAT_ASSEMBLY.DIAGONAL):
+            qd.loop_config(name="factor_mass_rows", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+            for i_d, i_b in qd.ndrange(rigid_info.mass_mat.shape[0], B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
+                func_factor_mass_row_aba(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
     elif qd.static(rigid_config.enable_register_tiled_mass):
         # Register-streaming tiled per-tree factor for the >shared-cap path (same primitive as the constraint Hessian).
         # Implies enable_tiled_cholesky_mass_matrix and not is_mass_matrix_in_shared; see func_factor_mass_tiled.

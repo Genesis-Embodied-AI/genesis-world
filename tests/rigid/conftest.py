@@ -1758,6 +1758,25 @@ def stiff_contact_chain():
 
 
 @pytest.fixture(scope="session")
+def crossed_chains():
+    mjcf = ET.Element("mujoco")
+    defaults = ET.SubElement(mjcf, "default")
+    ET.SubElement(defaults, "geom", friction="1 0 0", condim="3", solimp="0.9999 0.9999 0.001 0.5 2")
+    world = ET.SubElement(mjcf, "worldbody")
+    ET.SubElement(world, "geom", type="plane", size="0 0 1")
+    for root, offset in (("-0.24 -0.075 0.0055", "0.02 0 0"), ("-0.075 -0.24 0.0165", "0 0.02 0")):
+        body = world
+        for i in range(12):
+            body = ET.SubElement(body, "body", pos=root if i == 0 else offset)
+            if i == 0:
+                ET.SubElement(body, "freejoint")
+            else:
+                ET.SubElement(body, "joint", type="ball", damping="0.001")
+            ET.SubElement(body, "geom", type="capsule", fromto=f"0 0 0 {offset}", size="0.005", mass="0.004")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def neutral_self_collision_cases(asset_tmp_path):
     outer_mesh = trimesh.creation.box(extents=(0.4, 0.4, 0.4))
     inner_mesh = trimesh.creation.box(extents=(0.24, 0.24, 0.24))

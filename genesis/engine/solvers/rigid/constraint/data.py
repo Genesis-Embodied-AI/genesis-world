@@ -28,7 +28,7 @@ ABOVE_CAP_WAVE = Size("above_cap_wave")
 JACOBIAN = "jacobian"
 # The arrays CPU threads and serialized execution read env by env, in the outermost loop of every constraint kernel
 SERIAL = "serial"
-# The vectors that the tree solve sweeps one island per thread
+# The arrays that the tree solve sweeps one island per thread
 DIRECTION = "direction"
 NEWTON = "newton"
 CONE_INCREMENTAL = "cone_incremental"
@@ -66,7 +66,7 @@ class IslandSolve(Data, kind=DataKind.SCRATCH):
     factor_worklist_n_islands: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=TILED_ISLAND_SEED)
     # Per-island Newton / CG iteration state (see linesearch.py), indexed [i_island, i_b]: is_improved says whether the
     # island still iterates, every pass of an iteration being confined to the islands that do. ls_improvement carries
-    # -cost(alpha_accepted) in shifted form, cost(alpha) - cost(0), which stays resolvable in float32 near convergence.
+    # the decrease in cost, evaluated as a difference from the start to stay resolvable in float32 near convergence.
     is_improved: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=COOPERATIVE)
     ls_improvement: qd.Tensor = field(float, shape=(TREES, ENVS), labels=COOPERATIVE)
     # Whether the island's Cholesky factor in nt_H carries a nonzero diagonal shift, so the next incremental iteration
@@ -103,8 +103,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # Cone-row residuals of the previous iteration, for the CPU elliptic cone: the incremental factor downdates the
     # previous coupled cone block by a rank-3 update, after the linesearch overwrote Jaref.
     cone_Jaref_prev: qd.Tensor = field(float, shape=(CONE_ROWS, ENVS), labels=(SERIAL, CONE_INCREMENTAL))
-    # Per contact under 'signorini': the latched normal force scaling its friction discs (negative until seeded, see
-    # func_relatch_cone in solver.py), and the gap between the iterate's normal force and the latch at the last update.
+    # Outside the tree solver the Signorini friction discs use a latched normal force per contact (negative until
+    # seeded, see func_relatch_cone in solver.py) and the last gap between the normal force and the latch.
     cone_latch: qd.Tensor = field(float, shape=(CONTACTS, ENVS), labels=SIGNORINI)
     cone_latch_gap: qd.Tensor = field(float, shape=(CONTACTS, ENVS), labels=SIGNORINI)
     search: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
@@ -113,11 +113,11 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     qacc_ws: qd.Tensor = field(
         float, shape=(DOFS, ENVS), kind=DataKind.WARM_START, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
     )
-    mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    # The gradient of the previous iterate of the CG solver and its product with M^-1. The conjugate gradient of the
-    # Newton direction (see func_solve_island_trees in solver.py) holds the same pair for its own iterates: the gradient
-    # of the quadratic model that the direction minimizes, and its product with the inverse of the preconditioner. Its
-    # search direction is in search, like that of the CG solver, and the product of the Jacobian with it in jv.
+    mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
+    # Previous gradient and preconditioned gradient for the CG solver. For the inner CG of a Newton
+    # tree solve these hold the preconditioned residual and conjugate direction in reduced coordinates.
+    # search holds the physical direction and mv its Hessian product, initially the direct joint terms,
+    # then the reduced product after folding the link forces.
     cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
     cg_Mgrad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
     # Rank-1 vectors of the incremental Cholesky update, slot-minor at [i_d * n_slots + i_u]: one slot per fused update
@@ -151,6 +151,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     efc_frictionloss: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
     efc_force: qd.Tensor = field(float, shape=(ROWS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE, grad=True)
     efc_D: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
+    # J times the direction. After the search a convex tree cone keeps the accepted J step here,
+    # until the next search overwrites it (see _func_cone_slip_metric).
     jv: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Stored environment-first for the cooperative kernels and serialized execution (see JACOBIAN). The lanes of the
     # cooperative J^T @ efc_force and Hessian staging then read consecutive dofs of a row, whose support spans a cache
@@ -202,6 +204,6 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # The two links that each row acts on, under enable_tree_hessian: rows_dof_idx holds the last dof on the chain of
     # each of them, -1 for none, and rows_force the force of the row on it about the origin of the link of that dof,
     # linear part first. A row acting on dofs instead, such as a joint limit, holds neither. The solve then uses the
-    # forces and accelerations of the links instead of qfrc_constraint, Ma and mv (see RigidInfo.dofs_link_acc).
-    rows_dof_idx: qd.Tensor = field((int, 2), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
-    rows_force: qd.Tensor = field((float, (2, 6)), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
+    # forces and accelerations of the links instead of qfrc_constraint and Ma (see RigidInfo.dofs_link_acc).
+    rows_dof_idx: qd.Tensor = field((int, 2), shape=(ROWS, ENVS), labels=(DIRECTION, TREE_FACTOR))
+    rows_force: qd.Tensor = field((float, 6), shape=(ROWS, 2, ENVS), labels=(DIRECTION, TREE_FACTOR))

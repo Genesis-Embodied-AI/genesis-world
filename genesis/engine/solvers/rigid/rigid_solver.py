@@ -806,9 +806,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             and (self.n_dofs >= 16 or (is_undersaturated and has_many_rows))
         )
         enable_cooperative_constraint_kernels = enable_tiled_island_seed and is_undersaturated
-        # The noslip sweep of an island is the last one-thread process of the cooperative regime, so its block-per-island
-        # variant takes the same bound (see func_noslip in noslip.py).
-        enable_cooperative_noslip = enable_cooperative_constraint_kernels and self._options.noslip_iterations > 0
         # Dofs per kinematic tree, counted from the links here since _init_tree_fields runs once the fields this config
         # sizes are allocated. A scene holding one tree forms at most one island per env, and the per-island passes
         # read the env's plain ranges.
@@ -899,7 +896,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_level_sweep=enable_level_sweep,
             enable_tiled_island_seed=enable_tiled_island_seed,
             enable_cooperative_constraint_kernels=enable_cooperative_constraint_kernels,
-            enable_cooperative_noslip=enable_cooperative_noslip,
+            enable_noslip=self._options.noslip_iterations > 0,
             is_single_island=is_single_island,
             has_scalar_seed_factor=has_scalar_seed_factor,
             enable_constraint_env_first=enable_constraint_env_first,
@@ -1649,7 +1646,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if self._enable_mujoco_compatibility:
             substep_status &= ~FORWARD_UPDATED
         enable_constraint = not self._disable_constraint
-        is_noslip = self._options.noslip_iterations > 0
 
         # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
         # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
@@ -1743,7 +1739,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_info,
                 self.rigid_config,
                 enable_constraint,
-                is_noslip,
+                self.rigid_config.enable_noslip,
                 self._errno,
             )
         self.changelog.commit()
@@ -3719,9 +3715,11 @@ def func_step_1(
     rigid_config: qd.template(),
     substep_status: qd.template(),
     is_backward: qd.template(),
+    tree_only: qd.template() = False,
 ):
     is_fixed_pose_stale = qd.static(not (substep_status & FORWARD_STATUS.FIXED_POSES_UPDATED))
-    assembly = qd.static(get_mass_mat_assembly(rigid_config, substep_status))
+    mode = qd.static(get_mass_mat_assembly(rigid_config, substep_status))
+    assembly = qd.static(MASS_MAT_ASSEMBLY.DIAGONAL if tree_only and mode == MASS_MAT_ASSEMBLY.ASSEMBLE else mode)
     if qd.static(not (substep_status & FORWARD_STATUS.POS_UPDATED)):
         func_update_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config, is_fixed_pose_stale, is_backward)
     if qd.static(not (substep_status & FORWARD_STATUS.VEL_UPDATED)):
@@ -3794,7 +3792,19 @@ def kernel_substep_dynamics(
 
     enable_constraint selects the assembly of the equality constraints.
     """
-    func_step_1(dyn_state, island_state, dyn_info, rigid_info, rigid_config, substep_status, is_backward=False)
+    # The smooth solve, the tree Newton direction and the damping correction use the articulated
+    # factor. Only the trace of M enters the convergence criterion. A SAP substep calls kernel_step_1.
+    tree_only = qd.static(rigid_config.use_link_contact_rows and not rigid_config.use_hibernation)
+    func_step_1(
+        dyn_state,
+        island_state,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+        substep_status,
+        is_backward=False,
+        tree_only=tree_only,
+    )
     if qd.static(enable_constraint):
         func_add_equality_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 

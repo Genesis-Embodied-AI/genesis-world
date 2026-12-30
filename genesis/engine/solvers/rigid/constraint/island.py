@@ -230,6 +230,8 @@ def func_group_rows_by_island_per_env(
             if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                 constraint_state.island.is_factor_shifted[i_island, i_b] = False
             if qd.static(rigid_config.enable_tree_hessian):
+                if qd.static(not rigid_config.enable_signorini_contact):
+                    constraint_state.island.ls_improvement[i_island, i_b] = 0.0
                 # The active set changes within the step, so any row that can couple the trees or two links of a tree
                 # calls for the dense factor, in an island small enough (see coupled_dense_dofs_max in RigidConfig).
                 is_tree = True
