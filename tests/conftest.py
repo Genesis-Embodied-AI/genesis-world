@@ -1436,12 +1436,14 @@ def plugin_registries():
     from genesis.engine.solvers.base_solver import SOLVERS_MAP
     from genesis.options.entities import ENTITY_SPECS_MAP
     from genesis.recorders.recorder_manager import RecorderManager
+    from genesis.vis.base_renderer import RENDERERS_MAP
     from genesis.vis.viewer_plugins import VIEWER_PLUGINS_MAP
 
     registries = (
         SOLVERS_MAP,
         COUPLERS_MAP,
         ENTITY_SPECS_MAP,
+        RENDERERS_MAP,
         VIEWER_PLUGINS_MAP,
         RecorderManager.RECORDER_TYPES_MAP,
         SCOPED_RENDER_CONTEXTS_MAP,

@@ -113,9 +113,8 @@ class Camera(BuildableMixin, RBC):
         self._visualizer = visualizer
         self._debug = debug
 
-        self._rasterizer = None
-        self._raytracer = None
-        self._batch_renderer = None
+        # The renderer drawing the camera, resolved as it builds
+        self._renderer = None
 
         self._env_idx = int(env_idx) if env_idx is not None else None
         # The index of the environment among the rendered ones, for a camera rendering its environment alone
@@ -164,42 +163,30 @@ class Camera(BuildableMixin, RBC):
 
     @gs.assert_unbuilt
     def build(self):
-        self._rasterizer = self._visualizer.rasterizer
-        if not self._debug:
-            self._raytracer = self._visualizer.raytracer
-            self._batch_renderer = self._visualizer.batch_renderer
+        # A debug camera draws what the interactive viewer draws
+        self._renderer = self._visualizer.rasterizer if self._debug else self._visualizer.renderer
+        self._renderer.add_camera(self)
 
-        if self._batch_renderer is not None:
-            self._is_batched = self._visualizer.scene.n_envs > 0
-            if self._env_idx is not None:
-                gs.raise_exception("Binding a camera to one specific environment index not supported by BatchRender.")
+        n_envs = self._visualizer.scene.n_envs
+        rendered_envs_idx = self._visualizer.context.rendered_envs_idx
+        self._is_batched = n_envs > 0 and self._renderer.is_batched and self._env_idx is None
+        if n_envs > 0:
+            if self._env_idx is None:
+                if not self._is_batched:
+                    self._env_idx = int(rendered_envs_idx[0])
+                    if n_envs > 1:
+                        gs.logger.info(
+                            f"{type(self._renderer).__name__} requires binding the camera to a specific environment "
+                            "index. Defaulting to 'rendered_envs_idx[0]'. Please specify 'env_idx' if necessary."
+                        )
+            elif self._env_idx not in rendered_envs_idx:
+                gs.raise_exception("Environment index bound to the camera not in 'VisOptions.rendered_envs_idx'.")
+            # A bound camera renders its environment alone when the environments are rendered separately. A renderer
+            # laying out every environment side by side keeps that layout for all of its images.
+            if self._env_idx is not None and self._renderer.is_batched:
+                self._render_env_idx = rendered_envs_idx.index(self._env_idx)
         else:
-            self._rasterizer.add_camera(self)
-            if self._raytracer is not None:
-                self._is_batched = False
-                self._raytracer.add_camera(self)
-            else:
-                self._is_batched = (
-                    self._visualizer.scene.n_envs > 0 and self._visualizer._context.split_envs and self._env_idx is None
-                )
-            if self._visualizer.scene.n_envs > 0:
-                if self._env_idx is None:
-                    if not self._is_batched:
-                        self._env_idx = int(self._visualizer._context.rendered_envs_idx[0])
-                        if self._visualizer.scene.n_envs > 1:
-                            gs.logger.info(
-                                "Raytracer and Rasterizer requires binding to the camera with a specific environment "
-                                "index. Defaulting to 'rendered_envs_idx[0]'. Please specify 'env_idx' if necessary."
-                            )
-                elif self._env_idx not in self._visualizer._context.rendered_envs_idx:
-                    gs.raise_exception("Environment index bound to the camera not in 'VisOptions.rendered_envs_idx'.")
-                # A bound camera renders its environment alone when the environments are rendered separately. The
-                # raytracer lays out every environment side by side, so the channels the rasterizer renders for a
-                # raytraced camera keep that layout.
-                if self._raytracer is None and self._env_idx is not None and self._visualizer._context.split_envs:
-                    self._render_env_idx = self._visualizer._context.rendered_envs_idx.index(self._env_idx)
-            else:
-                assert self._env_idx is None
+            assert self._env_idx is None
 
         if self._is_batched and self._env_idx is None:
             batch_size = (len(self._visualizer._context.rendered_envs_idx),)
@@ -227,9 +214,8 @@ class Camera(BuildableMixin, RBC):
                 self._followed_entity, self._follow_fixed_axis, self._follow_smoothing, self._follow_fix_orientation
             )
 
-        # FIXME: For some reason, it is necessary to update the camera twice...
-        if self._raytracer is not None:
-            self._raytracer.update_camera(self)
+        # FIXME: For some reason, it is necessary to update the camera twice with the raytracer
+        self._renderer.update_camera(self)
 
     def destroy(self):
         # Finalizing here is what makes stopping a recording explicitly optional: a camera going away still leaves a
@@ -402,30 +388,6 @@ class Camera(BuildableMixin, RBC):
             self.set_pose(pos=camera_pos, lookat=camera_lookat)
 
     @gs.assert_built
-    def _batch_render(
-        self,
-        rgb=True,
-        depth=False,
-        segmentation=False,
-        normal=False,
-        antialiasing=True,
-    ):
-        """
-        Render the camera view with batch renderer.
-        """
-        assert self._visualizer._batch_renderer is not None
-
-        # Render all cameras at once no matter what
-        buffers = list(self._batch_renderer.render(rgb, depth, segmentation, normal, antialiasing))
-
-        # Only return current camera data
-        for i, buffer in enumerate(buffers):
-            if buffer is not None:
-                buffers[i] = buffer[self.idx]
-
-        return tuple(buffers)
-
-    @gs.assert_built
     def render(
         self,
         rgb=True,
@@ -476,26 +438,10 @@ class Camera(BuildableMixin, RBC):
             The rendered surface normal(s).
         """
         # Render the current frame
-        rgb_arr, depth_arr, seg_arr, seg_color_arr, seg_idxc_arr, normal_arr = None, None, None, None, None, None
-        if self._batch_renderer is not None:
-            rgb_arr, depth_arr, seg_idxc_arr, normal_arr = self._batch_render(
-                rgb, depth, segmentation, normal, antialiasing
-            )
-        elif self._raytracer is not None:
-            if rgb:
-                self._raytracer.update_scene()
-                rgb_arr = self._raytracer.render_camera(self)
-
-            if depth or segmentation or normal:
-                self._rasterizer.update_scene()
-                _, depth_arr, seg_idxc_arr, normal_arr = self._rasterizer.render_camera(
-                    self, False, depth, segmentation, normal=normal, split_envs=self._is_batched
-                )
-        else:
-            self._rasterizer.update_scene()
-            rgb_arr, depth_arr, seg_idxc_arr, normal_arr = self._rasterizer.render_camera(
-                self, rgb, depth, segmentation, normal=normal, split_envs=self._is_batched, env_idx=self._render_env_idx
-            )
+        seg_arr, seg_color_arr = None, None
+        rgb_arr, depth_arr, seg_idxc_arr, normal_arr = self._renderer.render_camera(
+            self, rgb, depth, segmentation, normal, antialiasing
+        )
 
         # Colorize the segmentation map is necessary
         if seg_idxc_arr is not None:
@@ -567,21 +513,8 @@ class Camera(BuildableMixin, RBC):
             The valid depth mask. boolean array of same shape as depth_arr
         """
         # Compute the (denormalized) depth map
-        if self._batch_renderer is not None:
-            _, depth_arr, _, _ = self._batch_render(rgb=False, depth=True, segmentation=False, normal=False)
-            # FIXME: Avoid converting to numpy
-            depth_arr = tensor_to_array(depth_arr)
-        else:
-            self._rasterizer.update_scene()
-            _, depth_arr, _, _ = self._rasterizer.render_camera(
-                self,
-                rgb=False,
-                depth=True,
-                segmentation=False,
-                normal=False,
-                split_envs=self._is_batched,
-                env_idx=self._render_env_idx,
-            )
+        # FIXME: Avoid converting to numpy
+        depth_arr = tensor_to_array(self._renderer.render_camera(self, rgb=False, depth=True).depth)
 
         # Mask out invalid depth
         mask = (self.near < depth_arr) & (depth_arr < self.far * (1.0 - 1e-3))
@@ -714,13 +647,7 @@ class Camera(BuildableMixin, RBC):
         self._quat[envs_idx] = gu.R_to_quat(transform[..., :3, :3])
 
         # Refresh rendering backend to taken into account updated camera pose
-        if self._raytracer is not None:
-            self._raytracer.update_camera(self)
-        if self._batch_renderer is None:
-            self._rasterizer.update_camera(self)
-        else:
-            # The batch renderer keeps the images of its cameras until the scene or one of its cameras changes
-            self._batch_renderer.reset()
+        self._renderer.update_camera(self)
 
     def update_recording(self):
         """
@@ -871,7 +798,7 @@ class Camera(BuildableMixin, RBC):
         """The current position of the camera."""
         assert self._env_idx is None or envs_idx is None
         pos = self._pos
-        if self._batch_renderer is None and not self._visualizer._context.split_envs:
+        if not (self._renderer.is_batched or self._visualizer.context.split_envs):
             pos = pos + self._envs_offset
         tensor = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
         return tensor if envs_idx is None else tensor[envs_idx]
@@ -880,7 +807,7 @@ class Camera(BuildableMixin, RBC):
         """The current lookat point of the camera."""
         assert self._env_idx is None or envs_idx is None
         lookat = self._lookat
-        if self._batch_renderer is None and not self._visualizer._context.split_envs:
+        if not (self._renderer.is_batched or self._visualizer.context.split_envs):
             lookat = lookat + self._envs_offset
         tensor = torch.as_tensor(lookat, dtype=gs.tc_float, device=gs.device)
         return tensor if envs_idx is None else tensor[envs_idx]
@@ -903,7 +830,7 @@ class Camera(BuildableMixin, RBC):
         """
         assert self._env_idx is None or envs_idx is None
         transform = self._transform
-        if self._batch_renderer is None and not self._visualizer._context.split_envs:
+        if not (self._renderer.is_batched or self._visualizer.context.split_envs):
             transform = transform.copy()
             transform[..., :3, 3] += self._envs_offset
         tensor = torch.as_tensor(transform, dtype=gs.tc_float, device=gs.device)
@@ -1004,6 +931,16 @@ class Camera(BuildableMixin, RBC):
     def env_idx(self):
         """Index of the environment bound to the camera, if any."""
         return self._env_idx
+
+    @property
+    def is_batched(self) -> bool:
+        """Whether the camera gets one image per rendered environment, holding a pose in each."""
+        return self._is_batched
+
+    @property
+    def render_env_idx(self) -> int | None:
+        """Index among the rendered environments of the one the camera renders alone, if any."""
+        return self._render_env_idx
 
     @property
     def debug(self) -> bool:

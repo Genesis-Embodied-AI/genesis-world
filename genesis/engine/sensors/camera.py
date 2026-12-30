@@ -15,6 +15,7 @@ from genesis.engine.render_context import ArrayRef, MeshGeometry, Shape, StaticM
 from genesis.engine.solvers import KinematicSolver
 from genesis.engine.state_change import StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
+from genesis.options.renderers import Rasterizer as RasterizerOptions
 from genesis.options.sensors import BatchRendererCameraOptions, RasterizerCameraOptions, RaytracerCameraOptions
 from genesis.options.vis import FisheyeLens, ThinLens, VisOptions
 from genesis.typing import IndexType, LaxFArrayType
@@ -32,6 +33,7 @@ from genesis.utils.geom import (
 from genesis.utils.misc import indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
 from genesis.vis.batch_renderer import BatchRenderer
 from genesis.vis.rasterizer import Rasterizer, RasterizerContext
+from genesis.vis.raytracer import Raytracer
 
 from .base_sensor import (
     ArrayT,
@@ -73,20 +75,18 @@ class CameraView(NamedTuple):
 
 
 class MinimalVisualizerWrapper:
-    """A stand-in for the visualizer that BatchRenderer reads its cameras and rasterizer context from."""
+    """A stand-in for the visualizer, for a renderer drawing the camera sensors apart from the cameras of the scene."""
 
-    def __init__(self, scene: "Scene", cameras: list["BatchRendererCameraWrapper"], vis_options: VisOptions):
+    def __init__(self, scene: "Scene", cameras: list["BaseCameraWrapper"], vis_options: VisOptions):
         self.scene = scene
-        self._cameras = cameras
-
-        # Create a minimal rasterizer context for camera frustum visualization (required by BatchRenderer even though
-        # cameras don't render frustums)
-        self._context = RasterizerContext(vis_options)
-        self._context.build(scene, scene.env_spacing)
-        self._context.reset()
+        self.viewer = None
+        self.cameras = cameras
+        self.context = RasterizerContext(vis_options)
+        self.context.build(scene, scene.env_spacing)
+        self.context.reset()
 
     def destroy(self) -> None:
-        self._context.destroy()
+        self.context.destroy()
 
 
 class BaseCameraWrapper:
@@ -111,6 +111,9 @@ class RasterizerCameraWrapper(BaseCameraWrapper):
         self.aspect_ratio = self.res[0] / self.res[1]
         self.model = sensor.options.model
         self.lens = sensor._lens
+        # See 'Camera.is_batched' and 'Camera.render_env_idx'
+        self.is_batched = True
+        self.render_env_idx: int | None = None
 
 
 class BatchRendererCameraWrapper(BaseCameraWrapper):
@@ -591,12 +594,14 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
         super().__init__(sim, manager)
         self.renderer: Rasterizer | None = None
         self.context: RasterizerContext | None = None
-        # Whether the renderer and the context are the array's own, those of the viewer staying with the viewer
-        self._is_renderer_owned = False
+        # Set if the renderer and the context are the array's own, those of the viewer staying with the viewer
+        self.visualizer_wrapper: MinimalVisualizerWrapper | None = None
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
+        self._camera_wrappers = [RasterizerCameraWrapper(sensor) for sensor in self._sensors]
+        self._is_camera_registered = [False] * self.n_sensors
         scene = self._sim.scene
         if scene.viewer is not None:
             self.context = scene.visualizer.context
@@ -614,15 +619,11 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
                 show_cameras=False,
                 rendered_envs_idx=range(max(self.n_envs_, 1)),
             )
-            self.context = RasterizerContext(vis_options)
-            self.context.build(scene, scene.env_spacing)
-            self.context.reset()
-            self.renderer = Rasterizer(viewer=None, context=self.context)
+            self.visualizer_wrapper = MinimalVisualizerWrapper(scene, self._camera_wrappers, vis_options)
+            self.context = self.visualizer_wrapper.context
+            self.renderer = Rasterizer(self.visualizer_wrapper, RasterizerOptions(), vis_options)
             self.renderer.build()
-            self._is_renderer_owned = True
 
-        self._camera_wrappers = [RasterizerCameraWrapper(sensor) for sensor in self._sensors]
-        self._is_camera_registered = [False] * self.n_sensors
         # The viewer's rasterizer takes the cameras at the first render, its visualizer being built after the sensors
         if self.renderer.offscreen:
             for i_s in range(self.n_sensors):
@@ -635,10 +636,10 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
             self.context.reset()
 
     def destroy(self) -> None:
-        if self._is_renderer_owned:
+        if self.visualizer_wrapper is not None:
             self.renderer.destroy()
-            self.context.destroy()
-            self._is_renderer_owned = False
+            self.visualizer_wrapper.destroy()
+            self.visualizer_wrapper = None
         self.renderer = None
         self.context = None
         super().destroy()
@@ -675,10 +676,7 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
     def _render_current_state(self, i_s: int) -> None:
         self._ensure_camera_registered(i_s)
 
-        self.renderer.update_scene()
-        rgb_arr, _, _, _ = self.renderer.render_camera(
-            self._camera_wrappers[i_s], rgb=True, depth=False, segmentation=False, normal=False, split_envs=True
-        )
+        rgb_arr = self.renderer.render_camera(self._camera_wrappers[i_s]).rgb
 
         # Ensure contiguous layout because the rendered array may have negative strides.
         rgb_tensor = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
@@ -722,7 +720,7 @@ class RaytracerCameraSensorArray(CameraSensorArray[RaytracerCameraOptions]):
 
         scene = self._sim.scene
         visualizer = scene.visualizer
-        if visualizer.raytracer is None:
+        if not isinstance(visualizer.renderer, Raytracer):
             gs.raise_exception(
                 "RaytracerCameraSensor requires the scene to be created with `renderer=gs.renderers.RayTracer(...)`."
             )
@@ -856,9 +854,7 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
         # The array renders a frame once it decided a new one is due, while the batch renderer it owns follows neither
         # the setters nor a reset of the scene, so the images that renderer keeps are dropped first.
         self.renderer.reset()
-        self.renderer.update_scene()
-
-        rgb_arr, *_ = self.renderer.render(rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False)
+        rgb_arr = self.renderer.render().rgb
 
         # rgb_arr may be a tuple of arrays (one per camera) or a single array
         if isinstance(rgb_arr, (tuple, list)):

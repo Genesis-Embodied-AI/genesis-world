@@ -2,6 +2,7 @@ import importlib
 import sys
 import textwrap
 
+import numpy as np
 import pytest
 
 import quadrants as qd
@@ -10,6 +11,9 @@ import genesis as gs
 from genesis.engine.couplers import Coupler
 from genesis.engine.solvers import RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
+from genesis.utils.misc import tensor_to_array
+from genesis.vis.base_renderer import Renderer
+from genesis.vis.rasterizer import Rasterizer
 
 from ..utils.assertions import assert_allclose
 
@@ -375,3 +379,83 @@ def test_custom_solver(plugin_registries, show_viewer, tol):
 
     # Declaring the solver leaves the scenes that do not ask for it to the built-in one
     assert not isinstance(gs.Scene(show_viewer=False).rigid_solver, LightRigidSolver)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_custom_renderer(n_envs, plugin_registries, show_viewer, tol):
+    GRAVITY = 10.0
+    DT = 0.01
+    HEIGHT = 2.0
+
+    class HeightOptions(gs.renderers.RendererOptions):
+        scale: float
+
+    # The color of every pixel is the height of the first entity of the environment, the rasterizer drawing the rest
+    class HeightRenderer(Renderer[HeightOptions]):
+        is_batched = True
+
+        def add_camera(self, camera):
+            self._visualizer.rasterizer.add_camera(camera)
+
+        def update_camera(self, camera):
+            self._visualizer.rasterizer.update_camera(camera)
+
+        def render_camera(self, camera, rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False):
+            images = self._visualizer.rasterizer.render_camera(
+                camera, rgb=False, depth=depth, segmentation=segmentation, normal=normal
+            )
+            if rgb:
+                height = tensor_to_array(self._visualizer.scene.entities[0].get_pos())[..., 2]
+                color = self._options.scale * height[..., None, None, None]
+                images = images._replace(rgb=np.broadcast_to(color, (*height.shape, *camera.res[::-1], 3)))
+            return images
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(3.0, 0.0, 2.0),
+            camera_lookat=(0.0, 0.0, 2.0),
+        ),
+        renderer=HeightOptions(
+            scale=100.0,
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.5, 0.5, 0.5),
+            pos=(0.0, 0.0, HEIGHT),
+        ),
+    )
+    camera, debug_camera = (
+        scene.add_camera(
+            res=(32, 24),
+            pos=(3.0, 0.0, HEIGHT),
+            lookat=(0.0, 0.0, HEIGHT),
+            debug=debug,
+        )
+        for debug in (False, True)
+    )
+    with pytest.raises(gs.GenesisException, match="HeightRenderer"):
+        scene.add_mesh_light(gs.morphs.Sphere())
+    scene.build(n_envs=n_envs)
+
+    N_STEPS = 10
+    for _ in range(N_STEPS):
+        scene.step()
+    rgb, depth, segmentation, _ = camera.render(depth=True, segmentation=True)
+    # The semi-implicit scheme falls by g * dt^2 * n * (n + 1) / 2
+    height = HEIGHT - 0.5 * GRAVITY * DT**2 * N_STEPS * (N_STEPS + 1)
+    assert_allclose(rgb, 100.0 * height, tol=tol)
+    assert_allclose(depth[..., 12, 16], 2.75, tol=1e-3)
+    assert (segmentation[..., 12, 16] > 0).all() and (segmentation[..., 0, 0] == 0).all()
+
+    # A debug camera is drawn by the rasterizer
+    debug_rgb, *_ = debug_camera.render()
+    assert np.ptp(debug_rgb) > 10
+
+    assert isinstance(gs.Scene(show_viewer=False).visualizer.renderer, Rasterizer)
