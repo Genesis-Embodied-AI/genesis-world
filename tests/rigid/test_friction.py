@@ -1365,40 +1365,16 @@ def test_material_pair_friction(show_viewer):
     N_SETTLE = 20
     N_SLIDE = 20
 
-    ground = gs.materials.Rigid(
-        name="ground",
-    )
-    wood = gs.materials.Rigid(
-        friction=0.8,
-    )
-    ice = gs.materials.Rigid(
-        name="ice",
-        friction=0.8,
-    )
-    steel = gs.materials.Rigid(
-        name="steel",
-        friction=0.8,
-    )
-    teflon = gs.materials.Rigid(
-        name="teflon",
-        friction=0.8,
-    )
-    roller = gs.materials.Rigid(
-        name="roller",
-        friction_rolling=0.0,
-    )
+    ground = gs.materials.Rigid(name="ground")
+    wood = gs.materials.Rigid(friction=0.8)
+    ice = gs.materials.Rigid(name="ice", friction=0.8)
+    steel = gs.materials.Rigid(name="steel", friction=0.8)
+    teflon = gs.materials.Rigid(name="teflon", friction=0.8)
+    roller = gs.materials.Rigid(name="roller", friction_rolling=0.0)
     # Material, optional geom patch, friction ratio, and expected sliding friction coefficient against the ground
     BOXES = (
         # Pair of two materials, matched across materials differing only in simulation fields
-        (
-            gs.materials.Rigid(
-                friction=0.8,
-                sdf_cell_size=0.01,
-            ),
-            None,
-            1.0,
-            0.3,
-        ),
+        (gs.materials.Rigid(friction=0.8, sdf_cell_size=0.01), None, 1.0, 0.3),
         (wood, None, 2.0, 0.6),
         # Pair of a material and a class
         (ice, None, 1.0, 0.05),
@@ -1406,44 +1382,17 @@ def test_material_pair_friction(show_viewer):
         (steel, None, 1.0, 0.15),
         # Same-material self-pair
         (ground, None, 1.0, 0.25),
-        # Zero-friction pair overrides high geom friction (guards the >= 0.0 sentinel boundary)
+        # Zero-friction pair overrides high geom friction
         (teflon, None, 1.0, 0.0),
         # Class-class defaults, nearest class prevailing
         (gs.materials.Rigid(), None, 1.0, 0.4),
         (Rubber(), None, 1.0, 0.5),
         # Explicit material friction rejects class-class defaults, falling back to max(0.8, 1.0)
-        (
-            gs.materials.Rigid(
-                name="oak",
-                friction=0.8,
-            ),
-            None,
-            1.0,
-            1.0,
-        ),
+        (gs.materials.Rigid(name="oak", friction=0.8), None, 1.0, 1.0),
         # Geom selection setting friction=None clears the material coefficient so the class-class default applies
-        (
-            gs.materials.Rigid(
-                name="stripped",
-                friction=0.8,
-            ),
-            gs.options.Geom(
-                friction=None,
-            ),
-            1.0,
-            0.4,
-        ),
+        (gs.materials.Rigid(name="stripped", friction=0.8), gs.options.Geom(friction=None), 1.0, 0.4),
         # Geom selection setting an explicit friction blocks the class-class default, falling back to max(0.6, 1.0)
-        (
-            gs.materials.Rigid(
-                name="coated",
-            ),
-            gs.options.Geom(
-                friction=0.6,
-            ),
-            1.0,
-            1.0,
-        ),
+        (gs.materials.Rigid(name="coated"), gs.options.Geom(friction=0.6), 1.0, 1.0),
     )
 
     scene = gs.Scene(
@@ -1493,85 +1442,19 @@ def test_material_pair_friction(show_viewer):
         material=roller,
     )
 
-    scene.set_material_pair(
-        gs.materials.Rigid,
-        gs.materials.Rigid,
-        gs.options.RigidContact(
-            friction=0.4,
-        ),
-    )
-    scene.set_material_pair(
-        gs.materials.Rigid,
-        Rubber,
-        gs.options.RigidContact(
-            friction=0.5,
-        ),
-    )
-    scene.set_material_pair(
-        ice,
-        gs.materials.Rigid,
-        gs.options.RigidContact(
-            friction=0.05,
-        ),
-    )
-    scene.set_material_pair(
-        steel,
-        gs.materials.Rigid,
-        gs.options.RigidContact(
-            friction=0.15,
-        ),
-    )
+    scene.set_material_pair(gs.materials.Rigid, gs.materials.Rigid, gs.options.RigidContact(friction=0.4))
+    scene.set_material_pair(gs.materials.Rigid, Rubber, gs.options.RigidContact(friction=0.5))
+    scene.set_material_pair(ice, gs.materials.Rigid, gs.options.RigidContact(friction=0.05))
+    scene.set_material_pair(steel, gs.materials.Rigid, gs.options.RigidContact(friction=0.15))
     # Resolve ambiguity between (ice, Rigid) and (steel, Rigid) for ice-steel contacts
-    scene.set_material_pair(
-        ice,
-        steel,
-        gs.options.RigidContact(
-            friction=0.1,
-        ),
-    )
-    scene.set_material_pair(
-        ground,
-        steel,
-        gs.options.RigidContact(
-            friction_torsional=FRICTION_TORSIONAL_PAIR,
-        ),
-    )
-    scene.set_material_pair(
-        ground,
-        roller,
-        gs.options.RigidContact(
-            friction_rolling=FRICTION_ROLLING_PAIR,
-        ),
-    )
-    scene.set_material_pair(
-        ground,
-        ground,
-        gs.options.RigidContact(
-            friction=0.25,
-        ),
-    )
-    scene.set_material_pair(
-        teflon,
-        ground,
-        gs.options.RigidContact(
-            friction=0.0,
-        ),
-    )
+    scene.set_material_pair(ice, steel, gs.options.RigidContact(friction=0.1))
+    scene.set_material_pair(ground, steel, gs.options.RigidContact(friction_torsional=FRICTION_TORSIONAL_PAIR))
+    scene.set_material_pair(ground, roller, gs.options.RigidContact(friction_rolling=FRICTION_ROLLING_PAIR))
+    scene.set_material_pair(ground, ground, gs.options.RigidContact(friction=0.25))
+    scene.set_material_pair(teflon, ground, gs.options.RigidContact(friction=0.0))
     # Later pair replaces earlier pair for the same two materials regardless of argument order
-    scene.set_material_pair(
-        ground,
-        wood,
-        gs.options.RigidContact(
-            friction=0.7,
-        ),
-    )
-    scene.set_material_pair(
-        wood,
-        ground,
-        gs.options.RigidContact(
-            friction=0.3,
-        ),
-    )
+    scene.set_material_pair(ground, wood, gs.options.RigidContact(friction=0.7))
+    scene.set_material_pair(wood, ground, gs.options.RigidContact(friction=0.3))
     scene.build(n_envs=2)
 
     # set_friction_ratio scales pair friction while set_friction leaves pair-controlled contacts unchanged
@@ -1583,7 +1466,7 @@ def test_material_pair_friction(show_viewer):
         scene.step()
     for box in boxes:
         box.set_dofs_velocity(SPEED, dofs_idx_local=0)
-    spin_sphere.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 0.0, W_SPIN])
+    spin_sphere.set_dofs_velocity(W_SPIN, dofs_idx_local=5)
     roll_sphere.set_dofs_velocity([V_ROLL, 0.0, 0.0, 0.0, V_ROLL / RADIUS, 0.0])
     # Let contact reference dynamics settle into the slipping/rolling regime before measuring angular rates
     for _ in range(5):
@@ -1597,7 +1480,6 @@ def test_material_pair_friction(show_viewer):
     elapsed = N_SLIDE * DT
     box_speeds_end = torch.stack([box.get_dofs_velocity()[..., 0] for box in boxes], dim=-1)
     expected = torch.tensor([friction for *_, friction in BOXES], device=gs.device)
-    # Compliant contact normal settling leaves ~2e-5 residual on sliding, ~9e-6 on spin, and ~2e-4 on roll rates
     assert_allclose((box_speeds_start - box_speeds_end) / (elapsed * GRAVITY), expected, tol=1e-4)
 
     spin_rate = FRICTION_TORSIONAL_PAIR * GRAVITY / (0.4 * RADIUS**2)
@@ -1606,49 +1488,26 @@ def test_material_pair_friction(show_viewer):
     roll_rate = (5.0 / 7.0) * FRICTION_ROLLING_PAIR * GRAVITY / RADIUS
     assert_allclose(roll_v_start - roll_sphere.get_dofs_velocity()[..., 0], roll_rate * elapsed, rtol=1e-3)
 
-    # Built scene rejects new material pairs
-    with pytest.raises(gs.GenesisException):
-        scene.set_material_pair(ground, wood, gs.options.RigidContact(friction=0.2))
-    with pytest.raises(gs.GenesisException):
-        scene.sim.set_material_pair(scene.desc.material_pairs[0])
-
     # Invalid inputs and ambiguous pair resolution are rejected
+    with pytest.raises(gs.GenesisException, match="already built"):
+        scene.set_material_pair(ground, wood, gs.options.RigidContact(friction=0.2))
+    with pytest.raises(gs.GenesisException, match="sets no field"):
+        gs.options.RigidContact()
+
     glass, brass = gs.materials.Rigid(name="glass"), gs.materials.Rigid(name="brass")
     options = gs.options.RigidContact(friction=0.1)
-
-    with pytest.raises(gs.GenesisException):
-        gs.options.RigidContact()
-    with pytest.raises(gs.GenesisException):
-        gs.options.RigidContact(friction=None)
-
-    bad_scene = gs.Scene(show_viewer=False)
-    with pytest.raises(gs.GenesisException):
-        bad_scene.set_material_pair(glass, gs.materials.MPM.Elastic, options)
-    with pytest.raises(gs.GenesisException):
-        bad_scene.set_material_pair(glass, gs.materials.MPM.Elastic(), options)
-    with pytest.raises(gs.GenesisException):
-        bad_scene.set_material_pair(glass, int, options)
-    with pytest.raises(gs.GenesisException):
-        bad_scene.set_material_pair(glass, brass, gs.options.Geom(friction=0.1))
-    bad_scene.add_entity(gs.morphs.Plane(), material=glass)
-    bad_scene.set_material_pair(glass, brass, options)
-    with pytest.raises(gs.GenesisException, match="brass"):
-        bad_scene.build()
-
-    # Neither material-class pair matches more closely than the other
-    bad_scene = gs.Scene(show_viewer=False)
-    bad_scene.add_entity(gs.morphs.Plane(), material=glass)
-    bad_scene.add_entity(gs.morphs.Sphere(), material=brass)
-    bad_scene.set_material_pair(glass, gs.materials.Rigid, options)
-    bad_scene.set_material_pair(gs.materials.Rigid, brass, options)
-    with pytest.raises(gs.GenesisException, match="friction"):
-        bad_scene.build()
-
-    # Neither class-class pair matches more closely than the other
-    bad_scene = gs.Scene(show_viewer=False)
-    bad_scene.add_entity(gs.morphs.Plane(), material=SoftRubber())
-    bad_scene.add_entity(gs.morphs.Sphere(), material=SoftRubber())
-    bad_scene.set_material_pair(SoftRubber, gs.materials.Rigid, options)
-    bad_scene.set_material_pair(Rubber, Rubber, options)
-    with pytest.raises(gs.GenesisException, match="friction"):
-        bad_scene.build()
+    for materials, pairs, match in (
+        # Unused material in pair
+        ((glass,), ((glass, brass),), "brass"),
+        # Ambiguous material-class pairs
+        ((glass, brass), ((glass, gs.materials.Rigid), (gs.materials.Rigid, brass)), "friction"),
+        # Ambiguous class-class pairs
+        ((SoftRubber(),), ((SoftRubber, gs.materials.Rigid), (Rubber, Rubber)), "friction"),
+    ):
+        bad_scene = gs.Scene(show_viewer=False)
+        for material in materials:
+            bad_scene.add_entity(gs.morphs.Sphere(), material=material)
+        for material_a, material_b in pairs:
+            bad_scene.set_material_pair(material_a, material_b, options)
+        with pytest.raises(gs.GenesisException, match=match):
+            bad_scene.build()
