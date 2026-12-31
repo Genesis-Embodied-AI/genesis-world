@@ -14,11 +14,13 @@ import numpy as np
 
 import OpenGL
 import pyglet
+from PIL import Image
 
 import genesis as gs
 from genesis.utils.cache import get_cache_dir
 from genesis.utils.misc import get_default_screen
 from genesis.utils.video_encoder import VideoEncoder
+from genesis.vis.image_window import ImageWindow
 from genesis.vis.keybindings import Key, KeyAction, Keybind, Keybindings, KeyMod
 from genesis.vis.viewer_plugins import EVENT_HANDLE_STATE, EVENT_HANDLED, ViewerPlugin
 
@@ -156,6 +158,8 @@ class Viewer(pyglet.window.Window):
         self._retired_renderers = []
         self._offscreen_semaphore = Semaphore(0)
         self._offscreen_result = None
+        self._image_windows: dict[str, ImageWindow] = {}
+        self._pending_images: dict[str, np.ndarray | None] = {}
 
         self._video_recorder = None
         # Step counter of the last frame written to the video, so a paused (non-advancing) simulation does not fill
@@ -498,6 +502,15 @@ class Viewer(pyglet.window.Window):
             if self._video_recorder.has_file:
                 os.remove(self._video_recorder.filename)
 
+        # Close auxiliary camera GUI windows owned by this viewer thread
+        for window in list(self._image_windows.values()):
+            try:
+                window.close()
+            except Exception:
+                pass
+        self._image_windows.clear()
+        self._pending_images.clear()
+
         # Force clean-up of OpenGL context data
         try:
             OpenGL.contextdata.cleanupContext()
@@ -608,8 +621,62 @@ class Viewer(pyglet.window.Window):
         """Wait until the window is open, or failed to open."""
         self._initialized_event.wait()
 
+    def show_image(self, title: str, image: np.ndarray) -> None:
+        """Display an image in an auxiliary window owned by the viewer thread."""
+        if not self.is_active:
+            return
+        if self._run_in_thread:
+            with self._render_lock:
+                self._pending_images[title] = image
+            self._offscreen_event.set()
+        else:
+            self._pending_images[title] = image
+            self._flush_image_windows()
+
+    def close_image(self, title: str) -> None:
+        """Close an auxiliary image window owned by the viewer thread."""
+        if not self.is_active:
+            return
+        if self._run_in_thread:
+            with self._render_lock:
+                self._pending_images[title] = None
+            self._offscreen_event.set()
+        else:
+            window = self._image_windows.pop(title, None)
+            if window is not None:
+                window.close()
+
+    def _flush_image_windows(self) -> None:
+        with self._render_lock if self._run_in_thread else nullcontext():
+            pending = dict(self._pending_images)
+            self._pending_images.clear()
+
+        for title, image in pending.items():
+            if image is None:
+                window = self._image_windows.pop(title, None)
+                if window is not None:
+                    window.close()
+            else:
+                window = self._image_windows.get(title)
+                if window is None:
+                    window = ImageWindow(title)
+                    self._image_windows[title] = window
+                window.update(image)
+
+        for title, window in list(self._image_windows.items()):
+            window.dispatch_events()
+            if not window.is_open:
+                self._image_windows.pop(title, None)
+
     def _event_loop_step_offscreen(self):
-        if self._offscreen_pending_render is None and self._offscreen_pending_close is None:
+        has_offscreen = self._offscreen_pending_render is not None or self._offscreen_pending_close is not None
+        if not has_offscreen and not self._pending_images:
+            return
+
+        if self._pending_images:
+            self._flush_image_windows()
+
+        if not has_offscreen:
             return
 
         with self.render_lock if self._run_in_thread else nullcontext():
@@ -850,14 +917,11 @@ class Viewer(pyglet.window.Window):
 
     def save_image(self):
         """Save the image of the window to a file that a dialog asks for."""
-        # Postpone import of OpenCV at runtime to reduce hard system dependencies
-        import cv2
-
         filename = self._get_save_filename(["png", "jpg", "gif", "all"])
         if filename is not None:
             self._save_directory = os.path.dirname(filename)
             data = self._renderer.jit.read_color_buf(*self._viewport_size)
-            cv2.imwrite(filename, np.flip(data, axis=-1))
+            Image.fromarray(data).save(filename)
 
     def _read_record_frame(self):
         """Read the current frame to append to the video, or None if the simulation has not advanced since the last
@@ -1132,6 +1196,10 @@ class Viewer(pyglet.window.Window):
                 time.sleep(0.001)
             else:
                 pyglet.app.platform_event_loop.step(0.0)
+
+            if self._image_windows or self._pending_images:
+                self._flush_image_windows()
+                self.switch_to()
 
             self.dispatch_pending_events()
             if self._is_active:

@@ -947,7 +947,7 @@ class Renderer:
             target_fb = self._main_fb if flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY) else self._main_fb_ms
         else:
             target_fb = 0
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fb)
+        glBindFramebuffer(GL_FRAMEBUFFER, target_fb)
         glViewport(0, 0, self.viewport_width, self.viewport_height)
         glEnable(GL_DEPTH_TEST)
         glDepthFunc(GL_LESS)

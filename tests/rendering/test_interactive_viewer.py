@@ -8,6 +8,7 @@ import pytest
 
 import av
 import OpenGL.error
+from PIL import Image
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -476,6 +477,32 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
         assert f.read() == png_snapshot
     for frame in frames:
         assert rgb_array_to_png_bytes(frame) == png_snapshot
+
+    # Vertex normals and face normals are drawn on screen in blue (0.1, 0.1, 1.0) over the scene; exercising V -> F ->
+    # V -> F covers all three shader variants of vertex_normals.geom (vertex only, both, and face only).
+    normal_pixel_counts = []
+    expected_releases = 6
+    for key in (None, Key.V, Key.F, Key.V, Key.F):
+        if key is not None:
+            expected_releases += 1
+            viewer_window.dispatch_event("on_key_release", key, 0)
+            wait_for_viewer_events(viewer_window, lambda: n_key_releases == expected_releases)
+            scene.visualizer.update(force=True)
+            if viewer_window.run_in_thread:
+                time.sleep(2.0 / viewer_window._refresh_rate)
+        expected_releases += 1
+        viewer_window.dispatch_event("on_key_release", Key.S, 0)
+        wait_for_viewer_events(viewer_window, lambda: n_key_releases == expected_releases)
+        with Image.open(IMAGE_FILENAME) as image:
+            frame = np.asarray(image)
+        normal_mask = (frame[:, :, 2] > 200) & (frame[:, :, 0] < 50) & (frame[:, :, 1] < 50)
+        normal_pixel_counts.append(int(normal_mask.sum()))
+    n_base, n_vert_only, n_both, n_face_only, n_off = normal_pixel_counts
+    assert n_base == 0
+    assert n_vert_only > 0
+    assert n_both > n_vert_only
+    assert 0 < n_face_only < n_both
+    assert n_off == 0
 
 
 @pytest.mark.required
@@ -1115,6 +1142,55 @@ def test_camera_viewer_resolution_independence(renderer):
 
     # The on-axis center pixel hits the front face of the box, at metric depth camera_dist - box_halfsize.
     assert_allclose(depth[camera_res[1] // 2, camera_res[0] // 2], camera_dist - box_halfsize, atol=1e-3)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("with_viewer", [False, True])
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
+def test_camera_gui(with_viewer, renderer):
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            run_in_thread=(sys.platform == "linux"),
+        ),
+        renderer=renderer,
+        show_viewer=with_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.5, 0.5, 0.5),
+            pos=(0.0, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    camera = scene.add_camera(
+        res=(129, 96),
+        pos=(2.0, 0.0, 1.2),
+        lookat=(0.0, 0.0, 0.5),
+        GUI=True,
+    )
+    scene.build()
+
+    # Render twice so both initial window/texture creation and subsequent frame updates (plus GL context round-trips)
+    # are exercised.
+    rgb_0, depth_0, seg_0, normal_0 = camera.render(rgb=True, depth=True, segmentation=True, normal=True)
+    rgb_1, depth_1, seg_1, normal_1 = camera.render(rgb=True, depth=True, segmentation=True, normal=True)
+    assert_equal(rgb_1, rgb_0)
+    assert_equal(depth_1, depth_0)
+    assert_equal(seg_1, seg_0)
+    assert_equal(normal_1, normal_0)
+    assert "cv2" not in sys.modules
+
+    if with_viewer:
+        assert scene.viewer.is_alive()
+
+    # Disabling GUI tears down the camera windows cleanly and leaves subsequent renders intact
+    camera.GUI = False
+    rgb_2, *_ = camera.render(rgb=True)
+    assert_equal(rgb_2, rgb_0)
 
 
 @pytest.mark.required
