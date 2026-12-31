@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import genesis as gs
 from genesis.engine.entities.rigid_entity import KinematicEntity
+from genesis.engine.material_pair import format_material
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -365,16 +366,18 @@ class InteractiveScene:
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}
-                materials_key = {entity.material.physical_key for entity in scene.sim.rigid_solver.entities}
+                materials_key = {entity.material._physical_key for entity in scene.sim.rigid_solver.entities}
                 for pair in material_pairs:
-                    if all(
-                        isinstance(side, type) or side.physical_key in materials_key
+                    missing = [
+                        format_material(side)
                         for side in (pair.material_a, pair.material_b)
-                    ):
+                        if not isinstance(side, type) and side._physical_key not in materials_key
+                    ]
+                    if not missing:
                         scene.sim.set_material_pair(pair)
                     else:
                         gs.logger.warning(
-                            "A material pair is dropped, since no entity of the rebuilt scene uses its materials."
+                            f"Material pair dropped on rebuild, since no entity uses {', '.join(missing)}."
                         )
                 for light_desc in lights_desc:
                     attachment = light_desc.attachment

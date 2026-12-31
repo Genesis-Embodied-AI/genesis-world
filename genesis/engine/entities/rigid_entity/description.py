@@ -1844,12 +1844,8 @@ class RigidEntityDescription(KinematicEntityDescription):
                 parts_repr=f"collision geom of {morph}",
             )
             patches_values = [patch.options.model_dump() for patch in patches]
-            default_coefficients = {
-                "friction": DEFAULT_FRICTION,
-                "friction_torsional": DEFAULT_FRICTION_TORSIONAL,
-                "friction_rolling": DEFAULT_FRICTION_ROLLING,
-            }
             for name, geoms_patch_idx in fields_patch_idx.items():
+                has_unset_override = False
                 for i_g in np.flatnonzero(geoms_patch_idx >= 0):
                     value = patches_values[geoms_patch_idx[i_g]][name]
                     g_info = cg_infos[i_g]
@@ -1865,9 +1861,18 @@ class RigidEntityDescription(KinematicEntityDescription):
                         g_info.pop("density", None)
                         g_info["rho"] = geoms_asset_values[i_g]["density"]
                     else:
-                        # The coefficient of the asset, or the solver default when it states none
+                        # The coefficient of the asset, or None for the solver default so '_describe_geoms' marks it
+                        # unset and a class-pair default can still apply to it
                         asset_value = geoms_asset_values[i_g][name]
-                        g_info[name] = default_coefficients[name] if asset_value is None else asset_value
+                        g_info[name] = asset_value
+                        if asset_value is None:
+                            has_unset_override = True
+                # Keep unpatched geoms carrying the material's coefficient apart from those reset to None during fusion
+                if has_unset_override:
+                    material_value = getattr(self.spec.material, name)
+                    if material_value is not None:
+                        for i_g in np.flatnonzero(geoms_patch_idx < 0):
+                            cg_infos[i_g][name] = material_value
         super()._resolve_geoms_values(morph, links_path, links_g_infos, resolution)
 
     def _resolve_inertial(

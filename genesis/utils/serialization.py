@@ -452,7 +452,7 @@ def _export_value(value, expect, exported: "Exported"):
     if expect is typing.Any or expect is object:
         return _export_any(value, exported)
     if isinstance(value, type):
-        return {"@type": value.__name__}
+        return {"@type": f"{value.__module__}.{value.__qualname__}"}
     if isinstance(value, np.generic):
         return value.item()
     if isinstance(value, (IntEnum, StrEnum)):
@@ -557,11 +557,17 @@ def _load_value(raw, expect, loaded: list[np.ndarray]):
     if isinstance(expect, type) and issubclass(expect, (IntEnum, StrEnum)):
         return expect[raw]
     if isinstance(raw, dict) and "@type" in raw:
+        matches = set()
         for arg in _accepted_classes(expect):
             if typing.get_origin(arg) is type:
-                cls = _classes_by_name(typing.get_args(arg)[0]).get(raw["@type"])
-                if cls is not None:
-                    return cls
+                classes = [_unwrap_annotation(typing.get_args(arg)[0])]
+                while classes:
+                    cls = classes.pop()
+                    if f"{cls.__module__}.{cls.__qualname__}" == raw["@type"]:
+                        matches.add(cls)
+                    classes.extend(cls.__subclasses__())
+        if len(matches) == 1:
+            return next(iter(matches))
         gs.raise_exception(f"A Genesis file holds the class '{raw['@type']}' where {expect} was declared.")
     if isinstance(raw, dict) and "@class" in raw:
         cls = _classes_by_name(expect).get(raw["@class"])

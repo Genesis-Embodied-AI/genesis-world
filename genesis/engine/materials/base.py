@@ -74,7 +74,7 @@ class Material[EntityT: "Entity"](Options):
         return value
 
     @property
-    def physical_key(self) -> tuple:
+    def _physical_key(self) -> tuple:
         """What identifies the material in a pair: its class and its fields, those of role SIMULATION excluded."""
         cls = type(self)
         return (

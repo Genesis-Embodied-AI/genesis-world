@@ -268,7 +268,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def __init__(self, sim: "Simulator", options: RigidOptions) -> None:
         super().__init__(sim, options)
 
-        self.material_pairs: list[MaterialPairDescription] = []
+        self._material_pairs: list[MaterialPairDescription] = []
+        self._n_contact_groups: int = 1
+        self._has_material_pairs: bool = False
 
         self._enable_collision = options.enable_collision
         self._enable_multi_contact = options.enable_multi_contact
@@ -1113,27 +1115,34 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if self._options.enable_torsional_friction or self._options.enable_rolling_friction:
                 gs.raise_exception("Torsional and rolling friction are not supported yet when requires_grad is True.")
 
+    @property
+    def material_pairs(self) -> tuple[MaterialPairDescription, ...]:
+        """The options set on the contacts between pairs of materials (see 'Scene.set_material_pair')."""
+        return tuple(self._material_pairs)
+
+    @gs.assert_unbuilt
     def set_material_pair(self, pair: MaterialPairDescription) -> None:
         """Set the options of the contacts between two materials (see 'Scene.set_material_pair')."""
-        self.material_pairs = [other for other in self.material_pairs if other.sides_key != pair.sides_key]
-        self.material_pairs.append(pair)
+        self._material_pairs = [other for other in self._material_pairs if other.sides_key != pair.sides_key]
+        self._material_pairs.append(pair)
 
     def _create_data_manager(self):
-        materials_key = {entity.material.physical_key for entity in self._entities}
-        for pair in self.material_pairs:
+        materials_key = {entity.material._physical_key for entity in self._entities}
+        for pair in self._material_pairs:
             for side in (pair.material_a, pair.material_b):
-                if not isinstance(side, type) and side.physical_key not in materials_key:
+                if not isinstance(side, type) and side._physical_key not in materials_key:
                     gs.raise_exception(
                         f"No rigid entity is made of {format_material(side)}, which a material pair sets."
                     )
         geoms = self.geoms
         geoms_contact_group_idx, contact_groups_friction = resolve_material_pairs(
-            self.material_pairs,
+            self._material_pairs,
             [geom.entity.material for geom in geoms],
             [geom.desc.unset_frictions for geom in geoms],
             fields=("friction", "friction_torsional", "friction_rolling"),
         )
-        self.n_contact_groups = len(contact_groups_friction)
+        self._n_contact_groups = len(contact_groups_friction)
+        self._has_material_pairs = bool((contact_groups_friction >= 0.0).any())
 
         # We initialize data even if the solver is not active because the coupler needs arguments like
         # rigid_solver.dyn_state.links, etc. regardless of the solver is active or not.
@@ -3478,11 +3487,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._set_geoms_friction(friction, geoms_idx, "friction")
 
     def set_geoms_friction_torsional(self, friction_torsional, geoms_idx=None):
-        """Set the torsional friction coefficient of the given geoms."""
+        """Set the torsional friction coefficient of the given geoms.
+
+        The contacts whose torsional friction a pair of materials sets keep it (see 'Scene.set_material_pair').
+        """
         self._set_geoms_friction(friction_torsional, geoms_idx, "friction_torsional")
 
     def set_geoms_friction_rolling(self, friction_rolling, geoms_idx=None):
-        """Set the rolling friction coefficient of the given geoms."""
+        """Set the rolling friction coefficient of the given geoms.
+
+        The contacts whose rolling friction a pair of materials sets keep it (see 'Scene.set_material_pair').
+        """
         self._set_geoms_friction(friction_rolling, geoms_idx, "friction_rolling")
 
     @mutates

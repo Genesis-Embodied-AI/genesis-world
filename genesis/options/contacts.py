@@ -1,7 +1,10 @@
 """Options of the contacts between a pair of materials (see 'Scene.set_material_pair')."""
 
-from pydantic import ConfigDict
+from typing import Self
 
+from pydantic import ConfigDict, model_validator
+
+import genesis as gs
 from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
 
 from .options import Options
@@ -29,3 +32,9 @@ class RigidContact(Options):
     friction: FrictionType | None = None
     friction_torsional: FrictionTorsionalType | None = None
     friction_rolling: FrictionRollingType | None = None
+
+    @model_validator(mode="after")
+    def _check_any_field(self) -> Self:
+        if self.friction is None and self.friction_torsional is None and self.friction_rolling is None:
+            gs.raise_exception("gs.options.RigidContact sets no field. Give at least one coefficient.")
+        return self

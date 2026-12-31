@@ -129,6 +129,7 @@ def test_export_and_load(
             pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.Rigid(
+            name="box",
             friction=0.7,
         ),
         surface=gs.surfaces.Default(
@@ -338,7 +339,12 @@ def test_export_and_load(
     )
     kinematic_arm.links[-1].attach_light(light, quat=(0.0, 1.0, 0.0, 0.0))
     scene.register_pre_step_callback(lambda: None)
+
+    class Elastic(gs.materials.Rigid):
+        pass
+
     scene.set_material_pair(box.material, gs.materials.Rigid, gs.options.RigidContact(friction=0.2))
+    scene.set_material_pair(Elastic, gs.materials.Rigid, gs.options.RigidContact(friction=0.3))
     scene.build(n_envs=n_envs)
 
     # Where the driven entity stands before it is driven anywhere, which is the configuration a file carries.

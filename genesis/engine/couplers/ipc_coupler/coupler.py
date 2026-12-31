@@ -321,8 +321,6 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     f"Entity '{entity.name}' sets a density or a friction on selected links or geoms, which the IPC "
                     "coupler does not support. Set it on the material instead."
                 )
-            if self.rigid_solver.material_pairs:
-                gs.raise_exception("The IPC coupler does not support material pairs for the rigid entities it couples.")
 
             # Resolve link filter from material
             link_filter_names = entity.material.coup_links
@@ -342,6 +340,15 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     link: False for link in entity.links if link.name not in allowed
                 }
                 gs.logger.debug(f"Rigid entity {i_e}: IPC collision limited to {allowed}")
+
+        if self.rigid_solver.material_pairs and self._coup_type_by_entity:
+            geoms_group_idx = qd_to_numpy(self.rigid_solver.dyn_info.geoms.contact_group_idx)
+            groups_friction = qd_to_numpy(self.rigid_solver.rigid_info.contact_groups_friction)
+            coupled_groups = np.unique(
+                [geoms_group_idx[geom.idx] for entity in self._coup_type_by_entity for geom in entity.geoms]
+            )
+            if coupled_groups.size > 0 and (groups_friction[np.ix_(coupled_groups, coupled_groups)] >= 0.0).any():
+                gs.raise_exception("The IPC coupler does not support material pairs for the rigid entities it couples.")
 
         # Categorize entities by coupling type
         for entity, coup_type in self._coup_type_by_entity.items():

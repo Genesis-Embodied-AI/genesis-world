@@ -171,6 +171,8 @@ class RigidGeom(BuildableMixin, RBC):
         """
         Set the sliding friction coefficient of this geometry.
 
+        Contacts whose friction is set by a material pair keep that pair value (see ``Scene.set_material_pair``).
+
         Parameters
         ----------
         friction : float | torch.Tensor
@@ -219,7 +221,10 @@ class RigidGeom(BuildableMixin, RBC):
     @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
-        Set the torsional friction coefficient of this geometry (see 'gs.materials.Rigid').
+        Set the torsional friction coefficient of this geometry (see ``gs.materials.Rigid``).
+
+        Contacts whose torsional friction is set by a material pair keep that pair value (see
+        ``Scene.set_material_pair``).
 
         Parameters
         ----------
@@ -231,7 +236,10 @@ class RigidGeom(BuildableMixin, RBC):
     @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
-        Set the rolling friction coefficient of this geometry (see 'gs.materials.Rigid').
+        Set the rolling friction coefficient of this geometry (see ``gs.materials.Rigid``).
+
+        Contacts whose rolling friction is set by a material pair keep that pair value (see
+        ``Scene.set_material_pair``).
 
         Parameters
         ----------

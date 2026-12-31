@@ -231,9 +231,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for solver in self._solvers:
             solver._add_force_field(force_field)
 
+    @gs.assert_unbuilt
     def set_material_pair(self, pair: "MaterialPairDescription") -> None:
         self.rigid_solver.set_material_pair(pair)
-        self.scene._desc.material_pairs = self.rigid_solver.material_pairs
+        self.scene._desc.material_pairs = list(self.rigid_solver.material_pairs)
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:

@@ -42,18 +42,20 @@ class Rigid(Kinematic["RigidEntity"]):
         robots. Default is None.
     friction : float, optional
         Friction coefficient within the rigid solver. If None, a default of 1.0 may be used or parsed from file. A
-        contact takes the largest coefficient of its two geoms, unless a pair of materials sets it (see
+        contact takes the largest coefficient of its two geoms, unless a pair of materials sets it. Pairs of two
+        material classes act as defaults and apply only when both geoms leave the coefficient unset (see
         ``Scene.set_material_pair``).
     friction_torsional : float, optional
         Torsional friction coefficient, resisting relative spin about the contact normal. Expressed in meters, as it
         stands for the effective contact patch radius over which sliding friction acts. Only effective when torsional
-        friction is enabled at the scene level (see 'RigidOptions.enable_torsional_friction'). If None, parsed from
-        file when available (MJCF), otherwise 0.005. Default is None.
+        friction is enabled at the scene level (see ``RigidOptions.enable_torsional_friction``). If None, parsed from
+        file when available (MJCF), otherwise 0.005. Pair overrides follow the same rules as ``friction`` (see
+        ``Scene.set_material_pair``). Default is None.
     friction_rolling : float, optional
         Rolling friction coefficient, resisting rolling about the two contact tangent axes. Expressed in meters, like
         the torsional coefficient. Only effective when rolling friction is enabled at the scene level (see
-        'RigidOptions.enable_rolling_friction'). If None, parsed from file when available (MJCF), otherwise 0.0001.
-        Default is None.
+        ``RigidOptions.enable_rolling_friction``). If None, parsed from file when available (MJCF), otherwise 0.0001.
+        Pair overrides follow the same rules as ``friction`` (see ``Scene.set_material_pair``). Default is None.
     needs_coup : bool, optional
         Whether the material participates in coupling with other solvers. Default is True.
     coup_friction : float, optional

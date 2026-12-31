@@ -585,26 +585,34 @@ def func_set_contact(
     """
     # The sliding, torsional and rolling coefficients. One set by a pair of materials stands for that of both geoms, so
     # that the friction ratios of the geoms scale it as they scale their own.
-    friction_a = qd.Vector(
-        [
-            dyn_info.geoms.friction[i_ga],
-            dyn_info.geoms.friction_torsional[i_ga],
-            dyn_info.geoms.friction_rolling[i_ga],
-        ]
+    ratio_a = dyn_state.geoms.friction_ratio[i_ga, i_b]
+    ratio_b = dyn_state.geoms.friction_ratio[i_gb, i_b]
+    friction_a = (
+        qd.Vector(
+            [
+                dyn_info.geoms.friction[i_ga],
+                dyn_info.geoms.friction_torsional[i_ga],
+                dyn_info.geoms.friction_rolling[i_ga],
+            ]
+        )
+        * ratio_a
     )
-    friction_b = qd.Vector(
-        [
-            dyn_info.geoms.friction[i_gb],
-            dyn_info.geoms.friction_torsional[i_gb],
-            dyn_info.geoms.friction_rolling[i_gb],
-        ]
+    friction_b = (
+        qd.Vector(
+            [
+                dyn_info.geoms.friction[i_gb],
+                dyn_info.geoms.friction_torsional[i_gb],
+                dyn_info.geoms.friction_rolling[i_gb],
+            ]
+        )
+        * ratio_b
     )
-    i_group_a = dyn_info.geoms.contact_group_idx[i_ga]
-    i_group_b = dyn_info.geoms.contact_group_idx[i_gb]
-    friction_pair = rigid_info.contact_groups_friction[i_group_a, i_group_b]
-    friction_a = qd.select(friction_pair >= 0.0, friction_pair, friction_a) * dyn_state.geoms.friction_ratio[i_ga, i_b]
-    friction_b = qd.select(friction_pair >= 0.0, friction_pair, friction_b) * dyn_state.geoms.friction_ratio[i_gb, i_b]
     friction = qd.max(friction_a, friction_b)
+    if rigid_info.has_material_pairs[None]:
+        i_group_a = dyn_info.geoms.contact_group_idx[i_ga]
+        i_group_b = dyn_info.geoms.contact_group_idx[i_gb]
+        friction_pair = rigid_info.contact_groups_friction[i_group_a, i_group_b]
+        friction = qd.select(friction_pair >= 0.0, friction_pair * qd.max(ratio_a, ratio_b), friction)
 
     # Every contact the solver sees is written here, so a non-finite position, normal or penetration is flagged here
     # rather than several stages later as a force gone wrong. Flagged rather than dropped: a missing contact lets
