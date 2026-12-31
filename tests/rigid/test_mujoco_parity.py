@@ -393,9 +393,9 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     check_mujoco_model_consistency(gs_sim, mj_sim, tol=tol)
     init_paired_simulators(gs_sim, mj_sim, qpos=[0.2, 0.1, 0.0, 0.1], qvel=[0.1, -0.1, 0.0, 0.2])
 
-    # Every actuator with a force range saturates: the PD one (kp(100) * 0.3 rad = 30 N.m) at 20 N.m, the general one
-    # (6 N.m) at 3 N.m, and the motor (gear(5) * ctrl(1) = 5 N.m raised to its 6 N.m force floor) past its 4 N.m joint
-    # bound.
+    # The first three actuators hit their force limits: the PD one is cut from 30 N.m (kp(100) * 0.3 rad) to 20 N.m, the
+    # general one from 6 N.m to 3 N.m, and the motor goes from 5 N.m (gear(5) * ctrl(1)) up to its 6 N.m floor, then
+    # down to the 4 N.m joint bound. The geared one has no limit.
     mj_sim.data.ctrl[:] = [0.5, 0.3, 1.0, 0.4]
     entity.control_dofs_position([0.5, 0.3, 0.0, 0.4])
     entity.control_dofs_force(5.0, dofs_idx_local=[2])
