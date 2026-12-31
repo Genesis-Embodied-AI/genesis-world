@@ -735,6 +735,15 @@ def func_ls_state_advance(
             alpha_accepted = 0.0
             improvement = 0.0
         ls.phase = 3
+        # A step fraction below machine epsilon can still change a stiff contact force by O(1). Apply the accepted
+        # step of a pyramidal tree solve and check the new gradient before declaring a stall.
+        if qd.static(
+            not rigid_config.enable_tree_hessian
+            or rigid_config.enable_elliptic_friction
+            or rigid_config.enable_mujoco_compatibility
+        ):
+            if qd.abs(alpha_accepted) < EPS:
+                alpha_accepted = 0.0
         if qd.static(rigid_config.use_convex_tree_cone):
             # A short step can enter a much stiffer region. Return the iterate whose gradient satisfied the test, before
             # the step changes the contact forces.
@@ -767,10 +776,9 @@ def func_exit_decision(
 ):
     """Convergence test of one island from its exit terms (see func_dof_exit_terms) and its last line search.
 
-    A flat gradient or a small accepted decrease stops a convex solve. A dense Newton solve can also stop on a small
-    decrement. A partial solve by conjugate gradient (CG) can underestimate that decrement. Elliptic tree solves check
-    the decrease in the line search. Signorini requires both a flat gradient and a small decrement. CG also returns
-    the Hager-Zhang conjugate coefficient.
+    A partial solve by conjugate gradient (CG) can underestimate the Newton decrement, so only a dense convex solve
+    stops on a small decrement alone. An elliptic tree solve checks for a stall in the line search. Signorini requires
+    both a flat gradient and a small decrement. CG also returns the Hager-Zhang conjugate coefficient.
     """
     improvement = constraint_state.island.ls_improvement[i_island, i_b]
     tol_scaled = inertia * rigid_info.tolerance[None]
@@ -786,7 +794,11 @@ def func_exit_decision(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_mujoco_compatibility
     ):
         # TODO: Remove the MuJoCo compatibility gate once on MuJoCo 3.11, which carries this criterion natively
-        if not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+        if func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+            # A change of active set can cut the step short. Keep iterating if even the lower bound on the primal-dual
+            # gap g^T M^-1 g / 2 exceeds the tolerance, using lambda_max(M) <= trace(M).
+            is_improved = not is_flat and (not is_stalled or 0.5 * terms.grad_sq >= inertia * tol_scaled)
+        else:
             is_improved = is_improved and qd.max(0.5 * descent, 0.0) >= tol_scaled
     cg_beta = gs.qd_float(0.0)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
@@ -981,7 +993,7 @@ def func_search_island(
                             kinks[i] = su.qd_block_min(kinks[i])
             func_ls_state_advance(ls, sums_alphas, kinks, rigid_info, rigid_config)
         # A null step converges the island; otherwise its dofs and rows take the step
-        if qd.abs(ls.alpha_accepted) < rigid_info.EPS[None]:
+        if ls.alpha_accepted == 0.0:
             if tid == 0:
                 constraint_state.island.is_improved[i_island, i_b] = False
         else:
@@ -1574,8 +1586,7 @@ def func_linesearch_islands_coop_per_env(
 
         # The owner records its island's search, a null step converging the island; then the chunk's step is applied
         if ls.phase == 3:
-            if qd.abs(ls.alpha_accepted) < rigid_info.EPS[None]:
-                ls.alpha_accepted = 0.0
+            if ls.alpha_accepted == 0.0:
                 constraint_state.island.is_improved[i_island, i_b] = False
             constraint_state.island.ls_improvement[i_island, i_b] = ls.improvement
         sh_ls.alpha_accepted[tid] = ls.alpha_accepted

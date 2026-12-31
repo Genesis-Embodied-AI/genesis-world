@@ -3121,13 +3121,12 @@ def func_update_gradient_per_island(
     On a tree island this starts the Hessian factor with the link inertias and joint diagonals. The row assembly and
     reverse pass of func_solve_island_trees finish the gradient. A dense island needs the whole gradient here.
     """
-    # The accepted step already updated the contact forces. A stalled line search terminates without using either the
-    # new gradient or the next Newton direction.
+    # Only the MuJoCo compatibility path stops on a small decrease alone, before computing the new gradient
     is_stalled = False
     is_tree = True
     if qd.static(rigid_config.coupled_dense_dofs_max > 0):
         is_tree = func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
-    if qd.static(not rigid_config.enable_signorini_contact and not rigid_config.use_convex_tree_cone):
+    if qd.static(rigid_config.enable_mujoco_compatibility and not rigid_config.enable_signorini_contact):
         if is_tree:
             tol_scaled = island_state.inertia[i_island, i_b] * rigid_info.tolerance[None]
             improvement = constraint_state.island.ls_improvement[i_island, i_b]
