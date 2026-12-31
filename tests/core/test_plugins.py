@@ -4,7 +4,7 @@ import pytest
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.couplers import Coupler
+from genesis.engine.couplers import Coupler, LegacyCoupler
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.utils.misc import tensor_to_array
@@ -91,9 +91,20 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol):
             pos=(0.5, 0.0, 0.5),
         ),
     )
+    pbd_particle = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, -0.5, 0.8),
+        ),
+        material=gs.materials.PBD.Particle(
+            sampler="regular",
+        ),
+    )
     scene.build(n_envs=n_envs)
     verts_pos_init = soft_box.get_verts_pos()
     slipping_verts_pos_init = slipping_box.get_verts_pos()
+    pbd_pos_init = pbd_particle.get_particles_pos()
+    pbd_particle.fix_particles()
     for _ in range(N_STEPS):
         scene.step()
 
@@ -102,6 +113,103 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol):
     slipping_displacement = slipping_box.get_verts_pos() - slipping_verts_pos_init
     assert_allclose(slipping_displacement, ((1.0 - SLIP) * SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
     assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5), tol=tol)
+    assert_allclose(pbd_particle.get_particles_pos(), pbd_pos_init, tol=tol)
+
+    with pytest.raises(gs.GenesisException, match="ConveyorCoupler"):
+        pbd_particle.fix_particles_to_link(rigid_box.base_link_idx)
+
+    pbd_particle.release_particles()
+    for _ in range(N_STEPS):
+        scene.step()
+    fall = 0.5 * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)
+    assert_allclose(pbd_particle.get_particles_pos() - pbd_pos_init, (0.0, 0.0, -fall), tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_legacy_coupler_override(n_envs, plugin_registries, show_viewer, tol):
+    DT = 0.02
+    N_STEPS = 10
+    SHIFT = 0.02
+    LINK_SPEED = 0.5
+
+    @qd.kernel
+    def kernel_shift_free_pbd(shift: float, pos: qd.Tensor, is_free: qd.Tensor):
+        for i_p, i_b in qd.ndrange(*pos.shape):
+            if is_free[i_p, i_b]:
+                pos[i_p, i_b] = pos[i_p, i_b] + qd.Vector([shift, 0.0, 0.0], dt=gs.qd_float)
+
+    class ShiftPBDOptions(gs.options.LegacyCouplerOptions):
+        shift: float = 0.0
+
+    class ShiftPBDCoupler(LegacyCoupler, Coupler[ShiftPBDOptions]):
+        def couple_rigid_pbd(self, i_substep):
+            kernel_shift_free_pbd(
+                self.options.shift,
+                self.pbd_solver.pbd_state.particles_reordered.pos,
+                self.pbd_solver.pbd_state.particles_reordered.is_free,
+            )
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        coupler_options=ShiftPBDOptions(
+            shift=SHIFT,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.25, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.5),
+        ),
+    )
+    # Overlapping fixed box: default rigid-PBD collision would eject 'free_particle', while the override ignores it
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.4, 0.5),
+            fixed=True,
+        ),
+    )
+    free_particle = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, 0.4, 0.5),
+        ),
+        material=gs.materials.PBD.Particle(
+            sampler="regular",
+        ),
+    )
+    attached_particle = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, 0.0, 0.65),
+        ),
+        material=gs.materials.PBD.Particle(
+            sampler="regular",
+        ),
+    )
+    scene.build(n_envs=n_envs)
+
+    box_pos_init = box.get_pos()
+    free_pos_init = free_particle.get_particles_pos()
+    attached_pos_init = attached_particle.get_particles_pos()
+    attached_particle.fix_particles_to_link(box.base_link_idx)
+    box.set_dofs_velocity((0.0, LINK_SPEED, 0.0), dofs_idx_local=[0, 1, 2])
+    for _ in range(N_STEPS):
+        scene.step()
+
+    assert_allclose(free_particle.get_particles_pos() - free_pos_init, (N_STEPS * SHIFT, 0.0, 0.0), tol=tol)
+    assert_allclose(
+        attached_particle.get_particles_pos() - attached_pos_init, (box.get_pos() - box_pos_init)[..., None, :], tol=tol
+    )
 
 
 @pytest.mark.required

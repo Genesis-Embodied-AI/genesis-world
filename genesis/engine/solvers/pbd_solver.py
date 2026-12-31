@@ -486,6 +486,13 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
             Global index of the rigid link.
         particles_idx, envs_idx : see 'fix_particles'.
         """
+        # Local import breaks the cycle with 'legacy_coupler', which imports PBD state and info structs
+        from genesis.engine.couplers.legacy_coupler import LegacyCoupler
+
+        if not isinstance(self._sim.coupler, LegacyCoupler):
+            gs.raise_exception(
+                f"Attaching PBD particles to a rigid link requires LegacyCoupler, got {type(self._sim.coupler).__name__}."
+            )
         _, particles_idx, envs_idx = self._sanitize_io_variables(
             None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
         )
@@ -495,11 +502,14 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
     @mutates(differentiable=False)
     def release_particles(self, particles_idx=None, envs_idx=None):
         """Release some particles fixed in place or to a rigid link, which move freely again (see 'fix_particles')."""
+        from genesis.engine.couplers.legacy_coupler import LegacyCoupler
+
         _, particles_idx, envs_idx = self._sanitize_io_variables(
             None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
         )
         kernel_set_particles_free(particles_idx, envs_idx, is_free=True, pbd_state=self.pbd_state)
-        self._sim.coupler.detach_pbd_particles(particles_idx, envs_idx)
+        if isinstance(self._sim.coupler, LegacyCoupler):
+            self._sim.coupler.detach_pbd_particles(particles_idx, envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

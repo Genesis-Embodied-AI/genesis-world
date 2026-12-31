@@ -267,6 +267,51 @@ def test_cloth_attach_rigid_link(show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_particles_fix_and_release_without_rigid(n_envs, show_viewer, tol):
+    DT = 0.01
+    N_STEPS = 10
+    GRAVITY = 9.81
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.0, -1.0, 1.0),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    particles = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, 0.0, 0.8),
+        ),
+        material=gs.materials.PBD.Particle(
+            sampler="regular",
+        ),
+    )
+    scene.build(n_envs=n_envs)
+
+    init_pos = particles.get_particles_pos()
+    particles.fix_particles()
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(particles.get_particles_pos(), init_pos, tol=tol)
+
+    with pytest.raises(gs.GenesisException, match="rigid-PBD"):
+        particles.fix_particles_to_link(0)
+
+    particles.release_particles()
+    for _ in range(N_STEPS):
+        scene.step()
+    fall = 0.5 * GRAVITY * DT**2 * N_STEPS * (N_STEPS + 1)
+    assert_allclose(particles.get_particles_pos() - init_pos, (0.0, 0.0, -fall), tol=tol)
+
+
+@pytest.mark.required
 def test_force_fields(show_viewer, tol):
     DT, SUBSTEPS, N_STEPS = 1e-2, 2, 10
     scene = gs.Scene(
