@@ -705,6 +705,7 @@ def test_set_sol_params(n_envs, batched, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 def test_contact_solve_overflow(show_viewer):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
