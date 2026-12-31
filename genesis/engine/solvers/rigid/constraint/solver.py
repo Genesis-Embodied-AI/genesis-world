@@ -2338,7 +2338,10 @@ def _func_tree_row_sqrt(
     n_rows = 0
     has_curvature = False
     W = qd.Matrix.zero(gs.qd_float, max_rows, max_rows)
-    if row_stride == 1 or qd.static(not rigid_config.enable_elliptic_friction):
+    is_diagonal = True
+    if qd.static(rigid_config.enable_elliptic_friction):
+        is_diagonal = row_stride == 1
+    if is_diagonal:
         if i_row < nef:
             n_rows = 1
         for j in qd.static(range(1 if rigid_config.enable_elliptic_friction else max_rows)):
@@ -3125,14 +3128,10 @@ def func_solve_island_trees(
                     i_side_free = -1
                     weight = qd.Vector([1.0 for _ in qd.static(range(MAX_ROWS))])
                     if qd.static(is_scaled):
-                        if (
-                            i_t_long >= 0
-                            and not is_fixed
-                            and i_side_long >= 0
-                            and i_row >= nef
-                            and (qd.static(not rigid_config.enable_elliptic_friction) or i_row < ncone)
-                            and has_curvature
-                        ):
+                        is_scaled_row = i_row >= nef
+                        if qd.static(rigid_config.enable_elliptic_friction):
+                            is_scaled_row = row_stride > 1
+                        if i_t_long >= 0 and not is_fixed and i_side_long >= 0 and is_scaled_row and has_curvature:
                             i_side_free = 1 - i_side_long
                             i_d = links_dof_idx[i_side_long]
                             i_l = rigid_info.dofs_link_idx[i_d]
