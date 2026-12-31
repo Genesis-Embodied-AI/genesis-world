@@ -115,14 +115,20 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol):
     assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5), tol=tol)
     assert_allclose(pbd_particle.get_particles_pos(), pbd_pos_init, tol=tol)
 
-    with pytest.raises(gs.GenesisException, match="rigid-PBD"):
-        pbd_particle.fix_particles_to_link(rigid_box.base_link_idx)
+    # PBD link attachment is owned by PBDSolver and works independently of the active coupler
+    rigid_pos_init = rigid_box.get_pos()
+    pbd_particle.fix_particles_to_link(rigid_box.base_link_idx)
+    rigid_box.set_dofs_velocity((0.0, SPEED, 0.0), dofs_idx_local=[0, 1, 2])
+    for _ in range(N_STEPS):
+        scene.step()
+    pbd_pos_attached = pbd_particle.get_particles_pos()
+    assert_allclose(pbd_pos_attached - pbd_pos_init, (rigid_box.get_pos() - rigid_pos_init)[..., None, :], atol=2e-5)
 
     pbd_particle.release_particles()
     for _ in range(N_STEPS):
         scene.step()
     fall = 0.5 * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)
-    assert_allclose(pbd_particle.get_particles_pos() - pbd_pos_init, (0.0, 0.0, -fall), tol=tol)
+    assert_allclose(pbd_particle.get_particles_pos()[..., 2] - pbd_pos_attached[..., 2], -fall, tol=tol)
 
 
 @pytest.mark.required

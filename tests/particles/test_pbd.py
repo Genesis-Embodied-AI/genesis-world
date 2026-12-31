@@ -301,7 +301,7 @@ def test_particles_fix_and_release_without_rigid(n_envs, show_viewer, tol):
         scene.step()
     assert_allclose(particles.get_particles_pos(), init_pos, tol=tol)
 
-    with pytest.raises(gs.GenesisException, match="rigid-PBD"):
+    with pytest.raises(gs.GenesisException, match="active rigid solver"):
         particles.fix_particles_to_link(0)
 
     particles.release_particles()

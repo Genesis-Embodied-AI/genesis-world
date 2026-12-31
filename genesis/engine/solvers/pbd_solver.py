@@ -1,5 +1,5 @@
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
@@ -32,11 +32,14 @@ from genesis.utils.geom import (
     func_hash_sort_particles,
     func_hash_wrap_cell,
     hash_grid_sizes,
+    qd_inv_transform_by_trans_quat,
+    qd_transform_by_trans_quat,
 )
 from genesis.utils.misc import qd_to_torch
 
 from .base_solver import SimulatorInfo, SimulatorState, Solver, func_get_time
 from .particle_solver import ParticlesInfo, ParticlesState, ParticleScopedRenderContext, ParticleSolver
+from .rigid.data import LinksState
 
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
@@ -48,6 +51,8 @@ FIXED_PARTICLE_SIZE_SCALE = 1.5
 EDGES = Size("edges")
 INNER_EDGES = Size("inner_edges")
 ELEMS = Size("elems")
+# The arrays of the particles attached to rigid links, which a scene without rigid bodies leaves out
+LINK_ATTACHMENTS = "link_attachments"
 
 
 class PBDParticles(ParticlesState):
@@ -121,7 +126,8 @@ class PBDState(Data, kind=DataKind.STATE):
     Runtime state of the position-based dynamics (PBD) solver.
 
     The constraints of the topology run on the particles, those of their neighborhood on the copy of the particles
-    sorted by hash grid cell, `particles_reordered`, which the particles take back at the end of the substep.
+    sorted by hash grid cell, `particles_reordered`, which the particles take back at the end of the substep. The
+    particles animated by a rigid link follow the point `attach_local_pos` of the link `attach_link_idx`, -1 for none.
     """
 
     particles: PBDParticles
@@ -129,6 +135,8 @@ class PBDState(Data, kind=DataKind.STATE):
     hash_grid: SpatialHashGrid
     # The error flags of each env, which no kernel of the solver raises (see 'ErrnoMixin.register_errors')
     errno: qd.Tensor = field(int, shape=(ENVS,))
+    attach_link_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS), labels=LINK_ATTACHMENTS)
+    attach_local_pos: qd.Tensor = field((float, 3), shape=(PARTICLES, ENVS), labels=LINK_ATTACHMENTS)
 
 
 class PBDInfo(Data, kind=DataKind.CONSTANT):
@@ -137,8 +145,9 @@ class PBDInfo(Data, kind=DataKind.CONSTANT):
 
     The smoothing kernels of the density and viscosity constraints take the distances between particles divided by
     `dist_scale`, which gives them a support radius of one, and `POLY6_COEF` and `SPIKY_COEF` normalize them.
-    `LAM_EPS` regularizes the Lagrange multiplier of the density constraint, and `S_CORR_DELTA_Q` and `S_CORR_K`
-    shape its artificial pressure.
+    `LAM_EPS` regularizes the Lagrange multiplier of the density constraint, `S_CORR_DELTA_Q` and `S_CORR_K` shape its
+    artificial pressure, and `animate_inv_dt` is the inverse time step the particles attached to rigid links are
+    animated with, clamped to avoid large jerks.
     """
 
     particles: PBDParticlesInfo
@@ -149,6 +158,7 @@ class PBDInfo(Data, kind=DataKind.CONSTANT):
     gravity: qd.Tensor = field((float, 3), shape=(ENVS,), kind=DataKind.INFO)
     substep_dt: qd.Tensor = field(float, shape=())
     substep_dt_sq: qd.Tensor = field(float, shape=())
+    animate_inv_dt: qd.Tensor = field(float, shape=())
     particle_size: qd.Tensor = field(float, shape=())
     dist_scale: qd.Tensor = field(float, shape=())
     POLY6_COEF: qd.Tensor = field(float, shape=())
@@ -210,21 +220,23 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
         self.pbd_state: PBDState | None = None
         self.pbd_info: PBDInfo | None = None
         self.pbd_config: PBDConfig | None = None
-        self._attach_particles_to_link: Callable[[torch.Tensor, torch.Tensor, int], None] | None = None
-        self._detach_particles: Callable[[torch.Tensor, torch.Tensor], None] | None = None
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
         is_unused = not self.is_active
+        has_rigid = self._sim.rigid_solver.is_active
         sizes = dict(envs=self.n_envs_, particles=self._n_particles)
         self.pbd_state = PBDState(
             sizes=dict(sizes, **hash_grid_sizes(math.prod(self._hash_grid_res))),
             values=dict(hash_grid=dict(cell_size=self._hash_grid_cell_size, grid_res=self._hash_grid_res)),
             env_first=False,
-            unused=is_unused,
+            unused=True if is_unused else dict(link_attachments=not has_rigid),
         )
+        if self.is_active and has_rigid:
+            self.pbd_state.attach_link_idx.fill(-1)
+            self.pbd_state.attach_local_pos.fill(0.0)
         self.register_errors(self.pbd_state.errno, {})
         info_values = {}
         if self.is_active:
@@ -234,6 +246,7 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
                 boundary=dict(lower=self.boundary_lower, upper=self.boundary_upper, restitution=0.0),
                 substep_dt=self.substep_dt,
                 substep_dt_sq=self.substep_dt**2,
+                animate_inv_dt=min(1.0 / self.substep_dt, 50.0),
                 particle_size=self._particle_size,
                 dist_scale=self.particle_radius / 0.4,
                 POLY6_COEF=315.0 / (64 * math.pi),
@@ -445,6 +458,8 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
     def substep_post_coupling(self, i_substep: int):
         if self.is_active:
             kernel_copy_from_reordered(self.pbd_state)
+            if self._sim.rigid_solver.is_active:
+                kernel_animate_particles_by_link(self.pbd_state, self._sim.rigid_solver.dyn_state.links, self.pbd_info)
             kernel_solve_boundary_collision(self.pbd_state, self.pbd_info)
 
     @property
@@ -475,15 +490,6 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
         )
         kernel_set_particles_free(particles_idx, envs_idx, is_free=False, pbd_state=self.pbd_state)
 
-    def set_link_attachment(
-        self,
-        attach: Callable[[torch.Tensor, torch.Tensor, int], None],
-        detach: Callable[[torch.Tensor, torch.Tensor], None],
-    ) -> None:
-        """Register the coupler callbacks that attach and detach particles on rigid links."""
-        self._attach_particles_to_link = attach
-        self._detach_particles = detach
-
     @gs.assert_built
     @mutates(differentiable=False)
     def fix_particles_to_link(self, link_idx, particles_idx=None, envs_idx=None):
@@ -497,12 +503,14 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
             Global index of the rigid link.
         particles_idx, envs_idx : see 'fix_particles'.
         """
-        if self._attach_particles_to_link is None:
-            gs.raise_exception("Attaching PBD particles to a rigid link requires active rigid-PBD coupling.")
+        if not self._sim.rigid_solver.is_active:
+            gs.raise_exception("Attaching PBD particles to a rigid link requires an active rigid solver.")
         _, particles_idx, envs_idx = self._sanitize_io_variables(
             None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
         )
-        self._attach_particles_to_link(particles_idx, envs_idx, link_idx)
+        kernel_attach_particles_to_link(
+            particles_idx, envs_idx, link_idx, self.pbd_state, self._sim.rigid_solver.dyn_state.links
+        )
 
     @gs.assert_built
     @mutates(differentiable=False)
@@ -512,8 +520,8 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
             None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
         )
         kernel_set_particles_free(particles_idx, envs_idx, is_free=True, pbd_state=self.pbd_state)
-        if self._detach_particles is not None:
-            self._detach_particles(particles_idx, envs_idx)
+        if self._sim.rigid_solver.is_active:
+            kernel_detach_particles_from_link(particles_idx, envs_idx, self.pbd_state)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -1125,6 +1133,70 @@ def kernel_set_particles_free(
         i_p = particles_idx[i_b_, i_p_]
         i_b = envs_idx[i_b_]
         pbd_state.particles.is_free[i_p, i_b] = is_free
+
+
+@qd.kernel(fastcache=True)
+def kernel_attach_particles_to_link(
+    particles_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    i_l: int,
+    pbd_state: PBDState,
+    links_state: LinksState,
+):
+    """Set some particles in some environments to be animated by a rigid link, keeping their offset to it."""
+    for i_p_, i_b_ in qd.ndrange(
+        particles_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(pbd_state.particles.is_free))
+    ):
+        i_p = particles_idx[i_b_, i_p_]
+        i_b = envs_idx[i_b_]
+        local_pos = qd_inv_transform_by_trans_quat(
+            pbd_state.particles.pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
+        )
+        pbd_state.particles.is_free[i_p, i_b] = False
+        pbd_state.attach_link_idx[i_p, i_b] = i_l
+        pbd_state.attach_local_pos[i_p, i_b] = local_pos
+
+
+@qd.kernel(fastcache=True)
+def kernel_detach_particles_from_link(
+    particles_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), pbd_state: PBDState
+):
+    """Detach some particles from the rigid links animating them."""
+    for i_p_, i_b_ in qd.ndrange(
+        particles_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(pbd_state.attach_link_idx))
+    ):
+        i_p = particles_idx[i_b_, i_p_]
+        i_b = envs_idx[i_b_]
+        pbd_state.attach_link_idx[i_p, i_b] = -1
+        pbd_state.attach_local_pos[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
+
+
+@qd.kernel(fastcache=True)
+def kernel_animate_particles_by_link(pbd_state: PBDState, links_state: LinksState, pbd_info: PBDInfo):
+    """
+    Give every particle animated by a rigid link the velocity that brings it to its target on the link.
+
+    The target moves with the link, whose velocity the particle takes, plus the velocity correcting its position over
+    the substep, at an inverse time step clamped to avoid large jerks. It runs after both the rigid and the PBD solvers
+    updated, so the correction lags one substep behind.
+    """
+    for i_p, i_b in qd.ndrange(*pbd_state.particles.pos.shape, axes=qd.static(eoa(pbd_state.particles.pos))):
+        i_l = -1
+        if pbd_state.particles.is_active[i_p, i_b]:
+            i_l = pbd_state.attach_link_idx[i_p, i_b]
+        if i_l >= 0:
+            target_world_pos = qd_transform_by_trans_quat(
+                pbd_state.attach_local_pos[i_p, i_b],
+                links_state.pos[i_l, i_b],
+                links_state.quat[i_l, i_b],
+            )
+            link_com_in_world = links_state.root_COM[i_l, i_b] + links_state.inertial_pos[i_l, i_b]
+            world_arm = target_world_pos - link_com_in_world
+            target_world_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(world_arm)
+
+            pos_correction = target_world_pos - pbd_state.particles.pos[i_p, i_b]
+            corrective_vel = pos_correction * pbd_info.animate_inv_dt[None]
+            pbd_state.particles.vel[i_p, i_b] = corrective_vel + target_world_vel
 
 
 class PBDScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[PBDSolver]):
