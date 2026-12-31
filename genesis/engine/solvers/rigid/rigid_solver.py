@@ -69,6 +69,7 @@ from genesis.utils.misc import (
     DeprecationError,
     assign_indexed_tensor,
     broadcast_tensor,
+    get_gpu_block_shared_memory_bytes,
     get_gpu_core_count,
     get_gpu_cores_per_unit,
     get_gpu_shared_tile_sizes,
@@ -866,14 +867,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     n_lane_steps = n_lanes * (-(-levels_n_links // n_lanes)).sum() * self.n_envs_
                     enable_level_sweep &= bool(n_lane_steps <= groups_n_links.max() * get_gpu_core_count())
 
-        # A GPU block shares a dense factorization. The tree solve assigns one lane per island and is slower on
-        # shorter chains when the batch cannot fill one 32-thread block per compute unit (see func_solve_islands_trees).
-        # Pyramidal friction needs fewer Newton iterations, so the dense solve stays competitive longer.
+        # A dense factor runs one block per island, the tree factor one lane. On a large GPU the dense factor wins
+        # on short chains when the batch cannot fill one warp per compute unit. A wider coupled system fills a dense
+        # tile sooner, while the tree factor only needs the paths of its active coupling rows.
         n_gpu_units = max(get_gpu_core_count() // get_gpu_cores_per_unit(), 1)
         max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
         chain_dofs_min = 30
+        is_large_batch = self.n_envs_ >= 32 * n_gpu_units
         if gs.backend != gs.cpu and not is_elliptic:
-            chain_dofs_min = 36 if is_fp32 and is_newton and self.n_envs_ >= 32 * n_gpu_units else 60
+            chain_dofs_min = 60
+            if is_fp32 and is_newton and (is_large_batch or self.n_dofs >= 96):
+                chain_dofs_min = 36
         # The backward pass reverses only the dense factorization. The tree Newton solve recomputes constraint forces
         # after the solve (see func_resolve_post), which would overwrite those supplied by a custom coupler.
         enable_tree_factor = (
@@ -890,6 +894,27 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             coupled_dense_dofs_max = 160 if is_elliptic else 240
         # An island holds at most every dof of the scene
         dense_island_dofs_max = min(self.n_dofs, coupled_dense_dofs_max) if enable_tree_hessian else self.n_dofs
+
+        tree_projection_dofs = 0
+        tree_shared_words = 0
+        tree_block_dim = 32
+        if (
+            enable_tree_hessian
+            and enable_cooperative_constraint_kernels
+            and is_fp32
+            and not is_elliptic
+            and not self._enable_mujoco_compatibility
+            and not self._options.noslip_iterations
+        ):
+            # A warp projects an island with at most half as many coupled rows as the tile holds dofs. Round to
+            # whole warps, bounded by twice the largest square tile on the device. Larger islands use the iterative
+            # tree solve. In ndarray mode the same kernel serves different scene sizes.
+            max_dofs = 2 * get_gpu_shared_tile_sizes(2)[-1]
+            n_dofs = max_dofs if is_generic else min(self.n_dofs, max_dofs)
+            tree_projection_dofs = -(-n_dofs // 32) * 32
+            tree_shared_words = get_gpu_block_shared_memory_bytes() // 4
+            if not is_large_batch:
+                tree_block_dim = 8
 
         rigid_config = dict(
             backend=gs.backend,
@@ -911,6 +936,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             sparse_solve=sparse_solve,
             enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse and not enable_tree_hessian,
             enable_tree_factor=enable_tree_factor,
+            tree_projection_dofs=tree_projection_dofs,
+            tree_shared_words=tree_shared_words,
+            tree_block_dim=tree_block_dim,
             coupled_dense_dofs_max=coupled_dense_dofs_max,
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
