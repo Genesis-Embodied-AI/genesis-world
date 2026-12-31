@@ -1087,15 +1087,18 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
 @pytest.mark.required
 @pytest.mark.precision("32")
 @pytest.mark.parametrize(
-    "model_name, contact_resolution",
+    "model_name, friction_cone, contact_resolution, impratio",
     [
-        ("crossed_chains", gs.contact_resolution.convex),
-        ("crossed_chains", gs.contact_resolution.signorini),
-        ("forked_chain", gs.contact_resolution.convex),
+        ("crossed_chains", gs.friction_cone.elliptic, gs.contact_resolution.convex, 1000.0),
+        ("crossed_chains", gs.friction_cone.elliptic, gs.contact_resolution.signorini, 1000.0),
+        ("forked_chain", gs.friction_cone.elliptic, gs.contact_resolution.convex, 1000.0),
+        # Increasing impratio also stiffens the normal response of a pyramid
+        ("forked_chain", gs.friction_cone.pyramidal, gs.contact_resolution.convex, 1.0),
+        ("crossed_chains", gs.friction_cone.pyramidal, gs.contact_resolution.convex, 1.0),
     ],
 )
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_chain_impact(xml_path, contact_resolution, show_viewer):
+def test_chain_impact(xml_path, friction_cone, contact_resolution, impratio, show_viewer):
     DT = 0.005
     N_STEPS = 20
     OFFSETS = (0.0, -1e-6, 1e-6, -1e-5, 1e-5)
@@ -1105,9 +1108,9 @@ def test_chain_impact(xml_path, contact_resolution, show_viewer):
             dt=DT,
         ),
         rigid_options=gs.options.RigidOptions(
-            friction_cone=gs.friction_cone.elliptic,
+            friction_cone=friction_cone,
             contact_resolution=contact_resolution,
-            impratio=1000.0,
+            impratio=impratio,
         ),
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -1141,7 +1144,7 @@ def test_chain_impact(xml_path, contact_resolution, show_viewer):
     translations = lower.dofs_idx_local[:3] + upper.dofs_idx_local[:3]
     inertial_force = (mass_mat[:, translations, :] @ chains.get_dofs_acc()[..., None])[..., 0]
     assert (inertial_force[:, 5] > 0.0).all()
-    # Peak imbalance over all FP32 offsets in this interval was 0.42 mN for convex and 11.4 mN for Signorini
+    # Peak imbalance at impact over the FP32 offsets stayed below 0.5 mN for convex and 12 mN for Signorini
     force_tol = 1e-3 if contact_resolution == gs.contact_resolution.convex else 2e-2
     assert_allclose(inertial_force, chains.get_dofs_force(dofs_idx_local=translations), atol=force_tol)
 

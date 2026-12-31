@@ -1764,7 +1764,7 @@ def _build_chain_impact(is_forked):
     world = ET.SubElement(mjcf, "worldbody")
     ET.SubElement(world, "geom", type="plane", size="0 0 1")
     # Either two chains cross or a single free bar lands across the two tips of a fork
-    lower = ("-0.24 -0.075 0.0055", "0.02 0 0", 8 if is_forked else 12)
+    lower = ("-0.44 -0.075 0.0055", "0.02 0 0", 18) if is_forked else ("-0.24 -0.075 0.0055", "0.02 0 0", 12)
     upper = ("-0.075 -0.105 0.0165", "0 0.06 0", 1) if is_forked else ("-0.075 -0.24 0.0165", "0 0.02 0", 12)
     for root, offset, n_links in (lower, upper):
         body = world
