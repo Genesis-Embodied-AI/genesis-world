@@ -105,15 +105,21 @@ def func_is_tree_island(
 
 
 @qd.func
-def func_row_island(i_row: int, i_b: int, island_state: IslandState, constraint_state: ConstraintState):
-    """Return the island of a constraint row, -1 for a row whose support holds no dof.
+def func_row_island(
+    i_row: int, i_b: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+):
+    """Return the island of any dof of a constraint row, or -1 if it acts on none.
 
-    A row couples the dofs of a single island, so its island is that of any dof of its support, read from the sparse
-    dof list that every assembly site fills (jac_dofs_idx, see _func_append_relevant_dof in solver.py).
+    A row kept in link space has no entries in the dof list. Either moving link identifies its island.
     """
-    i_island = -1
+    i_d = -1
     if constraint_state.jac_n_dofs[i_row, i_b] > 0:
         i_d = constraint_state.jac_dofs_idx[i_row, 0, i_b]
+    elif qd.static(rigid_config.use_link_contact_rows):
+        links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+        i_d = qd.max(links_dof_idx[0], links_dof_idx[1])
+    i_island = -1
+    if i_d >= 0:
         i_island = island_state.dofs_island_idx[i_d, i_b]
     return i_island
 
@@ -160,7 +166,7 @@ def func_group_rows_by_island_per_env(
         for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
             i_row = i_chunk_ * N_LANES + tid
             if i_row < n_rows:
-                i_island = func_row_island(i_row, i_b, island_state, constraint_state)
+                i_island = func_row_island(i_row, i_b, island_state, constraint_state, rigid_config)
                 constraint_state.island.rows_island_idx[i_row, i_b] = i_island
                 if i_island >= 0:
                     if qd.static(N_LANES > 1):
@@ -224,6 +230,8 @@ def func_group_rows_by_island_per_env(
             if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                 constraint_state.island.is_factor_shifted[i_island, i_b] = False
             if qd.static(rigid_config.enable_tree_hessian):
+                if qd.static(not rigid_config.enable_signorini_contact):
+                    constraint_state.island.ls_improvement[i_island, i_b] = 0.0
                 # The active set changes within the step, so any row that can couple the trees or two links of a tree
                 # calls for the dense factor, in an island small enough (see coupled_dense_dofs_max in RigidConfig).
                 is_tree = True

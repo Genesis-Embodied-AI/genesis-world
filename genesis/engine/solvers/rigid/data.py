@@ -165,19 +165,18 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # func_integrate). It describes the mass matrix, which is scratch, so a checkpoint holds neither.
     is_hibernated_mass_mat_updated: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.SCRATCH, labels=DYNAMICS)
     # Square-root form of the articulated-body algorithm (ABA) of Featherstone, which factors the mass matrix and the
-    # Hessian along the kinematic trees (see func_eliminate_dof in abd/forward_dynamics.py). Each dof stands for the
+    # Hessian along the kinematic trees (see func_eliminate_tree in abd/forward_dynamics.py). Each dof stands for the
     # links whose chain it ends. Every spatial quantity is about the origin of the link of the dof, linear part first,
     # the mass of a link then giving the first three rows of its triangular factor outright.
 
-    # The upper triangular factor R of the inertia R^T R of the links that each dof stands for. The constraint solve
-    # reads it too, for the products with the mass matrix.
-    dofs_inertia_sqrt: qd.Tensor = field((float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # The upper triangular factor of the inertia of a link with its fixed descendants, on its last dof. The leading
+    # block is a scalar times the identity, the upper right block is skew-symmetric, and the last block is upper
+    # triangular. Store their 1 + 3 + 6 entries (see func_load_link_inertia_sqrt).
+    dofs_inertia_sqrt: qd.Tensor = field((float, 10), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     # The upper triangular factor of the articulated-body inertia of each dof: the inertia that its whole subtree
     # opposes to a motion of its link while the dofs further down move freely. The mass matrix and the Hessian are
-    # factored one after the other, through this same scratch.
-    dofs_aba_inertia_sqrt: qd.Tensor = field(
-        (float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR
-    )
+    # factored one after the other, through this same scratch. Store the 21 upper entries row by row.
+    dofs_aba_inertia_sqrt: qd.Tensor = field((float, 21), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     # The articulated-body inertia along the motion of each dof, plus its own diagonal terms: the armature, the implicit
     # damping and, for the Hessian, the rows acting on this dof alone
     dofs_aba_pivot: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
@@ -185,6 +184,8 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # apply, summed from the leaves up (see func_update_gradient_per_island in constraint/solver.py)
     dofs_link_acc: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     dofs_link_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # The force R^T R s of the motion s of a dof at elimination. Neither sweep of a solve needs R itself.
+    dofs_aba_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 
 
 # The counts of the largest entity of the solver, each taken over every entity
@@ -366,8 +367,8 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     n_settled_steps: qd.Tensor = field(int, kind=DataKind.STATE)
     # The forces and torques the other solvers apply the links over a substep, summed exactly whatever their order, slot
     # 6 i_l + i holding the torque then the force components of link i_l. The solvers coupled with the rigid solver
-    # opt it in when the accumulation order must be fixed, and the simulator adds it to the external wrench of the
-    # links at the end of the substep (see kernel_flush_external_wrenches).
+    # opt it in when the accumulation order must be fixed, and add it to the external wrench of the links within the
+    # same substep (see 'kernel_flush_external_wrenches').
     cfrc_external_sums: ExactSums = field(opt_in=True, kind=DataKind.SCRATCH, labels=DYNAMICS)
     # Orientation and angular velocity of each link at the start of the last substep (the instant acc_lin and cacc_ang
     # describe). Opted in only when an IMU sensor is attached or a link carries a non-zero pose offset so transporting
@@ -546,6 +547,8 @@ CONTACTS = Size("contacts")
 # The arrays of the islands and of the constraint state the cooperative kernels read, one env per block, which they
 # read from consecutive addresses once stored environment-first
 COOPERATIVE = "cooperative"
+# The tree sweeps and the CPU skyline reorder both visit the trees of each island
+TREE_LIST = "tree_list"
 # The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_trees_sort_idx)
 RCM = "rcm"
 
@@ -584,9 +587,9 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # First dof of an island whose dof list holds consecutive dofs in ascending order, -1 otherwise (see func_list_item
     # in abd/misc.py).
     dof_range_start: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
-    # The trees of each island in ascending order, for the CPU skyline reorder (see rcm_trees_sort_idx)
-    tree_slices: IslandSlices = field(labels=RCM)
-    trees_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=RCM)
+    # The trees of each island in the same order as its dof list, including after the CPU skyline reorder.
+    tree_slices: IslandSlices = field(labels=TREE_LIST)
+    trees_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=TREE_LIST)
     # is_hibernated marks an island whose every link is asleep. hibernated_next_link_idx chains the links of a sleeping
     # component, which the partition build re-unions before labeling, so the component stays one island across steps
     # although its links generate no live contacts.
@@ -679,11 +682,8 @@ class RigidConfig(Config):
     # Whether the constraint solver runs the subgroup-cooperative GPU kernels (linesearch refinement, friction rows,
     # mass-matrix assembly) on environment-first arrays (see COOPERATIVE)
     enable_cooperative_constraint_kernels: bool = False
-    # Whether the noslip sweep of an island runs on a block of 32 lanes: its rows are colored so that the rows of a
-    # color touch disjoint mass blocks, and the lanes update the rows of a color in parallel, color after color (see
-    # func_noslip in noslip.py). The visit order differs from the one-thread sweep, and so do the iterates. See its
-    # resolution in the rigid solver.
-    enable_cooperative_noslip: bool = False
+    # A noslip sweep needs the individual Jacobian entries of every contact
+    enable_noslip: bool = False
     # Whether the arrays labeled COOPERATIVE are stored environment-first, under the cooperative constraint
     # kernels, on CPU or under serialized execution. Loops whose order follows the memory order key on it, and the
     # choice of the cooperative algorithms on enable_cooperative_constraint_kernels.
@@ -701,6 +701,16 @@ class RigidConfig(Config):
     has_island_above_tile_cap: bool = False
     # Whether islands wider than island_tile_cap_last factor across SMs in multi-block kernels (see solve_decomposed)
     enable_multiblock_island_factor: bool = False
+
+    @property
+    def enable_cooperative_noslip(self) -> bool:
+        """Whether the noslip sweep runs on one block per island.
+
+        Lanes update the rows of one color in parallel, since they act on disjoint mass blocks. As with the other
+        cooperative kernels, use a block only when there are too few environments to occupy the device with one thread
+        each.
+        """
+        return self.enable_cooperative_constraint_kernels and self.enable_noslip
 
     @property
     def rows_per_contact(self) -> int:
@@ -736,6 +746,35 @@ class RigidConfig(Config):
         RigidInfo), each island choosing its factor at the start of the step (see is_tree in IslandSolve).
         """
         return self.enable_tree_factor and self.solver_type == gs.constraint_solver.Newton
+
+    @property
+    def use_convex_tree_cone(self) -> bool:
+        """Use the step of the preceding line search to bound slip in the elliptic Newton model."""
+        return (
+            self.enable_tree_hessian
+            and self.enable_elliptic_friction
+            and not self.enable_signorini_contact
+            and not self.enable_mujoco_compatibility
+        )
+
+    @property
+    def use_signorini_latch(self) -> bool:
+        """The dense Signorini solver latches pressure. The tree solver uses the current normal force."""
+        return self.enable_signorini_contact and not self.enable_tree_hessian
+
+    @property
+    def use_link_contact_rows(self) -> bool:
+        """Whether to leave the contact Jacobian in link space.
+
+        The tree solve can project the relative velocity of the links directly at the contact point. A dense fallback, a
+        noslip sweep or a comparison to MuJoCo still needs the individual entries.
+        """
+        return (
+            self.enable_tree_hessian
+            and self.coupled_dense_dofs_max == 0
+            and not self.enable_noslip
+            and not self.enable_mujoco_compatibility
+        )
 
     @property
     def has_per_env_solve_seed(self) -> bool:

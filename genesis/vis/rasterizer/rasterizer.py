@@ -1,9 +1,12 @@
+from typing import ClassVar
+
 import numpy as np
 import OpenGL
 
 import genesis as gs
-from genesis.repr_base import RBC
-from genesis.utils.misc import BuildableMixin
+from genesis.options.renderers import Rasterizer as RasterizerOptions
+from genesis.vis.base_renderer import CameraImages
+from genesis.vis.base_renderer import Renderer as BaseRenderer
 from genesis.vis.camera import Camera
 
 from .camera import FisheyeCamera, PerspectiveCamera
@@ -11,10 +14,13 @@ from .offscreen import OffscreenRenderer
 from .renderer import Renderer
 
 
-class Rasterizer(BuildableMixin, RBC):
-    def __init__(self, viewer, context):
-        self._viewer = viewer
-        self._context = context
+class Rasterizer(BaseRenderer[RasterizerOptions]):
+    is_batched: ClassVar[bool] = True
+
+    def __init__(self, visualizer, options, vis_options):
+        super().__init__(visualizer, options, vis_options)
+        self._viewer = visualizer.viewer
+        self._context = visualizer.context
         self._camera_nodes = dict()
         self._camera_targets = dict()
         self._offscreen = self._viewer is None
@@ -60,18 +66,23 @@ class Rasterizer(BuildableMixin, RBC):
         del self._camera_targets[camera.uid]
 
     @gs.assert_built
-    def render_camera(
-        self, camera, rgb=True, depth=False, segmentation=False, normal=False, *, split_envs, env_idx=None
-    ):
-        """Render a camera. With 'split_envs', the environments are rendered one by one from the pose the camera
-        holds in each, and stacked; otherwise one image is rendered of the environments laid out side by side. With
-        'env_idx', the index of an environment among the rendered ones, that environment alone is rendered."""
-        # Update camera
+    def render_camera(self, camera, rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False):
+        """Render the requested images of a camera, in the current state of the scene.
+
+        A camera sensor gets one image per rendered environment, from the pose it holds in each. A camera of the scene
+        gets the same, or the image of the environment it is bound to, if it renders them apart (see 'Camera.build'). It
+        gets one image of the environments laid out side by side otherwise.
+        """
+        self._context.update()
         self.update_camera(camera)
 
         rgb_arr, depth_arr, seg_idxc_arr, normal_arr = None, None, None, None
-        debug_view = isinstance(camera, Camera) and camera.debug
-        split_envs = split_envs or env_idx is not None
+        debug_view, split_envs, env_idx = False, True, None
+        if isinstance(camera, Camera):
+            debug_view = camera.debug
+            split_envs = camera._is_split and self._visualizer.scene.n_envs > 0
+            if split_envs and camera.env_idx is not None:
+                env_idx = self._context.rendered_envs_idx.index(camera.env_idx)
         if self._offscreen:
             # Set the context
             self._renderer.make_current()
@@ -148,10 +159,7 @@ class Rasterizer(BuildableMixin, RBC):
             depth_arr = retval[int(rgb)]
         if normal:
             normal_arr = retval[int(rgb + depth)]
-        return rgb_arr, depth_arr, seg_idxc_arr, normal_arr
-
-    def update_scene(self):
-        self._context.update()
+        return CameraImages(rgb_arr, depth_arr, seg_idxc_arr, normal_arr)
 
     def destroy(self):
         for node in self._camera_nodes.values():

@@ -36,11 +36,10 @@ from genesis.engine.states.solvers import ChangeLogCheckpoint, SimulatorCheckpoi
 from genesis.options.recorders import TrajectoryFile
 from genesis.utils import serialization
 from genesis.utils.data import ArrayItem, Config, ConfigItem, DataItem, DataKind, ScalarItem
-from genesis.utils.misc import data_to_array, tensor_to_array
+from genesis.utils.misc import data_to_array, qd_to_numpy, tensor_to_array
 from genesis.utils.tools import Rate
 
 from .file_writers import BaseFileWriter
-from .recorder_manager import register_recording
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene, TrajectorySource
@@ -808,8 +807,7 @@ def save_checkpoint(path: str | os.PathLike, source: "TrajectorySource") -> None
         file.write(_pack_record(LAST_MAGIC, 0, payload))
 
 
-@register_recording(TrajectoryFile)
-class TrajectoryFileWriter(BaseFileWriter):
+class TrajectoryFileWriter(BaseFileWriter[TrajectoryFile]):
     """Write the frames of a scene to a trajectory file (see TrajectoryFile), one chunk at a time.
 
     Each frame captures the state a step starts from, control inputs included, since it is read before the step. The
@@ -1271,7 +1269,7 @@ class TrajectoryFileWriter(BaseFileWriter):
                 if self._is_device_encoded:
                     frame = tensor_to_array(self._staging[(self._i_frame - 1) % 2])
                 steps = frame[field.offset : field.offset + field.nbytes].view(field.dtype).reshape(field.shape)
-                n_frames = self._n_slot_filled - np.array_equal(steps, tensor_to_array(sim.steps))
+                n_frames = self._n_slot_filled - np.array_equal(steps, qd_to_numpy(sim.sim_state.steps))
                 if n_frames > 0:
                     self._frames.put(SlotFrames(self._i_slot, n_frames))
                 else:

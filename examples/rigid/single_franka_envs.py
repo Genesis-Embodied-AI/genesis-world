@@ -7,7 +7,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("-v", "--vis", action="store_true", help="Show visualization GUI")
     parser.add_argument("-g", "--gpu", action="store_true", help="Run on GPU instead of CPU")
-    parser.add_argument("--sep", action="store_true", help="Simulate each environment as a separate island")
+    parser.add_argument("--sep", action="store_true", help="Render each environment apart rather than side by side")
     parser.add_argument("-r", "--record", action="store_true", help="Record the scene to video")
     parser.add_argument("-b", "--num-envs", type=int, default=1, help="Number of parallel environments")
     parser.add_argument("-s", "--steps", type=int, default=100, help="Number of simulation steps")
@@ -24,7 +24,6 @@ def main():
         vis_options=gs.options.VisOptions(
             show_world_frame=True,
             plane_reflection=True,
-            split_envs=args.sep,
             rendered_envs_idx=list(range(args.num_envs)),
         ),
         viewer_options=gs.options.ViewerOptions(
@@ -51,6 +50,7 @@ def main():
         lookat=(0, 0, 0.5),
         fov=30,
         GUI=args.vis,
+        debug=not args.sep,
     )
     scene.build(n_envs=args.num_envs, env_spacing=(0.5, 0.5))
 

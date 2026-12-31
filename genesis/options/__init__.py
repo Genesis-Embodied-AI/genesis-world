@@ -20,8 +20,10 @@ from .solvers import (
     RigidVisOptions,
     SAPCouplerOptions,
     SimOptions,
+    SolverOptions,
     SPHOptions,
 )
+from .viewer_plugins import ViewerPluginOptions
 from .vis import EntityVisOptions, FisheyeLens, ThinLens, ViewerOptions, VisOptions
 
 __all__ = [
@@ -48,11 +50,13 @@ __all__ = [
     "SAPCouplerOptions",
     "SceneOptions",
     "SimOptions",
+    "SolverOptions",
     "SPHOptions",
     "ThinLens",
     "FisheyeLens",
     "Vertex",
     "VGeom",
     "ViewerOptions",
+    "ViewerPluginOptions",
     "VisOptions",
 ]

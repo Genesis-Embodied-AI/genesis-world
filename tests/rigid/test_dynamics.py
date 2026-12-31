@@ -1085,6 +1085,75 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
 
 
 @pytest.mark.required
+@pytest.mark.precision("32")
+@pytest.mark.parametrize(
+    "model_name, contact_resolution",
+    [
+        ("crossed_chains", gs.contact_resolution.convex),
+        ("crossed_chains", gs.contact_resolution.signorini),
+        ("forked_chain", gs.contact_resolution.convex),
+    ],
+)
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_chain_impact(xml_path, contact_resolution, show_viewer):
+    DT = 0.005
+    N_STEPS = 20
+    OFFSETS = (0.0, -1e-6, 1e-6, -1e-5, 1e-5)
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            friction_cone=gs.friction_cone.elliptic,
+            contact_resolution=contact_resolution,
+            impratio=1000.0,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.04, -0.34, 0.235),
+            camera_lookat=(-0.12, -0.105, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    chains = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=len(OFFSETS))
+
+    # A small offset changes which capsules carry the impact on step five
+    qpos = chains.get_qpos()
+    qpos[:, 0] += torch.as_tensor(OFFSETS, dtype=gs.tc_float, device=gs.device)
+    chains.set_qpos(qpos)
+    energy_init = chains.get_total_energy()
+    for _ in range(4):
+        scene.step()
+    mass_mat = chains.get_mass_mat()
+    scene.step()
+
+    # Each free root translates without damping. Its three equations measure the linear momentum balance of its whole
+    # tree even when damping forces dominate at the internal joints.
+    lower, upper = (joint for joint in chains.joints if joint.type == gs.JOINT_TYPE.FREE)
+    translations = lower.dofs_idx_local[:3] + upper.dofs_idx_local[:3]
+    inertial_force = (mass_mat[:, translations, :] @ chains.get_dofs_acc()[..., None])[..., 0]
+    assert (inertial_force[:, 5] > 0.0).all()
+    # Peak imbalance over all FP32 offsets in this interval was 0.42 mN for convex and 11.4 mN for Signorini
+    force_tol = 1e-3 if contact_resolution == gs.contact_resolution.convex else 2e-2
+    assert_allclose(inertial_force, chains.get_dofs_force(dofs_idx_local=translations), atol=force_tol)
+
+    for _ in range(N_STEPS - 5):
+        scene.step()
+    assert (chains.get_total_energy() < energy_init).all()
+    heights = chains.get_links_pos()[..., 1:, 2]
+    # The lowest capsule rests one radius above the floor, within 2% of its radius
+    assert_allclose(heights.amin(dim=-1), 0.005, atol=1e-4)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("model_name", ["long_branched_chain", "wide_tree"])
 def test_mass_mat(xml_path, show_viewer, tol):
     # Create and build the scene
@@ -1151,6 +1220,43 @@ def test_mass_mat(xml_path, show_viewer, tol):
     mass_mat_tree_L, mass_mat_tree_D_inv = tree.get_mass_mat(decompose=True)
     mass_mat_tree_rec = mass_mat_tree_L.T @ torch.diag(1.0 / mass_mat_tree_D_inv) @ mass_mat_tree_L
     assert_allclose(mass_mat_tree_rec, mass_mat_tree, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("model_name", ["long_branched_chain"])
+def test_branched_chain_acceleration(xml_path, show_viewer, tol):
+    # Drive each branch in a separate environment. Only one of the two branches is adjacent to its parent
+    # in the dof order. Both must pass the force back to the trunk and receive its acceleration.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+            integrator=gs.integrator.Euler,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(3.0, -15.0, 6.85),
+            camera_lookat=(0.0, 0.0, 6.85),
+        ),
+        show_viewer=show_viewer,
+    )
+    tree = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=2, env_spacing=(1.0, 1.0))
+    # Condition the mass matrix so even its dense product resolves the acceleration of a single joint.
+    tree.set_dofs_armature(armature=1.0)
+    tree.set_dofs_damping(damping=0.0)
+    acc = torch.zeros_like(tree.get_dofs_velocity())
+    for i in range(2):
+        acc[i, tree.get_joint(name=f"j{i}_30").dofs_idx_local] = 1.0
+    force = (tree.get_mass_mat() @ acc[..., None])[..., 0]
+    tree.control_dofs_force(force)
+    scene.step()
+    assert_allclose(tree.get_dofs_acc(), acc, tol=tol)
 
 
 @pytest.mark.required

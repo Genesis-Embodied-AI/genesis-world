@@ -12,6 +12,7 @@ from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSu
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.solvers.fem_solver import FEMScopedRenderContext
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
@@ -268,7 +269,6 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_mesh, show_view
         plane_size=(1.0, 1.0),
         camera_pos=(0.0, 0.0, 4.0),
         camera_res=(256, 64),
-        split_envs=True,
         show_viewer=show_viewer,
     )
     # An asset giving a color and an emission, out of view, on a surface drawing its color in the emissive map
@@ -380,8 +380,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
     YELLOW = (1.0, 1.0, 0.0)
     MAGENTA = (1.0, 0.0, 1.0)
 
-    # Drawing every environment in one pass needs 'split_envs' off, while the images of each environment apart need it
-    # on, and the option holds for a whole scene. The black and white planes are the references of the colors shown.
+    # The black and white planes are the references of the colors shown
     scene, (screen, tile, lamp, plane_black, plane_white), camera = build_planes_scene(
         (
             gs.surfaces.Emission(
@@ -429,8 +428,8 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
         plane_size=(0.4, 1.0),
         camera_pos=(0.0, 0.75, 4.0),
         camera_res=(128, 128),
-        split_envs=False,
         show_viewer=show_viewer,
+        debug=True,
     )
     # The black and white boxes beside the deformable entities are the references of the colors they show. They come
     # before the deformable entities, whose segmentation indices follow those of every rigid link.
@@ -482,6 +481,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
         lookat=(5.5, 0.75, 0.0),
         res=(128, 128),
         fov=40.0,
+        debug=True,
     )
     scene.build(n_envs=n_envs, env_spacing=(0.0, 1.5))
     (vgeom,) = screen.vgeoms
@@ -590,7 +590,6 @@ def test_surface_metallic_roughness(glossy_quad_mesh, show_viewer):
         plane_size=(1.0, 1.0),
         camera_pos=(0.0, 0.0, 4.0),
         camera_res=(512, 64),
-        split_envs=True,
         show_viewer=show_viewer,
     )
     quad = scene.add_entity(
@@ -679,9 +678,6 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
         rigid_options=gs.options.RigidOptions(
             enable_collision=False,
         ),
-        vis_options=gs.options.VisOptions(
-            split_envs=False,
-        ),
         renderer=renderer,
         show_viewer=False,
         show_FPS=False,
@@ -695,14 +691,8 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             rho=200.0,
         ),
     )
-    cam_debug = scene.add_camera(
-        res=(640, 480),
-        pos=(1.5, 0.5, 1.5),
-        lookat=(0.0, 0.0, 0.5),
-        fov=45,
-        debug=True,
-        GUI=show_viewer,
-    )
+    # The rasterizer draws the environments side by side in the debug cameras alone
+    is_grid = n_envs > 0 and not IS_BATCHRENDER
     cameras = []
     for i in range(max(1 if IS_BATCHRENDER else n_envs, 1)):
         env_idx = None if i < 1 else i
@@ -714,6 +704,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             near=0.05,
             far=100.0,
             env_idx=env_idx,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cam_1 = scene.add_camera(
@@ -724,6 +715,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             near=0.05,
             far=100.0,
             env_idx=env_idx,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cam_2 = scene.add_camera(
@@ -732,9 +724,18 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             env_idx=env_idx,
             near=0.05,
             far=100.0,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cameras += (cam_0, cam_1, cam_2)
+    cam_debug = scene.add_camera(
+        res=(640, 480),
+        pos=(1.5, 0.5, 1.5),
+        lookat=(0.0, 0.0, 0.5),
+        fov=45,
+        debug=True,
+        GUI=show_viewer,
+    )
     if IS_BATCHRENDER:
         scene.add_light(
             pos=(0.0, 0.0, 1.5),
@@ -777,10 +778,6 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
         qvel[:6] = torch.as_tensor(np.random.rand(6), dtype=gs.tc_float, device=gs.device) - 0.5
         robot.set_dofs_velocity(qvel, envs_idx=([i] if n_envs else None))
 
-    # A marker in front of the robot, which the debug camera draws whatever the renderer of the scene, the Rasterizer
-    # rendering it, and the camera sharing its pose leaves out.
-    scene.draw_debug_sphere(pos=(0.3, 0.1, 0.9), radius=0.1, color=(1.0, 0.0, 1.0, 1.0))
-
     # Run a few simulation steps while monitoring the result
     cam_debug.start_recording(save_to_filename=(tmp_path / "video.mp4"))
 
@@ -805,8 +802,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             rgb_all, depth_all, seg_all, normal_all = zip(
                 *(
                     camera.render(rgb=True, depth=True, segmentation=True, colorize_seg=True, normal=True)
-                    for camera in scene._visualizer._cameras
-                    if not camera.debug
+                    for camera in cameras
                 )
             )
             if n_envs > 0:
@@ -868,8 +864,12 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
 
     cam_debug.stop_recording()
 
-    rgb_0, *_ = cam_0.render(rgb=True)
-    for rgb_i, is_marker_drawn in ((rgb_debug, True), (tensor_to_array(rgb_0), False)):
+    # A marker in front of the robot, which the debug cameras draw whatever the renderer of the scene, the Rasterizer
+    # rendering them, and the other cameras leave out.
+    scene.draw_debug_sphere(pos=(0.3, 0.1, 0.9), radius=0.1, color=(1.0, 0.0, 1.0, 1.0))
+    rgb_debug, *_ = cam_debug.render(rgb=True)
+    rgb_0, *_ = cameras[0].render(rgb=True)
+    for rgb_i, is_marker_drawn in ((rgb_debug, True), (tensor_to_array(rgb_0), is_grid)):
         red, green, blue = np.moveaxis(rgb_i, -1, 0)
         assert ((red > 150) & (green < 80) & (blue > 150)).any() == is_marker_drawn
 
@@ -900,8 +900,6 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
         vis_options=gs.options.VisOptions(
             # When env are not separated, their world pos is different, which affects lighting
             shadow=False,
-            # rendered_envs_idx=(0, 1, 2),
-            split_envs=False,
         ),
         renderer=renderer,
         show_viewer=False,
@@ -1040,8 +1038,8 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
         lookat=CAM_LOOKAT_LOCAL,
         res=(500, 500),
         fov=60,
-        spp=512,
         GUI=show_viewer,
+        debug=not IS_BATCHRENDER,
     )
     scene.build(n_envs=3, env_spacing=(2.0, 2.0))
 
@@ -1102,17 +1100,16 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
 def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, renderer_type, renderer):
     # A heterogeneous entity instantiates a different morph variant per environment (a sphere in some envs, the duck
     # mesh in others). Each variant must render only in the environments it is active in - and this must hold across
-    # every supported renderer. The rasterizer composites all environments into a single image (the env_idx == -1
-    # draw-all path), while the Madrona batch renderer returns one image per environment; both must apply the same
-    # per-environment visibility. A homogeneous green box renders alongside to confirm ordinary entities are
-    # unaffected by the masking. The captured snapshot is the ground truth.
+    # every supported renderer. A debug camera of the rasterizer composites all environments into a single image, while
+    # the Madrona batch renderer returns one image per environment; both must apply the same per-environment visibility.
+    # A homogeneous green box renders alongside to confirm ordinary entities are unaffected by the masking. The captured
+    # snapshot is the ground truth.
     CAM_RES = (160, 120)
     IS_BATCHRENDER = renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER)
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             shadow=False,
-            split_envs=False,
         ),
         renderer=renderer,
         show_viewer=show_viewer,
@@ -1148,6 +1145,7 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
         lookat=(0.0, 0.0, 0.2),
         fov=55.0,
         GUI=show_viewer,
+        debug=not IS_BATCHRENDER,
     )
     # The batch renderer has no built-in lighting, so add explicit lights; the rasterizer lights itself.
     if IS_BATCHRENDER:
@@ -1236,6 +1234,11 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
 )
 @pytest.mark.parametrize("segmentation_level", ["entity", "link", "geom"])
 def test_segmentation_map(segmentation_level, is_debug, renderer_type, renderer, show_viewer):
+    # A subclass stating no component leaves its base drawing the FEM entities
+    class EmptyScopedRenderContext(FEMScopedRenderContext):
+        def build(self):
+            pass
+
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             enable_collision=False,  # Disable many physics features to speedup compilation
@@ -1377,7 +1380,6 @@ def test_multi_submesh_fem_render(renderer_type, renderer, show_viewer, png_snap
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=(renderer_type == RENDERER_TYPE.RASTERIZER),
             # RayTracer draws all rendered environments into one scene, so select env 0 alone to avoid superimposing
             # the two unspaced environments.
             rendered_envs_idx=[0] if renderer_type == RENDERER_TYPE.RAYTRACER else None,
@@ -1454,7 +1456,6 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
     SPHERE_RADIUS = 1.0
 
     IS_BATCHRENDER = renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER)
-    BATCH_SHAPE = (N_ENVS,) if N_ENVS > 0 and IS_BATCHRENDER else ()
 
     scene = gs.Scene(
         renderer=renderer,
@@ -1523,14 +1524,14 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
             camera.render(rgb=True, depth=True)
 
     point_cloud, mask = camera_box_1.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     assert_allclose(CAMERA_DIST - point_cloud[:, 2], BOX_HALFSIZE, atol=1e-4)
     assert np.all(-BOX_HALFSIZE <= point_cloud[:, :2].min(axis=0))
     assert np.all(point_cloud[:, :2].max(axis=0) <= BOX_HALFSIZE)
 
     point_cloud, mask = camera_box_2.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     point_cloud = point_cloud @ gu.z_up_to_R(np.array((1.0, 1.0, 1.0)), np.array((0.0, 0.0, 1.0))).T
     point_cloud -= np.array((CAMERA_DIST, CAMERA_DIST, CAMERA_DIST))
@@ -1539,14 +1540,14 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
     assert_allclose(np.linalg.norm(point_cloud, ord=float("inf"), axis=-1), BOX_HALFSIZE, atol=tol)
 
     point_cloud, mask = camera_box_2.render_pointcloud(world_frame=True)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     point_cloud += np.array((0.0, OBJ_OFFSET, 0.0))
     assert_allclose(np.linalg.norm(point_cloud, ord=float("inf"), axis=-1), BOX_HALFSIZE, atol=tol)
 
     # It is not possible to get higher accuracy because of tesselation
     point_cloud, mask = camera_sphere.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     assert_allclose(np.linalg.norm((0.0, 0.0, CAMERA_DIST) - point_cloud, axis=-1), SPHERE_RADIUS, atol=1e-2)
 
@@ -2029,7 +2030,6 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
     rgb_debug, *_ = cam_debug.render(rgb=True)
     assert rgb is not None and rgb_debug is not None
 
-    # With split_envs, renders are batched: (n_rendered_envs, H, W, 3)
     assert rgb.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
     assert rgb_debug.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
 
@@ -2142,12 +2142,8 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
 
     CAM_RES = (128, 128)
 
-    # The sensor renders each environment on its own whatever the setting, which only picks how the scene camera below
-    # renders, so the window keeps the environments side by side
+    # The sensor and the scene camera below render each environment apart, and the window shows them side by side
     scene = gs.Scene(
-        vis_options=gs.options.VisOptions(
-            split_envs=context_mode == "with_scene_camera",
-        ),
         viewer_options=gs.options.ViewerOptions(
             res=CAM_RES,
             run_in_thread=False,
@@ -2292,7 +2288,8 @@ def test_rasterizer_offset_mesh_rotation(renderer, n_envs):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer):
+@pytest.mark.parametrize("n_envs", [0, 1, 2])
+def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show_viewer):
     DT = 0.01
     # One frame every other step, so that a span of N_STEPS resolves 2 frames and the paused span below skips 2
     FPS = 50.0
@@ -2312,7 +2309,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    scene.add_entity(
+    box = scene.add_entity(
         gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.5),
@@ -2323,7 +2320,10 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
         pos=(2.5, 0.0, 1.5),
         lookat=(0.0, 0.0, 0.5),
     )
-    scene.build()
+    scene.build(n_envs=n_envs)
+    # The box stands at a place of its own in each environment, which tells their videos apart
+    if n_envs > 0:
+        box.set_pos([[0.0, 0.3 * i_b, 0.5] for i_b in range(n_envs)])
 
     # Encoding is lossy, so the frames handed to the encoder are intercepted to compare them exactly
     frames_encoded = []
@@ -2340,9 +2340,11 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     with pytest.raises(gs.GenesisException, match="Recording not started"):
         cam.pause_recording()
 
+    # A camera returning one image per environment writes one video for each
+    video_suffixes = [f"_{i_b}" for i_b in range(n_envs)] if n_envs > 0 else [""]
+
     # One frame every 1 / FPS of simulated time, whether or not 'render' is ever called by the user
-    video_path = tmp_path / "paused.mp4"
-    cam.start_recording(save_to_filename=video_path, fps=FPS)
+    cam.start_recording(save_to_filename=tmp_path / "paused.mp4", fps=FPS)
     with pytest.raises(gs.GenesisException, match="Recording already started"):
         cam.start_recording()
     for _ in range(N_STEPS):
@@ -2363,39 +2365,45 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     # Refreshing the visualization after the step is what puts the state that step produced in the video: the last
     # frame is the final state itself, and the one before it is genuinely different
     rgb_final, *_ = cam.render(rgb=True, depth=False, segmentation=False, normal=False)
-    assert_equal(frames_encoded[-1], rgb_final)
-    assert not np.array_equal(frames_encoded[-2], rgb_final)
+    assert rgb_final.shape == (*((n_envs,) if n_envs > 0 else ()), 64, 64, 3)
+    n_videos = len(video_suffixes)
+    frames_prev, frames_final = frames_encoded[-2 * n_videos : -n_videos], frames_encoded[-n_videos:]
+    assert_equal(np.stack(frames_final), rgb_final.reshape((n_videos, 64, 64, 3)))
+    for frame_prev, frame_final in zip(frames_prev, frames_final):
+        assert (frame_prev != frame_final).any()
+    if n_envs > 1:
+        assert (frames_final[0] != frames_final[1]).any()
 
     # The two recorded spans each contribute one frame per cadence, and the paused one contributes none
     steps_per_frame = round(1.0 / (FPS * DT))
-    with av.open(video_path) as container:
-        stream = container.streams.video[0]
-        assert stream.average_rate == FPS
-        assert sum(1 for _ in container.decode(stream)) == 2 * N_STEPS // steps_per_frame
+    for video_suffix in video_suffixes:
+        with av.open(tmp_path / f"paused{video_suffix}.mp4") as container:
+            stream = container.streams.video[0]
+            assert stream.average_rate == FPS
+            assert sum(1 for _ in container.decode(stream)) == 2 * N_STEPS // steps_per_frame
 
     # Recording again writes a separate video, and the framerate may differ from the previous one
-    video_path_fast = tmp_path / "fast.mp4"
-    cam.start_recording(save_to_filename=video_path_fast, fps=2.0 * FPS)
+    cam.start_recording(save_to_filename=tmp_path / "fast.mp4", fps=2.0 * FPS)
     for _ in range(N_STEPS):
         scene.step()
     cam.stop_recording()
 
-    with av.open(video_path_fast) as container:
-        stream = container.streams.video[0]
-        assert stream.average_rate == 2.0 * FPS
-        # Twice the framerate resolves twice as many frames out of the same simulated span, capped at one per step
-        assert sum(1 for _ in container.decode(stream)) == N_STEPS
+    for video_suffix in video_suffixes:
+        with av.open(tmp_path / f"fast{video_suffix}.mp4") as container:
+            stream = container.streams.video[0]
+            assert stream.average_rate == 2.0 * FPS
+            # Twice the framerate resolves twice as many frames out of the same simulated span, capped at one per step
+            assert sum(1 for _ in container.decode(stream)) == N_STEPS
 
     # Steps vetoed by another callback advance no simulated time, so they contribute no frame, and a recording that
     # never gets one leaves no file behind
-    video_path_vetoed = tmp_path / "vetoed.mp4"
-    cam.start_recording(save_to_filename=video_path_vetoed, fps=FPS)
+    cam.start_recording(save_to_filename=tmp_path / "vetoed.mp4", fps=FPS)
     scene.register_pre_step_callback(lambda: True)
     for _ in range(N_STEPS):
         scene.step()
     cam.stop_recording()
 
-    assert not video_path_vetoed.exists()
+    assert not list(tmp_path.glob("vetoed*"))
 
 
 @pytest.mark.required
@@ -2412,7 +2420,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=split_envs,
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
         ),
@@ -2499,6 +2506,7 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
         lookat=(CAM_XY, CAM_XY, 0.0),
         up=(0.0, 1.0, 0.0),
         fov=40.0,
+        debug=not split_envs,
     )
     scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     rgb_init = cam.render()[0]
@@ -2764,6 +2772,7 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
         lookat=(0.0, 0.0, 0.0),
         up=(0.0, 1.0, 0.0),
         fov=40.0,
+        debug=True,
     )
     scene.build(n_envs=3, env_spacing=env_spacing, n_envs_per_row=3)
     bulb.set_color([(0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
@@ -2878,7 +2887,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=True,
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
         ),
@@ -3049,7 +3057,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
 def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=split_envs,
             background_color=(0.0, 0.0, 0.0),
         ),
         viewer_options=gs.options.ViewerOptions(
@@ -3149,6 +3156,7 @@ def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
         pos=(0.0, -1.6, 2.6) if split_envs else (1.8, -2.0, 5.2),
         lookat=(0.0, 0.0, 0.0) if split_envs else (1.8, 0.9, 0.0),
         fov=40.0,
+        debug=not split_envs,
     )
     # Each light shines in one environment alone, besides the bulb and the panel that a second one moves
     envs_light = (bulb, wide_spot, spot, panel, bulb, panel)
@@ -3185,7 +3193,6 @@ def test_area_light_penumbra(renderer, show_viewer):
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=True,
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
         ),
@@ -3314,8 +3321,6 @@ def test_surface_opacity_and_transmission(
             gravity=(0.0, 0.0, 0.0),
         ),
         vis_options=gs.options.VisOptions(
-            # One image per environment, each holding its own pair of boxes
-            split_envs=True,
             # Black leaves each surface worth exactly its own contribution, so the composite below needs no offset
             background_color=(0.0, 0.0, 0.0),
         ),
@@ -3693,7 +3698,6 @@ def test_glass_tint(renderer, show_viewer):
         vis_options=gs.options.VisOptions(
             # The shadow of a transparent surface on the board behind it would darken the board in the composite only
             shadow=False,
-            split_envs=True,
             background_color=(0.0, 0.0, 0.0),
         ),
         viewer_options=gs.options.ViewerOptions(

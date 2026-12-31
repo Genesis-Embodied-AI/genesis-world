@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import genesis as gs
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.material_pair import format_material
+from genesis.engine.solvers import KinematicSolver
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -239,8 +240,8 @@ class InteractiveScene:
         is_debug = scene.sim.render_context.debug
         is_link_frames_shown = scene.visualizer.link_frames
         links_frame_size = [
-            solver.render_context.link_frame_size if solver.is_active else None
-            for solver in (scene.sim.kinematic_solver, scene.sim.rigid_solver)
+            solver.render_context.link_frame_size if solver.is_active and isinstance(solver, KinematicSolver) else None
+            for solver in scene.sim.solvers
         ]
 
         lights_desc = scene.desc.lights
@@ -399,9 +400,7 @@ class InteractiveScene:
                 scene.build(**self._build_kwargs)
                 scene.sim.render_context.set_debug(is_debug)
                 scene.visualizer.set_link_frames(is_link_frames_shown)
-                for solver, link_frame_size in zip(
-                    (scene.sim.kinematic_solver, scene.sim.rigid_solver), links_frame_size
-                ):
+                for solver, link_frame_size in zip(scene.sim.solvers, links_frame_size):
                     if solver.is_active and link_frame_size is not None:
                         solver.render_context.set_link_frame_size(link_frame_size)
             finally:

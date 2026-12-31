@@ -1,7 +1,7 @@
 import functools
 import math
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from enum import auto
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -34,12 +34,14 @@ from genesis.engine.bvh import (
     kernel_build_bvh,
     kernel_build_instances_tree,
 )
-from genesis.engine.solvers.base_solver import ERROR_CODE, CheckpointMixin, ErrnoMixin
+from genesis.engine.solvers.base_solver import ERROR_CODE
 from genesis.engine.solvers.fem_solver import (
     ELEMENTS,
+    FEM_STAGE,
     SURFACE_ELEMENTS,
     VERTICES,
     FEMInfo,
+    FEMSolver,
     FEMState,
     FEMVertexConstraints,
     func_accumulate_vertices,
@@ -70,6 +72,7 @@ from genesis.engine.solvers.rigid.data import (
     VertsInfo,
     VertsState,
 )
+from genesis.engine.solvers.rigid.rigid_solver import RIGID_STAGE, RigidSolver
 from genesis.options.solvers import SAPCouplerOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import (
@@ -84,15 +87,16 @@ from genesis.utils.data import (
     iter_data,
 )
 from genesis.utils.misc import (
-    BatchedMixin,
-    BuildableMixin,
     get_gpu_block_shared_memory_bytes,
     qd_to_numpy,
     tensor_to_array,
 )
 
+from .base_coupler import Coupler
+
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
+    from genesis.engine.solvers.base_solver import Solver
 
 
 class SAP_ERROR_CODE(ERROR_CODE):
@@ -1277,7 +1281,7 @@ def compute_pressure_field(depth: np.ndarray, modulus: float) -> np.ndarray:
     return depth / depth_max * modulus
 
 
-class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
+class SAPCoupler(Coupler[SAPCouplerOptions]):
     """
     This class handles all the coupling between different solvers using the
     Semi-Analytic Primal (SAP) contact solver used in Drake.
@@ -1292,16 +1296,18 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
-    # Whether the coupler supports a scene with `requires_grad` (see 'Solver.is_differentiable')
-    is_differentiable = False
+
+    def resolve_handover(self) -> Mapping[type["Solver"], IntEnum]:
+        # Every FEM vertex is solved from its momentum residual, which the quadratic energy of the models of the
+        # implicit solver makes exact (see grad_ref in kernel_init_sap_solve)
+        return {RigidSolver: RIGID_STAGE.CONSTRAINT_ASSEMBLY, FEMSolver: FEM_STAGE.FREE_SOLVE}
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- Initialization -----------------------------------
     # ------------------------------------------------------------------------------------
 
     def __init__(self, simulator: "Simulator", options: "SAPCouplerOptions") -> None:
-        self.sim = simulator
-        self.options = options
+        super().__init__(simulator, options)
         self.rigid_solver = self.sim.rigid_solver
         self.fem_solver = self.sim.fem_solver
         self._sap_convergence_atol = 0.0 if options.sap_convergence_atol is None else options.sap_convergence_atol
@@ -1809,13 +1815,6 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         )
         self._is_built = True
 
-    def destroy(self) -> None:
-        self._is_built = False
-
-    def reset(self, envs_idx=None):
-        # The state of the coupler, its errors included, is written back by 'set_state', which precedes the restart
-        pass
-
     @property
     def data(self) -> Iterator[DataItem]:
         """Yield every array the coupler holds, under the dotted name a checkpoint uses for it (see 'Solver.data')."""
@@ -1830,7 +1829,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
     # -------------------------------------- Main ----------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def preprocess(self):
+    def preprocess(self, i_substep: int):
         rigid_solver, fem_solver = self.rigid_solver, self.fem_solver
         if self._has_fem_pressure:
             kernel_compute_fem_pressure_grad(fem_solver.fem_state, self.sap_state, fem_solver.fem_info, self.sap_info)
@@ -1889,7 +1888,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             self.sap_state, fem_solver.fem_info, rigid_solver.rigid_info, self.sap_info, self.sap_config, *self.handlers
         )
 
-    def couple(self):
+    def couple(self, i_substep: int):
         # The solve runs at every substep, the environments without constraint leaving it at once (see
         # kernel_init_sap_solve), so that whether anything is in contact never goes back to the host.
         fem_solver, rigid_solver = self.fem_solver, self.rigid_solver

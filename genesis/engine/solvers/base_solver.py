@@ -2,8 +2,8 @@ import dataclasses
 import functools
 import weakref
 from collections.abc import Callable, Iterator, Sequence
-from enum import IntFlag
-from typing import TYPE_CHECKING, ClassVar, overload
+from enum import IntEnum, IntFlag
+from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, overload
 
 import numpy as np
 import torch
@@ -11,7 +11,7 @@ import torch
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.entities.base_entity import Entity
+from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.force_fields import ForceField, ForceFields
 from genesis.engine.state_change import (
     REFRESH_POLICY,
@@ -26,6 +26,7 @@ from genesis.engine.state_change import (
 )
 from genesis.engine.states import SystemCheckpoint
 from genesis.grad.bridge import RolloutGraph, no_grad
+from genesis.options.solvers import SolverOptions
 from genesis.repr_base import RBC
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
@@ -57,13 +58,14 @@ from genesis.utils.misc import (
     read_indexed_tensor,
     sanitize_index,
 )
-
+from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     from genesis.engine.render_context import ScopedRenderContext
     from genesis.engine.simulator import Simulator
-    from genesis.options import Options
 
+
+OptionsT = TypeVar("OptionsT", bound=SolverOptions)
 
 # The bits of an errno: those of an int32 without its sign bit, the flags being int32 kernel literals
 ERRNO_BITS = 31
@@ -94,15 +96,21 @@ class ERROR_CODE(IntFlag):
         return 1 << bit
 
 
-class SimulatorState(Data, kind=DataKind.SCRATCH):
-    """
-    Runtime state of the simulator that the kernels of the solvers read.
+class SimulatorState(Data, kind=DataKind.STATE):
+    """Runtime state of the simulator, which the kernels of the solvers and couplers read."""
 
-    `t` is the time of the substep being run in each environment, in seconds, written at the start of every substep from
-    the steps the environment counted (see 'Simulator.get_time'), since the environments step and reset independently.
-    """
+    # A count of seconds would drift, since rounding errors add up over the steps
+    steps: qd.Tensor = field(int, shape=(ENVS,))
+    """The number of steps each environment has started since its last reset, the one being run included."""
 
-    t: qd.Tensor = field(float, shape=(ENVS,))
+
+class SimulatorInfo(Data, kind=DataKind.CONSTANT):
+    """Constants of the simulator, which the kernels of the solvers and couplers read."""
+
+    n_substeps: qd.Tensor = field(int, shape=())
+    """The number of substeps of a step."""
+    substep_dt: qd.Tensor = field(float, shape=())
+    """The interval of a substep, in seconds."""
 
 
 class TimeBasedMixin:
@@ -125,6 +133,7 @@ class TimeBasedMixin:
         self._substeps = max(1, round(sim.dt / options.dt)) if "dt" in options.model_fields_set else sim.substeps
         self._substep_dt = sim.dt / self._substeps
         self._sim_state: SimulatorState | None = None
+        self._sim_info: SimulatorInfo | None = None
 
     @property
     def substep_dt(self):
@@ -609,9 +618,24 @@ class GravityMixin(BuildableMixin):
 _FORCE_FIELDS_CACHE = OwnedCache()
 
 
-class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
+# The solver class of each class of solver options, as 'Solver.__init_subclass__' records it
+SOLVERS_MAP: Registry[SolverOptions, "Solver"] = Registry()
+
+
+class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, Generic[OptionsT]):
+    """The solver simulating the entities of one kind in a scene.
+
+    A solver class states the class of the options configuring it as its generic argument, such as
+    ``class SPHSolver(ParticleSolver, Solver[SPHOptions])``. The simulator creates the solver registered for each of the
+    solver options of the scene. A scene given a subclass of these options, which another solver class states, is
+    simulated by that solver instead. Declaring such a solver changes nothing in the other scenes.
+    """
+
     # Whether the solver supports a scene with `requires_grad`, which every active solver of such a scene must
     is_differentiable: bool = False
+    # The enumeration of the stages of a substep at which the solver can hand over to the coupler, None if it always
+    # runs its substep whole (see 'Coupler.resolve_handover')
+    stage_cls: ClassVar[type[IntEnum] | None] = None
     # The entity spec class whose entities the solver simulates, which the simulator dispatches on
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
@@ -619,7 +643,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # Argument names of '@mutates' methods holding written item indices (see 'ChangeLog')
     items_args: ClassVar[tuple[str, ...]] = ()
 
-    def __init__(self, sim: "Simulator", options):
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        SOLVERS_MAP.record(cls, Solver)
+
+    def __init__(self, sim: "Simulator", options: OptionsT):
         self._uid = gs.UID()
         self._sim = sim
         self._options = options
@@ -633,6 +661,15 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         # template. Shared via OwnedCache across live solvers and interactive rebuilds.
         self._added_force_fields: list[ForceField] = []
         self._force_fields: ForceFields | None = None
+
+        # The stage of the substep at which the solver hands over to the coupler, None if it runs its substep whole. The
+        # simulator sets it right before the solver builds (see 'Coupler.resolve_handover').
+        self._handover_stage: IntEnum | None = None
+        # Whether the coupler is active, which the simulator sets once it is built (see 'Coupler.is_active')
+        self._is_coupled: bool = False
+        # Raises if the coupler of the scene does not support an entity, before it is created. The simulator sets it to
+        # 'Coupler.check_entity' once it created the coupler.
+        self.check_entity: Callable[[EntityDescription], None] | None = None
 
         # The part of the render context the solver draws, set as it builds
         self.render_context: "ScopedRenderContext | None" = None
@@ -979,7 +1016,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         return self._sim
 
     @property
-    def options(self) -> "Options":
+    def options(self) -> SolverOptions:
         """The options the solver was created with."""
         return self._options
 
@@ -1098,14 +1135,15 @@ def kernel_get_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), i
             values[i_item_] = items_values[i_item]
 
 
+@qd.func
+def func_get_time(i_b: int, i_substep: int, sim_state: SimulatorState, sim_info: SimulatorInfo):
+    """Return the time at the start of the given substep of the step being run in an environment, in seconds."""
+    return ((sim_state.steps[i_b] - 1) * sim_info.n_substeps[None] + i_substep) * sim_info.substep_dt[None]
+
+
 @no_grad
 @qd.kernel(fastcache=True)
-def kernel_set_time(
-    i_substep: int, n_steps: qd.types.ndarray(), sim_state: SimulatorState, n_substeps: int, substep_dt: float
-):
-    """Set the time of the given substep of the step being run in each environment, from the steps it counted.
-
-    `n_substeps` is the number of substeps of a step and `substep_dt` their interval.
-    """
-    for i_b in range(n_steps.shape[0]):
-        sim_state.t[i_b] = ((n_steps[i_b] - 1) * n_substeps + i_substep) * substep_dt
+def kernel_count_step(sim_state: SimulatorState):
+    """Count one more step in every environment."""
+    for i_b in range(sim_state.steps.shape[0]):
+        sim_state.steps[i_b] = sim_state.steps[i_b] + 1

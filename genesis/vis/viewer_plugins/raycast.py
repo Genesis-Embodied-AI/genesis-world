@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 import genesis as gs
+from genesis.options.viewer_plugins import ViewerPluginOptions
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, with_lock
 from genesis.utils.raycast import Ray, RayHit
 from genesis.utils.raycast_qd import (
@@ -134,12 +135,14 @@ class Raycaster:
         return closest_hit
 
 
-class RaycasterViewerPlugin(ViewerPlugin):
+class RaycasterViewerPlugin[OptionsT: ViewerPluginOptions](ViewerPlugin[OptionsT]):
     """
     Base viewer plugins using mouse raycast
 
     Parameters
     ----------
+    options : ViewerPluginOptions | None, optional
+        The options creating the plugin (see `ViewerPlugin`). Default is None.
     use_visual_geom : bool, optional
         Cast against the visual meshes rather than the collision meshes, so picking follows what is drawn on screen and
         reaches entities carrying visual geometry alone. The cost is re-scanning every visual triangle whenever they
@@ -148,8 +151,8 @@ class RaycasterViewerPlugin(ViewerPlugin):
         to the cast. Default is False.
     """
 
-    def __init__(self, use_visual_geom: bool = False) -> None:
-        super().__init__()
+    def __init__(self, options: OptionsT | None = None, *, use_visual_geom: bool = False) -> None:
+        super().__init__(options)
         self.use_visual_geom = use_visual_geom
         self._raycaster: "Raycaster | None" = None
 
