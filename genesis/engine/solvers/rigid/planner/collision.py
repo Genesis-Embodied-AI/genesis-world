@@ -4,6 +4,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.abd.inverse_kinematics import func_forward_kinematics_scratch
+from genesis.engine.solvers.rigid.collider.contact import func_compute_geom_pair_scale
 from genesis.engine.solvers.rigid.collider.data import ColliderState, GJKInfo, GJKState
 from genesis.engine.solvers.rigid.collider.gjk import func_gjk, func_is_sphere_swept_geom
 from genesis.engine.solvers.rigid.collider.mpr import (
@@ -17,7 +18,7 @@ from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynStat
 from genesis.utils.misc import qd_isfinite
 from genesis.utils.sdf import SDFInfo
 
-from .data import PLANNER_FLAG, PlannerEntityInfo, PlannerState, PlannerWorldState
+from .data import PLANNER_FLAG, PlannerEntityInfo, PlannerState, PlannerWorldInfo, PlannerWorldState
 from .world import func_is_outside_world_aabb, func_world_signed_distance, func_world_signed_distance_gradient
 
 
@@ -111,7 +112,7 @@ def func_place_spheres(
         )
     for i_as in range(planner_info.attach.n_spheres[None]):
         if planner_info.attach.spheres_is_active[i_as, i_b]:
-            i_l = planner_info.attach.spheres_link_idx[i_as]
+            i_l = planner_info.attach.spheres_link_idx[i_as, i_b]
             spheres_pos[n_spheres + i_as, i_col] = links_pos[i_l, i_col] + gu.qd_transform_by_quat(
                 planner_info.attach.spheres_pos_local[i_as, i_b], links_quat[i_l, i_col]
             )
@@ -132,14 +133,14 @@ def func_sphere_radius(i_s: int, i_b: int, planner_info: PlannerEntityInfo):
 
 
 @qd.func
-def func_sphere_link(i_s: int, planner_info: PlannerEntityInfo):
+def func_sphere_link(i_s: int, i_b: int, planner_info: PlannerEntityInfo):
     """Return the entity-local link index carrying a proxy sphere."""
     n_spheres = planner_info.n_spheres[None]
     i_l = gs.qd_int(0)
     if i_s < n_spheres:
         i_l = planner_info.spheres.link_idx[i_s]
     else:
-        i_l = planner_info.attach.spheres_link_idx[i_s - n_spheres]
+        i_l = planner_info.attach.spheres_link_idx[i_s - n_spheres, i_b]
     return i_l
 
 
@@ -472,7 +473,7 @@ def func_geom_world_signed_distance(
             else:
                 for i_as in range(planner_info.attach.n_spheres[None]):
                     if planner_info.attach.spheres_is_active[i_as, i_b]:
-                        i_l_a = planner_info.attach.spheres_link_idx[i_as]
+                        i_l_a = planner_info.attach.spheres_link_idx[i_as, i_b]
                         x = links_pos[i_l_a, i_wk] + gu.qd_transform_by_quat(
                             planner_info.attach.spheres_pos_local[i_as, i_b], links_quat[i_l_a, i_wk]
                         )
@@ -593,7 +594,7 @@ def func_exact_clearance(
             i_ag = i_group - n_links
             is_group_active = planner_info.attach.geoms_is_active[i_ag, i_b] != 0
             if is_group_active:
-                i_l = planner_info.attach.geoms_link_idx[i_ag]
+                i_l = planner_info.attach.geoms_link_idx[i_ag, i_b]
                 i_gr_start = n_robot_geoms + i_ag
                 i_gr_end = i_gr_start + 1
 
@@ -1083,7 +1084,7 @@ def func_proxy_collision_cost_or_grad(
                                             sdf_info,
                                             planner_config,
                                         )
-                                        i_l_s = func_sphere_link(i_s, planner_info)
+                                        i_l_s = func_sphere_link(i_s, i_b, planner_info)
                                         grad_x = normal - ramp_dir
                                         scale = w_obs * dhinge
                                         func_chain_gradient(
@@ -1153,8 +1154,8 @@ def func_proxy_collision_cost_or_grad(
                         if qd.static(compute_grad):
                             if dist > EPS:
                                 normal = delta / dist
-                                i_la_s = func_sphere_link(i_sa, planner_info)
-                                i_lb_s = func_sphere_link(i_sb, planner_info)
+                                i_la_s = func_sphere_link(i_sa, i_b, planner_info)
+                                i_lb_s = func_sphere_link(i_sb, i_b, planner_info)
                                 grad_a = normal - ramp_dir
                                 grad_b = ramp_dir - normal
                                 scale = w_self * dhinge
@@ -1499,7 +1500,7 @@ def func_merge_boundary_exclusions(
             i_ag = i_gr - n_robot_geoms
             is_active = planner_info.attach.geoms_is_active[i_ag, i_b] != 0
             if is_active:
-                i_l = planner_info.attach.geoms_link_idx[i_ag]
+                i_l = planner_info.attach.geoms_link_idx[i_ag, i_b]
                 l_pos = planner_state.fk.eval_links_pos[i_l, i_wk]
                 l_quat = planner_state.fk.eval_links_quat[i_l, i_wk]
                 i_g_robot = planner_info.attach.geoms_idx[i_ag]
@@ -2385,6 +2386,7 @@ def kernel_detect_held_contacts(
     gjk_info: GJKInfo,
     mpr_info: MPRInfo,
     support_field_info: SupportFieldInfo,
+    world_info: PlannerWorldInfo,
     planner_info: PlannerEntityInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
@@ -2426,13 +2428,13 @@ def kernel_detect_held_contacts(
                     delta_l = qd.max(qd.max(aabb_min - center_l, center_l - aabb_max), 0.0)
                     if delta_l.norm() - r_l < contact_tol:
                         for i_gr in range(i_gr_start, i_gr_end):
+                            i_g_robot = planner_info.geoms.geoms_idx[i_gr]
                             center_g = l_pos + gu.qd_transform_by_quat(
                                 planner_info.geoms.bound_center_local[i_gr], l_quat
                             )
                             r_g = planner_info.geoms.bound_radius[i_gr]
                             delta_g = qd.max(qd.max(aabb_min - center_g, center_g - aabb_max), 0.0)
-                            if delta_g.norm() - r_g < contact_tol:
-                                i_g_robot = planner_info.geoms.geoms_idx[i_gr]
+                            if world_info.geoms_is_convex[i_g_robot] and delta_g.norm() - r_g < contact_tol:
                                 g_pos = dyn_state.geoms.pos[i_g_robot, i_b]
                                 g_quat = dyn_state.geoms.quat[i_g_robot, i_b]
 
@@ -2480,103 +2482,64 @@ def kernel_detect_held_contacts(
                                             normal = diff / diff_norm
                                             has_normal = True
                                 else:
-                                    is_col, mpr_normal, penetration, contact_pos = func_mpr_contact(
-                                        i_g_robot,
-                                        i_g_held,
-                                        i_b_,
-                                        qd.Vector.zero(gs.qd_float, 3),
-                                        g_pos,
-                                        g_quat,
-                                        h_pos,
-                                        h_quat,
-                                        collider_state,
-                                        planner_state.mpr_state,
-                                        dyn_info,
-                                        rigid_info,
-                                        mpr_info,
-                                        support_field_info,
-                                        rigid_config,
-                                        collider_config,
+                                    # Single MPR call site for initial query, contact-centered refinement (recovers
+                                    # shallow side-face normals on elongated shapes grasped near one end), and
+                                    # scale-aware tangency nudge for exact zero-penetration kissing contacts.
+                                    center_a0 = gu.qd_transform_by_trans_quat(
+                                        dyn_info.geoms.center[i_g_robot], g_pos, g_quat
                                     )
-                                    if is_col:
-                                        # For elongated shapes grasped near one end, center-to-center MPR shoots its
-                                        # ray along the long axis instead of the shallow contact face. Re-centering
-                                        # either geom toward the overlap point aligns the ray with the true face normal
-                                        # and yields a strictly smaller penetration depth.
-                                        best_pen = penetration
-                                        best_nx, best_ny, best_nz = mpr_normal[0], mpr_normal[1], mpr_normal[2]
-                                        center_a = gu.qd_transform_by_trans_quat(
-                                            dyn_info.geoms.center[i_g_robot], g_pos, g_quat
-                                        )
-                                        center_b = gu.qd_transform_by_trans_quat(
-                                            dyn_info.geoms.center[i_g_held], h_pos, h_quat
-                                        )
-                                        is_col_b, n_b, pen_b, _pos_b = func_mpr_contact_from_centers(
-                                            i_g_robot,
-                                            i_g_held,
-                                            i_b_,
-                                            center_a,
-                                            0.98 * contact_pos + 0.02 * center_b,
-                                            g_pos,
-                                            g_quat,
-                                            h_pos,
-                                            h_quat,
-                                            collider_state,
-                                            planner_state.mpr_state,
-                                            dyn_info,
-                                            rigid_info,
-                                            mpr_info,
-                                            support_field_info,
-                                            rigid_config,
-                                            collider_config,
-                                        )
-                                        if is_col_b and pen_b < best_pen:
-                                            best_pen = pen_b
-                                            best_nx, best_ny, best_nz = n_b[0], n_b[1], n_b[2]
-                                        is_col_a, n_a, pen_a, _pos_a = func_mpr_contact_from_centers(
-                                            i_g_robot,
-                                            i_g_held,
-                                            i_b_,
-                                            0.98 * contact_pos + 0.02 * center_a,
-                                            center_b,
-                                            g_pos,
-                                            g_quat,
-                                            h_pos,
-                                            h_quat,
-                                            collider_state,
-                                            planner_state.mpr_state,
-                                            dyn_info,
-                                            rigid_info,
-                                            mpr_info,
-                                            support_field_info,
-                                            rigid_config,
-                                            collider_config,
-                                        )
-                                        if is_col_a and pen_a < best_pen:
-                                            best_pen = pen_a
-                                            best_nx, best_ny, best_nz = n_a[0], n_a[1], n_a[2]
-                                        sd = -best_pen
-                                        best_normal = gs.qd_vec3(best_nx, best_ny, best_nz)
-                                        n_norm = best_normal.norm()
-                                        if n_norm > EPS:
-                                            # MPR normal points from geom B to geom A; negate to point robot -> held
-                                            normal = -best_normal / n_norm
-                                            has_normal = True
-                                    else:
-                                        # Exact kissing contact (dist <= col_eps, zero penetration): nudge geom A along
-                                        # (h_pos - g_pos) across the separating hyperplane so MPR recovers the exact
-                                        # surface normal for any convex shape.
-                                        sd = gs.qd_float(0.0)
-                                        diff = h_pos - g_pos
-                                        diff_norm = diff.norm()
-                                        if diff_norm > EPS:
-                                            nudge_pos = g_pos + (1e-4 / diff_norm) * diff
-                                            is_col_nudge, nudge_normal, _pen_nudge, _pos_nudge = func_mpr_contact(
+                                    center_b0 = gu.qd_transform_by_trans_quat(
+                                        dyn_info.geoms.center[i_g_held], h_pos, h_quat
+                                    )
+                                    diff = center_b0 - center_a0
+                                    diff_norm = diff.norm()
+                                    mpr_pos_a = g_pos
+                                    mpr_center_a = center_a0
+                                    mpr_center_b = center_b0
+                                    hit_pos = qd.Vector.zero(gs.qd_float, 3)
+                                    best_pen = gs.qd_float(qd.math.inf)
+                                    best_nx = gs.qd_float(0.0)
+                                    best_ny = gs.qd_float(0.0)
+                                    best_nz = gs.qd_float(0.0)
+                                    has_mpr_hit = False
+                                    is_kissing = False
+                                    is_query_active = True
+
+                                    for i_try in range(3):
+                                        if i_try == 1:
+                                            if has_mpr_hit:
+                                                mpr_center_a = center_a0
+                                                mpr_center_b = 0.98 * hit_pos + 0.02 * center_b0
+                                            elif diff_norm > EPS:
+                                                pair_scale = func_compute_geom_pair_scale(
+                                                    i_g_robot, i_g_held, dyn_info, rigid_info
+                                                )
+                                                mpr_tol = mpr_info.CCD_TOLERANCE[None]
+                                                if qd.static(not rigid_config.enable_mujoco_compatibility):
+                                                    mpr_tol = mpr_tol * pair_scale
+                                                nudge = qd.max(1e-3 * pair_scale, 10.0 * mpr_tol)
+                                                shift = (nudge / diff_norm) * diff
+                                                mpr_pos_a = g_pos + shift
+                                                mpr_center_a = center_a0 + shift
+                                                mpr_center_b = center_b0
+                                                is_kissing = True
+                                            else:
+                                                is_query_active = False
+                                        elif i_try == 2:
+                                            if has_mpr_hit:
+                                                mpr_center_a = 0.98 * hit_pos + 0.02 * center_a0
+                                                mpr_center_b = center_b0
+                                            else:
+                                                is_query_active = False
+
+                                        if is_query_active:
+                                            is_col, mpr_normal, mpr_pen, mpr_pos = func_mpr_contact_from_centers(
                                                 i_g_robot,
                                                 i_g_held,
                                                 i_b_,
-                                                qd.Vector.zero(gs.qd_float, 3),
-                                                nudge_pos,
+                                                mpr_center_a,
+                                                mpr_center_b,
+                                                mpr_pos_a,
                                                 g_quat,
                                                 h_pos,
                                                 h_quat,
@@ -2589,14 +2552,47 @@ def kernel_detect_held_contacts(
                                                 rigid_config,
                                                 collider_config,
                                             )
-                                            if is_col_nudge:
-                                                n_norm = nudge_normal.norm()
-                                                if n_norm > EPS:
-                                                    normal = -nudge_normal / n_norm
-                                                    has_normal = True
-                                            if not has_normal:
-                                                normal = diff / diff_norm
-                                                has_normal = True
+                                            if is_col:
+                                                if i_try == 0:
+                                                    has_mpr_hit = True
+                                                    hit_pos = mpr_pos
+                                                    best_pen = mpr_pen
+                                                    best_nx, best_ny, best_nz = (
+                                                        mpr_normal[0],
+                                                        mpr_normal[1],
+                                                        mpr_normal[2],
+                                                    )
+                                                elif is_kissing:
+                                                    best_pen = gs.qd_float(0.0)
+                                                    best_nx, best_ny, best_nz = (
+                                                        mpr_normal[0],
+                                                        mpr_normal[1],
+                                                        mpr_normal[2],
+                                                    )
+                                                elif mpr_pen < best_pen:
+                                                    best_pen = mpr_pen
+                                                    best_nx, best_ny, best_nz = (
+                                                        mpr_normal[0],
+                                                        mpr_normal[1],
+                                                        mpr_normal[2],
+                                                    )
+
+                                    best_normal = gs.qd_vec3(best_nx, best_ny, best_nz)
+                                    n_norm = best_normal.norm()
+                                    if has_mpr_hit:
+                                        sd = -best_pen
+                                        if n_norm > EPS:
+                                            # MPR normal points from geom B to geom A; negate to point robot -> held
+                                            normal = -best_normal / n_norm
+                                            has_normal = True
+                                    else:
+                                        sd = gs.qd_float(0.0)
+                                        if n_norm > EPS:
+                                            normal = -best_normal / n_norm
+                                            has_normal = True
+                                        elif diff_norm > EPS:
+                                            normal = diff / diff_norm
+                                            has_normal = True
                                 if has_normal and sd < contact_tol and sd < link_min_sd[i_b_, i_h, i_l]:
                                     link_min_sd[i_b_, i_h, i_l] = sd
                                     for i_d in qd.static(range(3)):

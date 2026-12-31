@@ -92,7 +92,8 @@ def _fill_box(geom, n_max_spheres):
         for ny in range(1, n_max_spheres // nx + 1):
             nz = max(1, n_max_spheres // (nx * ny))
             r = 0.5 * np.sqrt((sx / nx) ** 2 + (sy / ny) ** 2 + (sz / nz) ** 2)
-            if r < best_r - 1e-9 or (abs(r - best_r) <= 1e-9 and nx * ny * nz < best_n[0] * best_n[1] * best_n[2]):
+            is_tie = np.isclose(r, best_r, rtol=gs.EPS, atol=0.0)
+            if (r < best_r and not is_tie) or (is_tie and nx * ny * nz < best_n[0] * best_n[1] * best_n[2]):
                 best_r = r
                 best_n = (nx, ny, nz)
     nx, ny, nz = best_n
