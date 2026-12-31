@@ -325,7 +325,7 @@ def test_scene_rebuild():
         ),
         name="duck",
     )
-    duck_spec.select(gs.indices.Geom.at(slice(None))).set_friction(0.9)
+    duck_spec.select(gs.indices.Geom.at(slice(None))).set_material(gs.materials.Rigid(friction=0.9))
     scene.add_entity(spec=duck_spec)
     # A heterogeneous entity must come back from a rebuild with every one of its variants
     scene.add_entity(

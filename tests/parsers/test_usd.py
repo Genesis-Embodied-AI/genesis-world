@@ -566,7 +566,7 @@ def test_collision_filtering(collision_filtering_usd, show_viewer, caplog):
         ),
     )
     stage_spec = gs.entities.Rigid(morph=gs.morphs.USD(file=collision_filtering_usd))
-    stage_spec.select(gs.indices.Link.named("base")).set_friction(1.0)
+    stage_spec.select(gs.indices.Link.named("base")).set_material(gs.materials.Rigid(friction=1.0))
     with pytest.raises(gs.GenesisException, match="selects no part"):
         scene.add_stage(spec=stage_spec)
     scene.build()

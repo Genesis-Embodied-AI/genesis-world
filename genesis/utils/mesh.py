@@ -1826,7 +1826,7 @@ def postprocess_collision_geoms(
         -1 if watertighten is None else int(watertighten),
         coacd_options.model_dump(),
     ]
-    scalar_fields = tuple(name for name in gs.options.Geom.model_fields if name != "material")
+    scalar_fields = ("rho", "density", "friction", "friction_torsional", "friction_rolling", "visualize_contact")
     materials_id = {}
     for g_info in g_infos:
         mesh = g_info["mesh"]
@@ -1841,10 +1841,7 @@ def postprocess_collision_geoms(
             int(g_info.get("contype", 0)),
             int(g_info.get("conaffinity", 0)),
             material_id,
-            *(
-                float("nan") if g_info.get(name) is None else float(g_info[name])
-                for name in (*scalar_fields, "density")
-            ),
+            *(float("nan") if g_info.get(name) is None else float(g_info[name]) for name in scalar_fields),
             np.zeros(0) if sol_params is None else np.ascontiguousarray(sol_params, dtype=np.float64),
             np.ascontiguousarray(g_info.get("pos", gu.zero_pos()), dtype=np.float64),
             np.ascontiguousarray(g_info.get("quat", gu.identity_quat()), dtype=np.float64),
@@ -2163,7 +2160,15 @@ def _postprocess_collision_geoms_impl(
         and len(g_infos) > 1
         and ((not convexify and watertighten is not None) or (not is_authored and must_decompose))
     ):
-        scalar_fields = tuple(name for name in gs.options.Geom.model_fields if name != "material")
+        scalar_fields = (
+            "rho",
+            "density",
+            "friction",
+            "friction_torsional",
+            "friction_rolling",
+            "visualize_contact",
+            "sol_params",
+        )
         fusion_groups: list[list[int]] = []
         for i, g_info in enumerate(g_infos):
             # Join the first existing sub-group with a matching collision group and contact params, else open a new one.
@@ -2182,7 +2187,7 @@ def _postprocess_collision_geoms_impl(
                             # A fused mesh carries one value of each quantity a geom takes from its asset or a
                             # patch (see 'gs.options.Geom'), so geoms differing in any stay separate. A
                             # quantity left unset, or given as None, compares as missing.
-                            for name in (*scalar_fields, "density", "sol_params")
+                            for name in scalar_fields
                         )
                     ):
                         fusion_group.append(i)

@@ -1844,43 +1844,32 @@ class RigidEntityDescription(KinematicEntityDescription):
                 links_path,
                 parts_repr=f"collision geom of {morph}",
             )
-            patches_rank = np.array(
-                [
-                    i_p + (0 if isinstance(patch.selectors[-1], gs.indices.Link) else len(patches))
-                    for i_p, patch in enumerate(patches)
-                ],
-                dtype=gs.np_int,
-            )
-            # Resolve per-geom materials in rank order so a finer str patch renames the finer material in effect
+            patches_rank = [
+                i_p + (0 if isinstance(patch.selectors[-1], gs.indices.Link) else len(patches))
+                for i_p, patch in enumerate(patches)
+            ]
+            # Resolve per-geom materials in rank order so a finer str patch renames the material in effect
             geoms_material = [entity_material] * len(cg_infos)
-            geoms_material_replace_rank = np.full(len(cg_infos), -1, dtype=gs.np_int)
             material_patches = sorted(
                 (
-                    (int(patches_rank[i_p]), patch)
+                    (patches_rank[i_p], patch)
                     for i_p, patch in enumerate(patches)
                     if "material" in patch.options.model_fields_set
                 ),
                 key=lambda item: item[0],
             )
-            if material_patches:
-                for rank, patch in material_patches:
-                    is_selected = resolve_patch_parts(patch, geoms_name, geoms_link_idx_arr, links_path)
-                    mat_value = patch.options.material
-                    for i_g in np.flatnonzero(is_selected):
-                        if mat_value is None:
-                            geoms_material[i_g] = entity_material
-                            geoms_material_replace_rank[i_g] = rank
-                        elif isinstance(mat_value, str):
-                            geoms_material[i_g] = geoms_material[i_g].model_copy(update={"name": mat_value})
-                        else:
-                            geoms_material[i_g] = mat_value
-                            geoms_material_replace_rank[i_g] = rank
-                for g_info, geom_material in zip(cg_infos, geoms_material):
-                    if geom_material != entity_material:
-                        g_info["material"] = geom_material
+            for _, patch in material_patches:
+                is_selected = resolve_patch_parts(patch, geoms_name, geoms_link_idx_arr, links_path)
+                mat_value = patch.options.material
+                for i_g in np.flatnonzero(is_selected):
+                    if mat_value is None:
+                        geoms_material[i_g] = entity_material
+                    elif isinstance(mat_value, str):
+                        geoms_material[i_g] = geoms_material[i_g].model_copy(update={"name": mat_value})
+                    else:
+                        geoms_material[i_g] = mat_value
 
             for i_g, (g_info, geom_material) in enumerate(zip(cg_infos, geoms_material)):
-                r_m = int(geoms_material_replace_rank[i_g])
                 i_vis = int(fields_patch_idx["visualize_contact"][i_g])
                 if i_vis >= 0:
                     vis_value = patches[i_vis].options.visualize_contact
@@ -1889,29 +1878,21 @@ class RigidEntityDescription(KinematicEntityDescription):
                     else:
                         g_info["visualize_contact"] = vis_value
 
-                # Density: explicit rho patch wins at equal or finer rank (or when a finer material leaves rho unset)
-                i_rho = int(fields_patch_idx["rho"][i_g])
-                r_rho = int(patches_rank[i_rho]) if i_rho >= 0 else -1
-                if r_rho >= 0 and (r_rho >= r_m or geom_material.rho is None):
-                    rho_value = patches[i_rho].options.rho
-                    g_info.pop("density", None)
-                    g_info["rho"] = geoms_asset_values[i_g]["rho"] if rho_value is None else rho_value
-                elif geom_material.rho != entity_material.rho:
-                    g_info.pop("density", None)
-                    g_info["rho"] = geoms_asset_values[i_g]["rho"] if geom_material.rho is None else geom_material.rho
-
-                # Friction coefficients: resolved on every geom so geoms carrying different effective values never fuse
-                for name, mat_value in (
-                    ("friction", geom_material.friction),
-                    ("friction_torsional", geom_material.friction_torsional),
-                    ("friction_rolling", geom_material.friction_rolling),
-                ):
-                    i_f = int(fields_patch_idx[name][i_g])
-                    r_f = int(patches_rank[i_f]) if i_f >= 0 else -1
-                    if r_f >= 0 and (r_f >= r_m or mat_value is None):
-                        f_value = getattr(patches[i_f].options, name)
-                        g_info[name] = geoms_asset_values[i_g][name] if f_value is None else f_value
-                    else:
+                if geom_material != entity_material:
+                    g_info["material"] = geom_material
+                    if geom_material.rho != entity_material.rho:
+                        g_info.pop("density", None)
+                        g_info["rho"] = (
+                            geoms_asset_values[i_g]["rho"] if geom_material.rho is None else geom_material.rho
+                        )
+                # Write resolved friction on every geom whenever a material patch is present so geoms carrying
+                # different effective coefficients never fuse
+                if material_patches:
+                    for name, mat_value in (
+                        ("friction", geom_material.friction),
+                        ("friction_torsional", geom_material.friction_torsional),
+                        ("friction_rolling", geom_material.friction_rolling),
+                    ):
                         g_info[name] = geoms_asset_values[i_g][name] if mat_value is None else mat_value
         super()._resolve_geoms_values(morph, links_path, links_g_infos, resolution)
 

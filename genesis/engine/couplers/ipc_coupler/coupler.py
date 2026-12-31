@@ -333,8 +333,8 @@ class IPCCoupler(Coupler[IPCCouplerOptions]):
 
             if entity.spec.patches:
                 gs.raise_exception(
-                    f"Entity '{entity.name}' sets a density or a friction on selected links or geoms, which the IPC "
-                    "coupler does not support. Set it on the material instead."
+                    f"Entity '{entity.name}' sets options on selected links or geoms, which the IPC coupler does not "
+                    "support. Set them on the entity instead."
                 )
 
             # Resolve link filter from material

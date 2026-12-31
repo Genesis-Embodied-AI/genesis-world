@@ -8,9 +8,8 @@ import numpy as np
 from pydantic import ConfigDict, Field, StrictBool, StrictStr, model_validator
 
 import genesis as gs
-from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType, Rigid
+from genesis.engine.materials.rigid import Rigid
 from genesis.repr_base import get_public_name
-from genesis.typing import ValidFloat
 
 from . import indices
 from .options import Options
@@ -50,15 +49,6 @@ class Geom(_FrozenOptions):
         coupling and gravity-compensation fields cannot be set on it. Given as a string, it sets only the material
         ``name`` of the selected geoms without overwriting any other material field. Given as None, the geoms keep the
         entity's material.
-    rho : float | None, optional
-        The density (kg/m^3). It estimates the mass and the inertia of a link the asset states none for, or of every
-        moving link under the 'recompute_inertia' option of the morph. An aligned body is then simulated unaligned.
-    friction : float | None, optional
-        The sliding friction coefficient of the contacts of the geoms (see ``gs.materials.Rigid.friction``).
-    friction_torsional : float | None, optional
-        The torsional friction coefficient (see ``gs.materials.Rigid.friction_torsional``).
-    friction_rolling : float | None, optional
-        The rolling friction coefficient (see ``gs.materials.Rigid.friction_rolling``).
     visualize_contact : bool | None, optional
         Whether the force and the normal of the contacts of the geoms are drawn as arrows, markers that the interactive
         viewer and the debug cameras draw, a contact being drawn when either geom of the pair shows it.
@@ -67,10 +57,6 @@ class Geom(_FrozenOptions):
     """
 
     material: Rigid | Annotated[StrictStr, Field(min_length=1)] | None = None
-    rho: ValidFloat | None = None
-    friction: FrictionType | None = None
-    friction_torsional: FrictionTorsionalType | None = None
-    friction_rolling: FrictionRollingType | None = None
     visualize_contact: StrictBool | None = None
 
     @model_validator(mode="after")
