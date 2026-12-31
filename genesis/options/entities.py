@@ -366,21 +366,25 @@ class _GeomSetters(_PartSelection[SpecT]):
         """Set the fields each option gives explicitly on the selected geoms, a later call overriding an earlier one."""
         return self._set(options)
 
-    def set_rho(self, rho: float) -> Self:
-        """Set the density of the selected collision geoms (see ``gs.options.Geom.rho``)."""
-        return self._set((Geom(rho=rho),))
+    def set_material(self, material: materials.Rigid | str | None) -> Self:
+        """Set the material (or only the material name) of the selected collision geoms (see ``gs.options.Geom``)."""
+        return self._set((Geom(material=material),))
 
-    def set_friction(self, friction: float) -> Self:
-        """Set the sliding friction coefficient of the selected collision geoms (see ``gs.options.Geom.friction``)."""
-        return self._set((Geom(friction=friction),))
+    def set_rho(self, rho: float | None) -> Self:
+        """Set the density of the selected collision geoms (see ``gs.materials.Rigid.rho``)."""
+        return self._set((Geom(material=materials.Rigid(rho=rho)),))
 
-    def set_friction_torsional(self, friction_torsional: float) -> Self:
+    def set_friction(self, friction: float | None) -> Self:
+        """Set the sliding friction coefficient of the selected collision geoms (see ``gs.materials.Rigid.friction``)."""
+        return self._set((Geom(material=materials.Rigid(friction=friction)),))
+
+    def set_friction_torsional(self, friction_torsional: float | None) -> Self:
         """Set the torsional friction coefficient of the selected collision geoms."""
-        return self._set((Geom(friction_torsional=friction_torsional),))
+        return self._set((Geom(material=materials.Rigid(friction_torsional=friction_torsional)),))
 
-    def set_friction_rolling(self, friction_rolling: float) -> Self:
+    def set_friction_rolling(self, friction_rolling: float | None) -> Self:
         """Set the rolling friction coefficient of the selected collision geoms."""
-        return self._set((Geom(friction_rolling=friction_rolling),))
+        return self._set((Geom(material=materials.Rigid(friction_rolling=friction_rolling)),))
 
     def set_visualize_contact(self, visualize_contact: bool) -> Self:
         """Set whether the contacts of the selected collision geoms are drawn as markers (see ``gs.options.Geom``)."""

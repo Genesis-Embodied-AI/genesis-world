@@ -39,6 +39,8 @@ TREES = Size("trees")
 TREES_LEVELS_LINKS = Size("trees_levels_links")
 CHILD_LINKS = Size("child_links")
 VERTS = Size("verts")
+# The groups of geoms whose contacts take the same friction from the pairs of materials (see contact_group_idx)
+CONTACT_GROUPS = Size("contact_groups")
 
 # The arrays of the dynamics, which a kinematic-only solver never reads
 DYNAMICS = "dynamics"
@@ -135,6 +137,9 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # Mask of the (dof, dof) pairs the mass matrix couples: a dof with its ancestors along the kinematic chain and the
     # dofs of its own link, within its mass block.
     mass_parent_mask: qd.Tensor = field(float, shape=(DOFS, DOFS), labels=DYNAMICS)
+    # The sliding, torsional and rolling friction coefficients that the pairs of materials set for the contacts between
+    # two groups of geoms (see contact_group_idx in GeomsInfo), -1 where they leave the coefficients of the geoms
+    contact_groups_friction: qd.Tensor = field((float, 3), shape=(CONTACT_GROUPS, CONTACT_GROUPS), labels=DYNAMICS)
     # Runtime constants
     substep_dt: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
@@ -149,6 +154,7 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     noslip_iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     noslip_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     impratio: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
+    has_material_pairs: qd.Tensor = field(bool, shape=(), labels=DYNAMICS)
     n_equalities: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     hibernation_thresh_vel: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     EPS: qd.Tensor = field(float, shape=())
@@ -405,6 +411,7 @@ class GeomsInfo(Data, kind=DataKind.INFO, shape=(GEOMS,)):
     friction: qd.Tensor = field(float)
     friction_torsional: qd.Tensor = field(float)
     friction_rolling: qd.Tensor = field(float)
+    contact_group_idx: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     sol_params: qd.Tensor = field((float, 7))
     vert_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     vert_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
@@ -833,6 +840,7 @@ class RigidData(Data):
                 equalities=solver.max_equalities_,
                 trees_levels_links=np.count_nonzero(solver._links_tree_root_idx >= 0),
                 child_links=np.count_nonzero(solver._links_parent_idx >= 0),
+                contact_groups=solver._n_contact_groups,
             )
             values.update(
                 substep_dt=solver._substep_dt,
@@ -845,6 +853,7 @@ class RigidData(Data):
                 noslip_iterations=options.noslip_iterations,
                 noslip_tolerance=options.noslip_tolerance,
                 impratio=options.impratio,
+                has_material_pairs=solver._has_material_pairs,
                 n_equalities=solver.n_equalities,
                 hibernation_thresh_vel=solver._hibernation_thresh_vel,
             )

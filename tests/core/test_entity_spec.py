@@ -105,7 +105,7 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     arm_spec.select(gs.indices.Geom.at(1)).set_friction(1.5)
     arm_spec.select(gs.indices.Link.subtree("arm1")).set_friction(0.9).set_friction_rolling(0.003)
     arm_spec.select(gs.indices.Link.subtree("arm1") & gs.indices.Link.named("arm2")).set(
-        gs.options.Geom(rho=2000.0, friction=0.8)
+        gs.options.Geom(material=gs.materials.Rigid(rho=2000.0, friction=0.8))
     )
     arm_spec.select(gs.indices.Link.named("arm1")).set_friction(0.6)
     # Nesting a link selection in another keeps it at the link level, so the later selection of the subtree applies
@@ -138,7 +138,9 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
         ),
     )
     caps = gs.indices.Geom.named("top_cap") | gs.indices.Geom.named("bottom_cap[[]1]")
-    mixed_geoms_spec.select(caps).set(gs.options.Geom(friction_torsional=0.05, friction_rolling=0.002))
+    mixed_geoms_spec.select(caps).set(
+        gs.options.Geom(material=gs.materials.Rigid(friction_torsional=0.05, friction_rolling=0.002))
+    )
     # A nested ordinal counts the geoms of the selection alone, so this selects the second cap
     mixed_geoms_spec.select(caps).select(gs.indices.Geom.at(1)).set_friction_rolling(0.004)
     # With 'per_item', an ordinal under links counts the geoms of each link apart, here the torus and the capsule
@@ -160,11 +162,11 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
             )
         )
     # A density given as None stands for the default density on geoms that still fuse with each other
-    mixed_geoms_spec.select(gs.indices.Link.named("body")).set(gs.options.Geom(rho=None))
+    mixed_geoms_spec.select(gs.indices.Link.named("body")).set_rho(None)
     # A field given as None stands for the value of the asset, overriding the material
-    mixed_geoms_spec.select(gs.indices.Geom.named("bottom_cap[[]1]")).set(gs.options.Geom(friction=None))
-    # The fifth collision geom of the entity is the capsule of the second link
-    mixed_geoms_spec.select(gs.indices.Geom.at(4)).set_friction_rolling(0.001)
+    mixed_geoms_spec.select(gs.indices.Geom.named("bottom_cap[[]1]")).set_friction(None)
+    # The fifth collision geom of the entity is the capsule of the second link; a str renames without overwriting fields
+    mixed_geoms_spec.select(gs.indices.Geom.at(4)).set_friction_rolling(0.001).set_material("capsule_tip")
     mixed_geoms_body = scene.add_entity(spec=mixed_geoms_spec)
     # Geom densities weigh in the mass of an aligned body alone, whose frame stays where its kinematic ghost puts it
     dense_body_spec = gs.entities.Rigid(
@@ -209,7 +211,7 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     )
     box_spec.select(gs.indices.Geom.at(0)).set_friction(2.0).end().select(gs.indices.Geom.at([0])).set_friction(1.0)
     # A density given as None stands for that of the asset, and the box states none, so the default density applies
-    box_spec.select(gs.indices.Geom.at(0)).set(gs.options.Geom(rho=None))
+    box_spec.select(gs.indices.Geom.at(0)).set_rho(None)
     box = scene.add_entity(spec=box_spec)
     # A fixed link estimates its inertia once a moving parent carries it, with the density its geoms resolved to
     fixed_box_spec = gs.entities.Rigid(
@@ -222,7 +224,7 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
             rho=500.0,
         ),
     )
-    fixed_box_spec.select(gs.indices.Geom.at(0)).set(gs.options.Geom(rho=None))
+    fixed_box_spec.select(gs.indices.Geom.at(0)).set_rho(None)
     fixed_box = scene.add_entity(spec=fixed_box_spec)
     fixed_box.attach(box, box.base_link.name, pos=(0.0, 0.0, 0.2))
     box_spec.select(gs.indices.Geom.at(0)).set_friction(3.0)
@@ -236,9 +238,12 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
         ),
     )
     rigid_spec.select(gs.indices.Link.subtree("box_*")).set_friction(1.0)
+    rigid_spec.select(gs.indices.Link.named("box_baselink")).set_material(
+        gs.materials.Rigid(name="steel", friction=0.4)
+    )
     with rigid_spec.select(gs.indices.Link.named("box_baselink")) as box_link:
-        box_link.select(gs.indices.Geom.at([0])).set_rho(1000.0)
-        box_link.select(gs.indices.Geom.at(slice(0, 1))).set_friction_rolling(0.001)
+        box_link.select(gs.indices.Geom.at([0])).set_material("pad").set_rho(1000.0)
+        box_link.select(gs.indices.Geom.at(slice(0, 1))).set_friction_rolling(0.001).set_visualize_contact(True)
     rigid_spec.select(gs.indices.Geom.named("box*") | gs.indices.Geom.named("*")).set_friction(2.0)
     rigid_spec.select(gs.indices.Link.named("box_baselink")).set_surface(
         gs.surfaces.Default(
@@ -290,7 +295,7 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     with pytest.raises(gs.GenesisException, match="got gs.indices.Link"):
         box_spec.select(gs.indices.Geom.at(0)).select(gs.indices.Link.named("box_baselink"))
     with pytest.raises(gs.GenesisException, match="on parts selected with gs.indices.VGeom"):
-        box_spec.select(gs.indices.VGeom.at(0)).set(gs.options.Geom(friction=1.0))
+        box_spec.select(gs.indices.VGeom.at(0)).set(gs.options.Geom(material=gs.materials.Rigid(friction=1.0)))
     with pytest.raises(gs.GenesisException, match="sets no gs.options.Geom"):
         dense_body_ghost.spec.model_copy().select(gs.indices.Link.named("body")).set_friction(1.0)
     # A copy records again, deep or not
@@ -299,6 +304,8 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
         gs.entities.Rigid(morph=())
     with pytest.raises(gs.GenesisException, match="sets no field"):
         box_spec.select(gs.indices.Geom.at(0)).set(gs.options.Geom())
+    with pytest.raises(gs.GenesisException, match="gravity_compensation"):
+        gs.options.Geom(material=gs.materials.Rigid(gravity_compensation=1.0))
     out_of_range_spec = box_spec.model_copy()
     out_of_range_spec.select(gs.indices.Link.named("box_baselink")).select(gs.indices.Geom.at(1)).set_friction(1.0)
     with pytest.raises(gs.GenesisException, match="selects no valid geom among 1"):
@@ -390,6 +397,8 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
             assert_allclose(geom.get_friction(), friction, tol=gs.EPS)
         assert_allclose(geom.get_friction_torsional(), friction_torsional, tol=gs.EPS)
         assert_allclose(geom.get_friction_rolling(), friction_rolling, tol=gs.EPS)
+        if geom.type == gs.GEOM_TYPE.CAPSULE:
+            assert geom.material.name == "capsule_tip"
     # The link surface colors the visual geoms of the body, and the visual geom selection the cap it names over it
     for vgeom in mixed_geoms_body.get_link("body").vgeoms:
         vgeom_color = (0.0, 1.0, 0.0) if vgeom.metadata["name"] == "top_cap" else (1.0, 0.0, 0.0)

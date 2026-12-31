@@ -51,6 +51,7 @@ from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity, EntityDescription
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.material_pair import MaterialPairDescription
     from genesis.engine.scene import Scene
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.options.scene import SceneOptions
@@ -226,8 +227,24 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver._add_force_field(force_field)
 
     @gs.assert_unbuilt
+    def set_material_pair(self, pair: "MaterialPairDescription") -> None:
+        self.rigid_solver.set_material_pair(pair)
+        self.scene._desc.material_pairs = list(self.rigid_solver.material_pairs)
+
+    @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
+        materials_cls_by_name = {}
+        materials = [entity.material for entity in self._entities]
+        materials.extend(geom.material for geom in self.rigid_solver.geoms)
+        for material in materials:
+            if material.name is not None:
+                prev_cls = materials_cls_by_name.setdefault(material.name, type(material))
+                if prev_cls is not type(material):
+                    gs.raise_exception(
+                        f"Material name '{material.name}' is used by both '{prev_cls.__name__}' and "
+                        f"'{type(material).__name__}'. Materials sharing a name must be of the same class."
+                    )
         # On CPU every loop is serialized, parallelization only paying off for n_envs >= number of threads, so it is
         # left to the user to enforce it through the environment variable 'GS_PARA_LEVEL'. On GPU, every loop of a
         # batched scene is parallelized, and only the loops large enough to pay off otherwise.

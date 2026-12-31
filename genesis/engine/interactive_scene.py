@@ -244,6 +244,7 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
+        material_pairs = scene.desc.material_pairs
         n_lights_changed = int(scene._lights.data.is_changed.any(dim=0).sum())
         if n_lights_changed > 0:
             gs.logger.warning(
@@ -365,6 +366,21 @@ class InteractiveScene:
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}
+                materials_name = {
+                    geom.material.name for geom in scene.sim.rigid_solver.geoms if geom.material.name is not None
+                }
+                for pair in material_pairs:
+                    missing = [
+                        repr(side)
+                        for side in (pair.material_a, pair.material_b)
+                        if isinstance(side, str) and side not in materials_name
+                    ]
+                    if not missing:
+                        scene.sim.set_material_pair(pair)
+                    else:
+                        gs.logger.warning(
+                            f"Material pair dropped on rebuild, since no entity uses {', '.join(missing)}."
+                        )
                 for light_desc in lights_desc:
                     attachment = light_desc.attachment
                     if attachment is not None:

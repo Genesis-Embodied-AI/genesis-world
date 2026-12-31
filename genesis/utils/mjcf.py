@@ -767,7 +767,6 @@ def parse_geom(
         "quat": mj_geom.quat,
         "contype": mj_geom.contype[0],
         "conaffinity": mj_geom.conaffinity[0],
-        "group": mj_geom.group[0],
         "data": geom_data,
         "friction": mj_geom.friction[0],
         # MuJoCo only applies torsional friction from condim 4 and rolling friction from condim 6 onward, and the
@@ -783,7 +782,7 @@ def parse_geom(
         g_infos.append({**info, "mesh": mesh})
 
     # Geometries of visual groups (0, 1 or 2) are rendered in accordance with MuJoCo, collision ones included
-    if not is_col or info["group"] in (0, 1, 2):
+    if not is_col or mj_geom.group[0] in (0, 1, 2):
         vmesh = gs.Mesh.from_trimesh(tmesh, scale=scale, surface=surface, metadata=metadata)
         g_infos.append({**info, "vmesh": vmesh, "contype": 0, "conaffinity": 0})
 

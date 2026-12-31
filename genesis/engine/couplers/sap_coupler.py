@@ -1401,6 +1401,15 @@ class SAPCoupler(Coupler[SAPCouplerOptions]):
             is_paired = (pairs_idx >= 0).any(axis=-1)
             rigid_rigid_geoms = [geom for geom, is_geom_paired in zip(volume_geoms, is_paired) if is_geom_paired]
             self._has_rigid_rigid_contact = len(rigid_rigid_geoms) > 0
+            has_rigid_floor_contact = ground_geom_idx >= 0 and any(
+                (geom.contype & self.rigid_solver.geoms[ground_geom_idx].conaffinity) != 0
+                or (self.rigid_solver.geoms[ground_geom_idx].contype & geom.conaffinity) != 0
+                for geom in volume_geoms
+            )
+            if (self._has_rigid_rigid_contact or has_rigid_floor_contact) and self.rigid_solver.material_pairs:
+                gs.raise_exception(
+                    "The SAP coupler does not support material pairs for the contacts of rigid entities."
+                )
             has_tet_contact |= self._has_rigid_rigid_contact
             # The rigid solver leaves its equality constraints to this coupler, unless constraints are disabled. The
             # joint equalities are those of the scene, while the slots of the equalities coupling two links also take

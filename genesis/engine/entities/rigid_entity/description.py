@@ -24,10 +24,11 @@ import trimesh
 import genesis as gs
 from genesis.constants import EQUALITY_TYPE, GEOM_TYPE, JOINT_TYPE
 from genesis.engine.materials.base import Material
+from genesis.engine.materials.rigid import Rigid
 from genesis.engine.mesh import InertialProperties
 from genesis.options.morphs import Morph, Primitive
 from genesis.options.options import Options
-from genesis.options.patches import resolve_patches_fields
+from genesis.options.patches import resolve_patch_parts, resolve_patches_fields
 from genesis.options.surfaces import DynamicVertices, Surface
 from genesis.typing import PositiveVec3FType, PositiveVec3IType
 from genesis.utils import geom as gu, gltf as gltf_utils, mesh as mu, mjcf as mju, terrain as tu, urdf as uu
@@ -66,11 +67,6 @@ PRIMITIVE_GEOM_TYPES = (
     GEOM_TYPE.CAPSULE,
     GEOM_TYPE.BOX,
 )
-
-# Friction coefficients of a geom whose options and asset both leave them unset
-DEFAULT_FRICTION = 1.0
-DEFAULT_FRICTION_TORSIONAL = 0.005
-DEFAULT_FRICTION_ROLLING = 0.0001
 
 
 @dataclass(kw_only=True)
@@ -162,8 +158,8 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     the ones the geom is built with, the material's where it states them and the asset's otherwise. What an asset
     states before any of that is resolved travels as parsed info, which is where the post-processing options live.
 
-    'density' is the density of this geometry alone, which the link inertial is resolved against. It is None where
-    neither the asset nor the material states one, leaving the geom to take the density of its entity.
+    'density', 'friction', 'friction_torsional' and 'friction_rolling' are None where neither the asset, the material
+    nor a selection states one, leaving the geom to take the density of its entity or the solver default friction.
 
     'sdf' describes the grid sampling the signed distance field (SDF) of the geometry, resolved from its mesh, its
     type and its material (see 'SignedDistanceFieldDescription.from_geometry').
@@ -172,13 +168,14 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     type: GEOM_TYPE
     data: np.ndarray | None
     mesh: "gs.Mesh"
+    material: Rigid
     sdf: SignedDistanceFieldDescription
     contype: int
     conaffinity: int
     density: float | None
-    friction: float
-    friction_torsional: float
-    friction_rolling: float
+    friction: float | None
+    friction_torsional: float | None
+    friction_rolling: float | None
     sol_params: np.ndarray
     # What the geoms that post-processing turned into this geom are loaded from (see 'mu.GeomAsset')
     assets: "tuple[mu.GeomAsset, ...]"
@@ -1821,51 +1818,84 @@ class RigidEntityDescription(KinematicEntityDescription):
                     geoms_link_idx.append(i_l)
         # The values the asset states, which a field given as None on a patch stands for, the asset stating a density
         # where a patch sets 'rho'. They are read before the material drops them.
-        asset_names = ["density" if name == "rho" else name for name in gs.options.Geom.model_fields]
-        geoms_asset_values = [{name: g_info.get(name) for name in asset_names} for g_info in cg_infos]
+        scalar_fields = ("rho", "friction", "friction_torsional", "friction_rolling")
+        asset_names = ("density", "friction", "friction_torsional", "friction_rolling")
+        geoms_asset_values = [
+            {name: g_info.get(asset_name) for name, asset_name in zip(scalar_fields, asset_names)}
+            for g_info in cg_infos
+        ]
         # A material value overrides the one each geom of the asset states. Dropping the density up front keeps the
-        # align anchor, its all-or-none source check and the inertia estimate uniform-density. The fields of a geom but
-        # the drawing of its contacts mirror those of the material.
-        for name, asset_name in zip(gs.options.Geom.model_fields, asset_names):
-            if name != "visualize_contact" and getattr(self.spec.material, name) is not None:
+        # align anchor, its all-or-none source check and the inertia estimate uniform-density.
+        entity_material = self.spec.material
+        for name, asset_name in zip(scalar_fields, asset_names):
+            if getattr(entity_material, name) is not None:
                 for link_g_infos in links_g_infos:
                     for g_info in link_g_infos:
                         g_info.pop(asset_name, None)
         patches = [patch for patch in self.spec.patches if isinstance(patch.options, gs.options.Geom)]
         if patches:
+            geoms_name = [g_info["mesh"].metadata.get("name", "") for g_info in cg_infos]
+            geoms_link_idx_arr = np.array(geoms_link_idx, dtype=gs.np_int)
             fields_patch_idx = resolve_patches_fields(
                 patches,
                 gs.options.Geom.model_fields,
-                [g_info["mesh"].metadata.get("name", "") for g_info in cg_infos],
-                np.array(geoms_link_idx, dtype=gs.np_int),
+                geoms_name,
+                geoms_link_idx_arr,
                 links_path,
                 parts_repr=f"collision geom of {morph}",
             )
-            patches_values = [patch.options.model_dump() for patch in patches]
-            default_coefficients = {
-                "friction": DEFAULT_FRICTION,
-                "friction_torsional": DEFAULT_FRICTION_TORSIONAL,
-                "friction_rolling": DEFAULT_FRICTION_ROLLING,
-            }
-            for name, geoms_patch_idx in fields_patch_idx.items():
-                for i_g in np.flatnonzero(geoms_patch_idx >= 0):
-                    value = patches_values[geoms_patch_idx[i_g]][name]
-                    g_info = cg_infos[i_g]
-                    if value is not None:
-                        g_info[name] = value
-                    elif name == "visualize_contact":
-                        # The value of the entity spec (see '_describe_geoms')
-                        g_info.pop(name, None)
-                    elif name == "rho":
-                        # The density of the asset, or else a None standing for the default density of the solver,
-                        # which depends on the link (see '_resolve_inertial'). A density set on a geom stays apart from
-                        # the asset's, since only the inertia estimate reads it.
-                        g_info.pop("density", None)
-                        g_info["rho"] = geoms_asset_values[i_g]["density"]
+            patches_rank = [
+                i_p + (0 if isinstance(patch.selectors[-1], gs.indices.Link) else len(patches))
+                for i_p, patch in enumerate(patches)
+            ]
+            # Resolve per-geom materials in rank order, merging explicitly set fields when keeping the material class
+            geoms_material = [entity_material] * len(cg_infos)
+            material_patches = sorted(
+                (
+                    (patches_rank[i_p], patch)
+                    for i_p, patch in enumerate(patches)
+                    if "material" in patch.options.model_fields_set
+                ),
+                key=lambda item: item[0],
+            )
+            for _, patch in material_patches:
+                is_selected = resolve_patch_parts(patch, geoms_name, geoms_link_idx_arr, links_path)
+                mat_value = patch.options.material
+                for i_g in np.flatnonzero(is_selected):
+                    if mat_value is None:
+                        geoms_material[i_g] = entity_material
+                    elif isinstance(geoms_material[i_g], type(mat_value)):
+                        update = mat_value.model_dump(include=mat_value.model_fields_set)
+                        if update:
+                            geoms_material[i_g] = geoms_material[i_g].model_copy(update=update)
                     else:
-                        # The coefficient of the asset, or the solver default when it states none
-                        asset_value = geoms_asset_values[i_g][name]
-                        g_info[name] = default_coefficients[name] if asset_value is None else asset_value
+                        geoms_material[i_g] = mat_value
+
+            for i_g, (g_info, geom_material) in enumerate(zip(cg_infos, geoms_material)):
+                i_vis = int(fields_patch_idx["visualize_contact"][i_g])
+                if i_vis >= 0:
+                    vis_value = patches[i_vis].options.visualize_contact
+                    if vis_value is None:
+                        g_info.pop("visualize_contact", None)
+                    else:
+                        g_info["visualize_contact"] = vis_value
+
+                if geom_material != entity_material:
+                    g_info["material"] = geom_material
+                    if geom_material.rho != entity_material.rho:
+                        g_info.pop("density", None)
+                        g_info["rho"] = (
+                            geoms_asset_values[i_g]["rho"] if geom_material.rho is None else geom_material.rho
+                        )
+                # Write resolved friction on every geom whenever a material patch is present so geoms carrying
+                # different effective coefficients never fuse
+                if material_patches:
+                    for name, mat_value in (
+                        ("friction", geom_material.friction),
+                        ("friction_torsional", geom_material.friction_torsional),
+                        ("friction_rolling", geom_material.friction_rolling),
+                    ):
+                        g_info[name] = geoms_asset_values[i_g][name] if mat_value is None else mat_value
         super()._resolve_geoms_values(morph, links_path, links_g_infos, resolution)
 
     def _resolve_inertial(
@@ -1900,22 +1930,13 @@ class RigidEntityDescription(KinematicEntityDescription):
     def _describe_geoms(self, cg_infos: list[dict]) -> list[RigidGeomDescription]:
         """Resolve what a parse stated about each collision geom into the description the geom is built from.
 
-        A coefficient comes from the parsed geom (see '_resolve_geoms_values'), else the material, else the default.
+        A coefficient comes from the parsed geom (see '_resolve_geoms_values'), else the geom's material, else None.
         """
-        sdf_max_res = self.spec.material.sdf_max_res
-        if isinstance(self.spec.morphs[0], gs.morphs.Primitive):
-            sdf_max_res = min(sdf_max_res, PRIMITIVE_SDF_MAX_RES)
+        is_primitive = isinstance(self.spec.morphs[0], gs.morphs.Primitive)
         cg_descs = []
         for g_info in cg_infos:
-            coefficients = []
-            for name, material_coefficient, default_coefficient in (
-                ("friction", self.spec.material.friction, DEFAULT_FRICTION),
-                ("friction_torsional", self.spec.material.friction_torsional, DEFAULT_FRICTION_TORSIONAL),
-                ("friction_rolling", self.spec.material.friction_rolling, DEFAULT_FRICTION_ROLLING),
-            ):
-                coefficient = g_info.get(name, material_coefficient)
-                coefficients.append(default_coefficient if coefficient is None else coefficient)
-            friction, friction_torsional, friction_rolling = coefficients
+            material = g_info.get("material", self.spec.material)
+            sdf_max_res = min(material.sdf_max_res, PRIMITIVE_SDF_MAX_RES) if is_primitive else material.sdf_max_res
             cg_descs.append(
                 RigidGeomDescription(
                     pos=g_info.get("pos", gu.zero_pos()),
@@ -1923,19 +1944,20 @@ class RigidEntityDescription(KinematicEntityDescription):
                     type=g_info["type"],
                     data=g_info.get("data"),
                     mesh=g_info["mesh"],
+                    material=material,
                     contype=g_info["contype"],
                     conaffinity=g_info["conaffinity"],
                     density=g_info["rho"] if "rho" in g_info else g_info.get("density"),
-                    friction=friction,
-                    friction_torsional=friction_torsional,
-                    friction_rolling=friction_rolling,
+                    friction=g_info.get("friction", material.friction),
+                    friction_torsional=g_info.get("friction_torsional", material.friction_torsional),
+                    friction_rolling=g_info.get("friction_rolling", material.friction_rolling),
                     sol_params=g_info.get("sol_params", gu.default_solver_params()),
                     assets=g_info["assets"],
                     visualize_contact=g_info.get("visualize_contact", self.spec.visualize_contact),
                     sdf=SignedDistanceFieldDescription.from_geometry(
                         g_info["mesh"],
                         g_info["type"],
-                        self.spec.material,
+                        material,
                         sdf_max_res,
                     ),
                 )

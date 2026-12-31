@@ -1344,3 +1344,186 @@ def test_frictionless_contact(friction_cone, contact_resolution, noslip_iteratio
     else:
         assert (sphere_ang[..., 1] < V_ROLL / SPHERE_RADIUS - 0.2 * roll_rate * elapsed).all()
         assert (sphere_ang[..., 2] < W_SPIN - 0.2 * spin_rate * elapsed).all()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("model_name", ["three_sliding_boxes"])
+def test_material_pair_friction(xml_path, show_viewer):
+    class Rubber(gs.materials.Rigid):
+        pass
+
+    class SoftRubber(Rubber):
+        pass
+
+    GRAVITY = 9.81
+    DT = 0.005
+    SPEED = 4.0
+    RADIUS = 0.1
+    W_SPIN = 20.0
+    V_ROLL = 0.5
+    FRICTION_TORSIONAL_PAIR = 0.02
+    FRICTION_ROLLING_PAIR = 0.008
+    N_SETTLE = 20
+    N_SLIDE = 20
+
+    ground = gs.materials.Rigid(name="ground")
+    wood = gs.materials.Rigid(name="wood", friction=0.8)
+    steel = gs.materials.Rigid(name="steel", friction=0.8)
+    # Material and expected sliding friction coefficient against the ground
+    BOXES = (
+        # Named pair scaled by set_friction_ratio (2.0) and unaffected by set_friction
+        (wood, 0.6),
+        # Named-class pair while the named-named pair sets torsional and rolling friction alone
+        (steel, 0.15),
+        # Same-material self-pair
+        (ground, 0.25),
+        # Class-class defaults, nearest class prevailing
+        (gs.materials.Rigid(), 0.4),
+        (Rubber(), 0.5),
+        # Explicit material friction rejects class-class defaults, falling back to max(0.8, 1.0)
+        (gs.materials.Rigid(friction=0.8), 1.0),
+    )
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            friction_cone=gs.friction_cone.elliptic,
+            enable_torsional_friction=True,
+            enable_rolling_friction=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-2.0, -1.5, 1.8),
+            camera_lookat=(0.0, 1.6, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+        material=ground,
+    )
+    boxes = [
+        scene.add_entity(
+            gs.morphs.Box(
+                pos=(0.0, 0.4 * i_box, 0.02),
+                size=(0.2, 0.2, 0.04),
+            ),
+            material=material,
+        )
+        for i_box, (material, _) in enumerate(BOXES)
+    ]
+    spin_sphere = scene.add_entity(
+        gs.morphs.Sphere(
+            pos=(-1.0, 0.0, RADIUS),
+            radius=RADIUS,
+        ),
+        material=steel,
+    )
+    roll_sphere = scene.add_entity(
+        gs.morphs.Sphere(
+            pos=(-1.0, 1.0, RADIUS),
+            radius=RADIUS,
+        ),
+        material=steel,
+    )
+
+    # Multi-link asset entity: unpatched link shares the "wood" pair, patched links take a subclass or string rename
+    LINK_FRICTIONS = (("box_0", 0.3), ("box_1", 0.7), ("box_2", 0.0))
+    multi_box_spec = gs.entities.Rigid(
+        morph=gs.morphs.MJCF(
+            file=xml_path,
+            pos=(0.0, 0.4 * len(BOXES), 0.0),
+        ),
+        material=gs.materials.Rigid(
+            name="wood",
+            sdf_cell_size=0.01,
+        ),
+    )
+    multi_box_spec.select(gs.indices.Link.named("box_1")).set_material(Rubber(name="pad"))
+    multi_box_spec.select(gs.indices.Link.named("box_2")).set_material("teflon")
+    multi_box = scene.add_entity(spec=multi_box_spec)
+
+    for material_a, material_b, friction in (
+        (gs.materials.Rigid, gs.materials.Rigid, 0.4),
+        (gs.materials.Rigid, Rubber, 0.5),
+        (steel, gs.materials.Rigid, 0.15),
+        (ground, ground, 0.25),
+        ("teflon", ground, 0.0),
+        ("pad", "ground", 0.7),
+        # Later pair replaces earlier pair for the same two materials regardless of argument order or str vs instance
+        (ground, wood, 0.7),
+        ("wood", "ground", 0.3),
+    ):
+        scene.set_material_pair(
+            material_a,
+            material_b,
+            gs.options.RigidContact(
+                friction=friction,
+            ),
+        )
+    scene.set_material_pair(
+        ground,
+        steel,
+        gs.options.RigidContact(
+            friction_torsional=FRICTION_TORSIONAL_PAIR,
+            friction_rolling=FRICTION_ROLLING_PAIR,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    assert_equal(multi_box.get_link("box_2").geoms[0].material.sdf_cell_size, 0.01)
+
+    boxes[0].set_friction(0.95)
+    boxes[0].set_friction_ratio([2.0])
+    for _ in range(N_SETTLE):
+        scene.step()
+    for box in boxes:
+        box.set_dofs_velocity(SPEED, dofs_idx_local=0)
+    multi_box_x_dofs = [6 * i_link for i_link in range(len(LINK_FRICTIONS))]
+    multi_box.set_dofs_velocity(SPEED, dofs_idx_local=multi_box_x_dofs)
+    spin_sphere.set_dofs_velocity(W_SPIN, dofs_idx_local=5)
+    roll_sphere.set_dofs_velocity([V_ROLL, 0.0, 0.0, 0.0, V_ROLL / RADIUS, 0.0])
+    # Let contact reference dynamics settle into the slipping/rolling regime before measuring angular rates
+    for _ in range(5):
+        scene.step()
+    box_speeds_start = torch.stack([box.get_dofs_velocity()[..., 0] for box in boxes], dim=-1)
+    multi_box_speeds_start = multi_box.get_dofs_velocity(dofs_idx_local=multi_box_x_dofs)
+    spin_w_start = spin_sphere.get_dofs_velocity()[..., 5]
+    roll_v_start = roll_sphere.get_dofs_velocity()[..., 0]
+    for _ in range(N_SLIDE):
+        scene.step()
+
+    elapsed = N_SLIDE * DT
+    box_speeds_end = torch.stack([box.get_dofs_velocity()[..., 0] for box in boxes], dim=-1)
+    expected = torch.tensor([friction for _, friction in BOXES], device=gs.device)
+    assert_allclose((box_speeds_start - box_speeds_end) / (elapsed * GRAVITY), expected, tol=1e-4)
+
+    multi_box_expected = torch.tensor([friction for _, friction in LINK_FRICTIONS], device=gs.device)
+    multi_box_speeds_end = multi_box.get_dofs_velocity(dofs_idx_local=multi_box_x_dofs)
+    assert_allclose((multi_box_speeds_start - multi_box_speeds_end) / (elapsed * GRAVITY), multi_box_expected, tol=1e-4)
+
+    spin_rate = FRICTION_TORSIONAL_PAIR * GRAVITY / (0.4 * RADIUS**2)
+    assert_allclose(spin_w_start - spin_sphere.get_dofs_velocity()[..., 5], spin_rate * elapsed, rtol=5e-5)
+
+    roll_rate = (5.0 / 7.0) * FRICTION_ROLLING_PAIR * GRAVITY / RADIUS
+    assert_allclose(roll_v_start - roll_sphere.get_dofs_velocity()[..., 0], roll_rate * elapsed, rtol=1e-3)
+
+    glass = gs.materials.Rigid(name="glass")
+    options = gs.options.RigidContact(friction=0.1)
+    for materials, pairs, match in (
+        # Unused material name in pair
+        ((glass,), ((glass, "brass"),), "brass"),
+        # Different material classes sharing a name
+        ((gs.materials.Rigid(name="same"), Rubber(name="same")), (), "same"),
+        # Ambiguous pair resolution
+        ((SoftRubber(),), ((SoftRubber, gs.materials.Rigid), (Rubber, Rubber)), "friction"),
+    ):
+        bad_scene = gs.Scene()
+        for material in materials:
+            bad_scene.add_entity(gs.morphs.Sphere(), material=material)
+        for material_a, material_b in pairs:
+            bad_scene.set_material_pair(material_a, material_b, options)
+        with pytest.raises(gs.GenesisException, match=match):
+            bad_scene.build()

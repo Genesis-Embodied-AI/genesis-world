@@ -2,8 +2,9 @@
 
 A file holds JavaScript Object Notation (JSON) and arrays, and what each value in it is comes from the type the
 loader expects: the caller says what it exported and what it is loading, and the declared types of the descriptions
-and options take it from there. So a file holds no module path, no import, and no code, and a class name appears only
-where a declared type has subclasses and the file must say which one.
+and options take it from there. So a file holds no import and no code: a value records its bare class name only where
+a declared type has subclasses, and a class reference records its qualified name so subclasses sharing a short name
+stay distinct.
 """
 
 import dataclasses
@@ -451,6 +452,8 @@ def _export_value(value, expect, exported: "Exported"):
     # A field declared to hold anything tells nothing about its content, so the value records its own class.
     if expect is typing.Any or expect is object:
         return _export_any(value, exported)
+    if isinstance(value, type):
+        return {"@type": f"{value.__module__}.{value.__qualname__}"}
     if isinstance(value, np.generic):
         return value.item()
     if isinstance(value, (IntEnum, StrEnum)):
@@ -554,6 +557,19 @@ def _load_value(raw, expect, loaded: list[np.ndarray]):
         return _load_any(raw, loaded)
     if isinstance(expect, type) and issubclass(expect, (IntEnum, StrEnum)):
         return expect[raw]
+    if isinstance(raw, dict) and "@type" in raw:
+        matches = set()
+        for arg in _accepted_classes(expect):
+            if typing.get_origin(arg) is type:
+                classes = [_unwrap_annotation(typing.get_args(arg)[0])]
+                while classes:
+                    cls = classes.pop()
+                    if f"{cls.__module__}.{cls.__qualname__}" == raw["@type"]:
+                        matches.add(cls)
+                    classes.extend(cls.__subclasses__())
+        if len(matches) == 1:
+            return next(iter(matches))
+        gs.raise_exception(f"A Genesis file holds the class '{raw['@type']}' where {expect} was declared.")
     if isinstance(raw, dict) and "@class" in raw:
         cls = _classes_by_name(expect).get(raw["@class"])
         codec = None if cls is None else _class_codec(cls)

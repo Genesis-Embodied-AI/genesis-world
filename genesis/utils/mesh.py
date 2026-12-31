@@ -1793,6 +1793,25 @@ def convex_decompose(mesh, coacd_options):
 _COLLISION_GEOMS_CACHE = SizeCappedCache(max_bytes=512 * 1024**2)
 
 
+# Keys of a collision geom dict that post-processing owns (geometry, pose, provenance); every other key is a per-geom
+# property that must match across fused geoms and is restored verbatim from the caller's input on a cache hit.
+_GEOM_SHAPE_KEYS = frozenset(("mesh", "type", "data", "pos", "quat", "assets", "sources_idx"))
+
+
+def _geoms_props_equal(a: dict, b: dict) -> bool:
+    for name in (a.keys() | b.keys()) - _GEOM_SHAPE_KEYS:
+        val_a, val_b = a.get(name), b.get(name)
+        if val_a is None or val_b is None:
+            if val_a is not val_b:
+                return False
+        elif isinstance(val_a, (float, np.floating, np.ndarray)) or isinstance(val_b, (float, np.floating, np.ndarray)):
+            if not np.allclose(val_a, val_b, equal_nan=True):
+                return False
+        elif val_a != val_b:
+            return False
+    return True
+
+
 def postprocess_collision_geoms(
     g_infos,
     decimate,
@@ -1826,21 +1845,21 @@ def postprocess_collision_geoms(
         -1 if watertighten is None else int(watertighten),
         coacd_options.model_dump(),
     ]
+    props_reps: list[dict] = []
     for g_info in g_infos:
         mesh = g_info["mesh"]
         geom_type = g_info.get("type")
-        sol_params = g_info.get("sol_params")
+        for group_id, rep in enumerate(props_reps):
+            if _geoms_props_equal(rep, g_info):
+                break
+        else:
+            group_id = len(props_reps)
+            props_reps.append(g_info)
         key_parts += [
             np.ascontiguousarray(mesh.verts),
             np.ascontiguousarray(mesh.faces),
             -1 if geom_type is None else int(geom_type),
-            int(g_info.get("contype", 0)),
-            int(g_info.get("conaffinity", 0)),
-            *(
-                float("nan") if g_info.get(name) is None else float(g_info[name])
-                for name in (*gs.options.Geom.model_fields, "density")
-            ),
-            np.zeros(0) if sol_params is None else np.ascontiguousarray(sol_params, dtype=np.float64),
+            group_id,
             np.ascontiguousarray(g_info.get("pos", gu.zero_pos()), dtype=np.float64),
             np.ascontiguousarray(g_info.get("quat", gu.identity_quat()), dtype=np.float64),
         ]
@@ -1889,7 +1908,11 @@ def postprocess_collision_geoms(
             uvs=template.uvs,
             metadata=template.metadata.copy(),
         )
-        result.append({**g_info, "mesh": mesh})
+        src = g_infos[g_info["sources_idx"][0]]
+        out = {k: v for k, v in src.items() if k not in _GEOM_SHAPE_KEYS}
+        out.update({k: g_info[k] for k in g_info if k in _GEOM_SHAPE_KEYS})
+        out["mesh"] = mesh
+        result.append(out)
     return result
 
 
@@ -2154,23 +2177,12 @@ def _postprocess_collision_geoms_impl(
     ):
         fusion_groups: list[list[int]] = []
         for i, g_info in enumerate(g_infos):
-            # Join the first existing sub-group with a matching collision group and contact params, else open a new one.
+            # Join the first existing sub-group with matching per-geom properties, else open a new one.
             if g_info["type"] not in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN):
                 for fusion_group in fusion_groups:
                     first_g_info = g_infos[fusion_group[0]]
-                    if (
-                        first_g_info["type"] not in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN)
-                        and all(first_g_info.get(name) == g_info.get(name) for name in ("contype", "conaffinity"))
-                        and all(
-                            np.allclose(
-                                *(np.nan if info.get(name) is None else info[name] for info in (first_g_info, g_info)),
-                                equal_nan=True,
-                            )
-                            # A fused mesh carries one value of each quantity a geom takes from its asset or a
-                            # patch (see 'gs.options.Geom'), so geoms differing in any stay separate. A
-                            # quantity left unset, or given as None, compares as missing.
-                            for name in (*gs.options.Geom.model_fields, "density", "sol_params")
-                        )
+                    if first_g_info["type"] not in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN) and _geoms_props_equal(
+                        first_g_info, g_info
                     ):
                         fusion_group.append(i)
                         break

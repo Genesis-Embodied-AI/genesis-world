@@ -1,7 +1,7 @@
 import re
 from typing import TYPE_CHECKING, Annotated, ClassVar
 
-from pydantic import BeforeValidator, ConfigDict, StrictBool, field_validator
+from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, StrictStr, field_validator
 from pydantic_core import PydanticCustomError
 
 import genesis as gs
@@ -29,6 +29,10 @@ def _validate_sampler(v: str) -> str:
 SamplerType = Annotated[str, BeforeValidator(_validate_sampler)]
 
 
+class EntityOnly:
+    """Metadata marker for material fields that apply to the entity as a whole and cannot be overridden per geom."""
+
+
 class Material[EntityT: "Entity"](Options):
     """
     The base class of materials.
@@ -36,6 +40,12 @@ class Material[EntityT: "Entity"](Options):
     Note
     ----
     This class should *not* be instantiated directly.
+
+    Parameters
+    ----------
+    name : str | None, optional
+        A name identifying the material in the pairs of ``Scene.set_material_pair``. Entities whose materials share a
+        name must use the same material class. Defaults to None.
     """
 
     # Frozen, so that entities share a material as configuration and materials of equal options compare and hash equal
@@ -45,7 +55,8 @@ class Material[EntityT: "Entity"](Options):
     """How the shape and the connectivity of the entities of the material change, which decides how they are drawn and
     whether their visual geoms admit DynamicVertices."""
 
-    use_visual_raycasting: StrictBool | None = None
+    name: Annotated[StrictStr, Field(min_length=1)] | None = None
+    use_visual_raycasting: Annotated[StrictBool | None, EntityOnly] = None
 
     @field_validator("use_visual_raycasting")
     @classmethod

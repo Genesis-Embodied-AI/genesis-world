@@ -18,6 +18,7 @@ from genesis.engine.entities import DroneEntity, RigidEntity, TerrainEntity
 from genesis.engine.entities.rigid_entity import RigidGeom
 from genesis.engine.entities.rigid_entity.description import RigidEntityDescription, _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
+from genesis.engine.material_pair import MaterialPairDescription, resolve_material_pairs
 from genesis.engine.render_context import (
     CONSTRAINT_COLOR,
     CONSTRAINT_LINE_RADIUS,
@@ -202,6 +203,11 @@ IMP_MAX = 0.9999
 # Minimum ratio between simulation timestep `_substep_dt` and time constant of constraints
 TIME_CONSTANT_SAFETY_FACTOR = 2.0
 
+# Friction coefficients of a geom whose options and asset both leave them unset
+DEFAULT_FRICTION = 1.0
+DEFAULT_FRICTION_TORSIONAL = 0.005
+DEFAULT_FRICTION_ROLLING = 0.0001
+
 # The bits of the substep status a substep combines on the host, as plain integers, cheaper to combine than the members
 # of an IntEnum (see 'RigidSolver.substep').
 FORWARD_UPDATED = int(FORWARD_STATUS.POS_UPDATED | FORWARD_STATUS.VEL_UPDATED)
@@ -287,6 +293,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
 
     def __init__(self, sim: "Simulator", options: RigidOptions) -> None:
         super().__init__(sim, options)
+
+        self._material_pairs: list[MaterialPairDescription] = []
+        self._n_contact_groups: int = 1
+        self._has_material_pairs: bool = False
 
         self._enable_collision = options.enable_collision
         self._enable_multi_contact = options.enable_multi_contact
@@ -1144,10 +1154,51 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             if self._options.enable_torsional_friction or self._options.enable_rolling_friction:
                 gs.raise_exception("Torsional and rolling friction are not supported yet when requires_grad is True.")
 
+    @property
+    def material_pairs(self) -> tuple[MaterialPairDescription, ...]:
+        """The options set on the contacts between pairs of materials (see 'Scene.set_material_pair')."""
+        return tuple(self._material_pairs)
+
+    @gs.assert_unbuilt
+    def set_material_pair(self, pair: MaterialPairDescription) -> None:
+        """Set the options of the contacts between two materials (see 'Scene.set_material_pair')."""
+        self._material_pairs = [other for other in self._material_pairs if other.sides_key != pair.sides_key]
+        self._material_pairs.append(pair)
+
     def _create_data_manager(self):
+        geoms = self.geoms
+        materials_name = {geom.material.name for geom in geoms if geom.material.name is not None}
+        for pair in self._material_pairs:
+            for side in (pair.material_a, pair.material_b):
+                if isinstance(side, str) and side not in materials_name:
+                    gs.raise_exception(f"No rigid geom is made of material '{side}', which a material pair sets.")
+        geoms_unset_frictions = [
+            tuple(
+                name
+                for name, value in (
+                    ("friction", geom.desc.friction),
+                    ("friction_torsional", geom.desc.friction_torsional),
+                    ("friction_rolling", geom.desc.friction_rolling),
+                )
+                if value is None
+            )
+            for geom in geoms
+        ]
+        geoms_contact_group_idx, contact_groups_friction = resolve_material_pairs(
+            self._material_pairs,
+            [geom.material for geom in geoms],
+            geoms_unset_frictions,
+            fields=("friction", "friction_torsional", "friction_rolling"),
+        )
+        self._n_contact_groups = len(contact_groups_friction)
+        self._has_material_pairs = bool((contact_groups_friction >= 0.0).any())
+
         # We initialize data even if the solver is not active because the coupler needs arguments like
         # rigid_solver.dyn_state.links, etc. regardless of the solver is active or not.
         self.data_manager = RigidData(self, kinematic_only=False)
+        if geoms:
+            self.data_manager.dyn_info.geoms.contact_group_idx.from_numpy(geoms_contact_group_idx)
+        self.data_manager.rigid_info.contact_groups_friction.from_numpy(contact_groups_friction)
         self._errno = self.data_manager.errno
 
         self.rigid_info = self.data_manager.rigid_info
@@ -1562,6 +1613,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     # Still fallback to mean vertex position if no better option...
                     geoms_center.append(np.mean(geom.mesh.verts, axis=0))
 
+            geoms_friction, geoms_friction_torsional, geoms_friction_rolling = (
+                np.array([default if value is None else value for value in values], dtype=gs.np_float)
+                for values, default in (
+                    ([geom.desc.friction for geom in geoms], DEFAULT_FRICTION),
+                    ([geom.desc.friction_torsional for geom in geoms], DEFAULT_FRICTION_TORSIONAL),
+                    ([geom.desc.friction_rolling for geom in geoms], DEFAULT_FRICTION_ROLLING),
+                )
+            )
             kernel_init_geom_fields(
                 np.array([geom.link.idx for geom in geoms], dtype=gs.np_int),
                 np.array([geom.vert_start for geom in geoms], dtype=gs.np_int),
@@ -1575,9 +1634,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 np.array(geoms_center, dtype=gs.np_float),
                 np.array([geom.init_quat for geom in geoms], dtype=gs.np_float),
                 np.array([geom.type for geom in geoms], dtype=gs.np_int),
-                np.array([geom.desc.friction for geom in geoms], dtype=gs.np_float),
-                np.array([geom.desc.friction_torsional for geom in geoms], dtype=gs.np_float),
-                np.array([geom.desc.friction_rolling for geom in geoms], dtype=gs.np_float),
+                geoms_friction,
+                geoms_friction_torsional,
+                geoms_friction_rolling,
                 geoms_sol_params,
                 np.array([geom.data for geom in geoms], dtype=gs.np_float),
                 np.array([geom.is_convex for geom in geoms], dtype=gs.np_bool),
@@ -3477,15 +3536,24 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         kernel_set_info(geoms_idx, values, field)
 
     def set_geoms_friction(self, friction, geoms_idx=None):
-        """Set the sliding friction coefficient of the given geoms."""
+        """Set the sliding friction coefficient of the given geoms.
+
+        The contacts whose friction a pair of materials sets keep it (see 'Scene.set_material_pair').
+        """
         self._set_geoms_friction(friction, geoms_idx, "friction")
 
     def set_geoms_friction_torsional(self, friction_torsional, geoms_idx=None):
-        """Set the torsional friction coefficient of the given geoms."""
+        """Set the torsional friction coefficient of the given geoms.
+
+        The contacts whose torsional friction a pair of materials sets keep it (see 'Scene.set_material_pair').
+        """
         self._set_geoms_friction(friction_torsional, geoms_idx, "friction_torsional")
 
     def set_geoms_friction_rolling(self, friction_rolling, geoms_idx=None):
-        """Set the rolling friction coefficient of the given geoms."""
+        """Set the rolling friction coefficient of the given geoms.
+
+        The contacts whose rolling friction a pair of materials sets keep it (see 'Scene.set_material_pair').
+        """
         self._set_geoms_friction(friction_rolling, geoms_idx, "friction_rolling")
 
     @mutates

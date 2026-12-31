@@ -1,16 +1,16 @@
 """Patches of options set on selections of parts of an entity, and the settings recording them in an entity spec."""
 
 from collections.abc import Iterable, Sequence
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 import numpy as np
 
-from pydantic import ConfigDict, Field, StrictBool, model_validator
+from pydantic import ConfigDict, Field, StrictBool, field_validator, model_validator
 
 import genesis as gs
-from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
+from genesis.engine.materials.base import EntityOnly
+from genesis.engine.materials.rigid import Rigid
 from genesis.repr_base import get_public_name
-from genesis.typing import ValidFloat
 
 from . import indices
 from .options import Options
@@ -31,15 +31,13 @@ class Geom(_FrozenOptions):
 
     Parameters
     ----------
-    rho : float | None, optional
-        The density (kg/m^3). It estimates the mass and the inertia of a link the asset states none for, or of every
-        moving link under the 'recompute_inertia' option of the morph. An aligned body is then simulated unaligned.
-    friction : float | None, optional
-        The sliding friction coefficient of the contacts of the geoms (see ``gs.materials.Rigid.friction``).
-    friction_torsional : float | None, optional
-        The torsional friction coefficient (see ``gs.materials.Rigid.friction_torsional``).
-    friction_rolling : float | None, optional
-        The rolling friction coefficient (see ``gs.materials.Rigid.friction_rolling``).
+    material : gs.materials.Rigid | str | None, optional
+        The material of the selected collision geoms. When the geom's current material is an instance of the given
+        material's class, only the fields set explicitly on the given material are updated on it (a field given as None
+        takes the value of the asset, else the solver default); otherwise the given material replaces it. A string
+        stands for ``gs.materials.Rigid(name=...)``, renaming the geom's material without overwriting its fields.
+        Entity-level coupling and gravity-compensation fields cannot be set on it. Given as None, the geoms revert to
+        the entity's material.
     visualize_contact : bool | None, optional
         Whether the force and the normal of the contacts of the geoms are drawn as arrows, markers that the interactive
         viewer and the debug cameras draw, a contact being drawn when either geom of the pair shows it.
@@ -47,11 +45,29 @@ class Geom(_FrozenOptions):
         Given as None, it takes the ``visualize_contact`` of the entity spec.
     """
 
-    rho: ValidFloat | None = None
-    friction: FrictionType | None = None
-    friction_torsional: FrictionTorsionalType | None = None
-    friction_rolling: FrictionRollingType | None = None
+    material: Rigid | None = None
     visualize_contact: StrictBool | None = None
+
+    @field_validator("material", mode="before")
+    @classmethod
+    def _coerce_material_name(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return Rigid(name=value)
+        return value
+
+    @model_validator(mode="after")
+    def _check_material(self) -> Self:
+        if self.material is not None:
+            model_fields = type(self.material).model_fields
+            invalid = sorted(
+                name for name in self.material.model_fields_set if EntityOnly in model_fields[name].metadata
+            )
+            if invalid:
+                gs.raise_exception(
+                    f"gs.options.Geom.material cannot set entity-level field(s) {invalid}. "
+                    "Set them on the entity material instead."
+                )
+        return self
 
 
 class VGeom(_FrozenOptions):

@@ -51,7 +51,7 @@ class RigidGeom(BuildableMixin, RBC):
         self.desc: RigidGeomDescription = desc
         self._link: "RigidLink" = link
         self._entity: "RigidEntity" = link.entity
-        self._material: "RigidMaterial" = link.entity.material
+        self._material: "RigidMaterial" = desc.material
         self._solver: "RigidSolver" = link.entity.solver
 
         self._uid = gs.UID()
@@ -171,6 +171,8 @@ class RigidGeom(BuildableMixin, RBC):
         """
         Set the sliding friction coefficient of this geometry.
 
+        Contacts whose friction is set by a material pair keep that pair value (see ``Scene.set_material_pair``).
+
         Parameters
         ----------
         friction : float | torch.Tensor
@@ -219,7 +221,10 @@ class RigidGeom(BuildableMixin, RBC):
     @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
-        Set the torsional friction coefficient of this geometry (see 'gs.materials.Rigid').
+        Set the torsional friction coefficient of this geometry (see ``gs.materials.Rigid``).
+
+        Contacts whose torsional friction is set by a material pair keep that pair value (see
+        ``Scene.set_material_pair``).
 
         Parameters
         ----------
@@ -231,7 +236,10 @@ class RigidGeom(BuildableMixin, RBC):
     @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
-        Set the rolling friction coefficient of this geometry (see 'gs.materials.Rigid').
+        Set the rolling friction coefficient of this geometry (see ``gs.materials.Rigid``).
+
+        Contacts whose rolling friction is set by a material pair keep that pair value (see
+        ``Scene.set_material_pair``).
 
         Parameters
         ----------
@@ -485,6 +493,13 @@ class RigidGeom(BuildableMixin, RBC):
         Get the UV coordinates of the geom.
         """
         return self._uvs
+
+    @property
+    def material(self) -> "RigidMaterial":
+        """
+        Get the material of the geom.
+        """
+        return self._material
 
     @property
     def surface(self):

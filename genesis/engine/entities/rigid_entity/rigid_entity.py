@@ -3254,6 +3254,9 @@ class RigidEntity(KinematicEntity):
         """
         Set the friction ratio of the geoms of the specified links.
 
+        Scales the friction of every contact of those geoms, including contacts whose friction is set by a material pair
+        (see ``Scene.set_material_pair``).
+
         Parameters
         ----------
         friction_ratio : torch.Tensor, shape (n_envs, n_links)
@@ -3285,6 +3288,7 @@ class RigidEntity(KinematicEntity):
         ----
         The friction coefficient associated with a pair of geometries in contact is defined as the maximum between
         their respective values, so one must be careful to set the friction coefficient properly for both of them.
+        Contacts whose friction is set by a material pair keep that pair value (see ``Scene.set_material_pair``).
 
         Warning
         -------
@@ -3305,8 +3309,9 @@ class RigidEntity(KinematicEntity):
         Note
         ----
         The torsional friction coefficient associated with a pair of geometries in contact is defined as the maximum
-        between their respective values (see 'gs.materials.Rigid'). Only effective when torsional friction is enabled
-        at the scene level (see 'RigidOptions.enable_torsional_friction').
+        between their respective values, unless a material pair sets it (see ``gs.materials.Rigid`` and
+        ``Scene.set_material_pair``). Only effective when torsional friction is enabled at the scene level (see
+        ``RigidOptions.enable_torsional_friction``).
 
         Parameters
         ----------
@@ -3323,8 +3328,9 @@ class RigidEntity(KinematicEntity):
         Note
         ----
         The rolling friction coefficient associated with a pair of geometries in contact is defined as the maximum
-        between their respective values (see 'gs.materials.Rigid'). Only effective when rolling friction is enabled
-        at the scene level (see 'RigidOptions.enable_rolling_friction').
+        between their respective values, unless a material pair sets it (see ``gs.materials.Rigid`` and
+        ``Scene.set_material_pair``). Only effective when rolling friction is enabled at the scene level (see
+        ``RigidOptions.enable_rolling_friction``).
 
         Parameters
         ----------

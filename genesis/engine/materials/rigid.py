@@ -5,6 +5,7 @@ from pydantic import Field, StrictBool, model_validator
 import genesis as gs
 from genesis.typing import NonNegativeFloat, PositiveFloat, StrictInt, StrArrayType, ValidFloat
 
+from .base import EntityOnly
 from .kinematic import Kinematic
 
 if TYPE_CHECKING:
@@ -29,6 +30,9 @@ class Rigid(Kinematic["RigidEntity"]):
 
     Parameters
     ----------
+    name : str | None, optional
+        A name identifying the material in the pairs of ``Scene.set_material_pair``. Entities whose materials share a
+        name must use the same material class. Default is None.
     use_visual_raycasting : bool | None, optional
         Deprecated: use ``use_visual_raycasting`` of the entity spec (see ``gs.entities.Rigid``).
     rho : float or None, optional
@@ -37,17 +41,21 @@ class Rigid(Kinematic["RigidEntity"]):
         otherwise 600 kg/m^3 for basic rigid objects (mug, table...) vs 1500 kg/m^3 for poly-articulated
         robots. Default is None.
     friction : float, optional
-        Friction coefficient within the rigid solver. If None, a default of 1.0 may be used or parsed from file.
+        Friction coefficient within the rigid solver. If None, a default of 1.0 may be used or parsed from file. A
+        contact takes the largest coefficient of its two geoms, unless a pair of materials sets it. Pairs of two
+        material classes act as defaults and apply only when both geoms leave the coefficient unset (see
+        ``Scene.set_material_pair``).
     friction_torsional : float, optional
         Torsional friction coefficient, resisting relative spin about the contact normal. Expressed in meters, as it
         stands for the effective contact patch radius over which sliding friction acts. Only effective when torsional
-        friction is enabled at the scene level (see 'RigidOptions.enable_torsional_friction'). If None, parsed from
-        file when available (MJCF), otherwise 0.005. Default is None.
+        friction is enabled at the scene level (see ``RigidOptions.enable_torsional_friction``). If None, parsed from
+        file when available (MJCF), otherwise 0.005. Pair overrides follow the same rules as ``friction`` (see
+        ``Scene.set_material_pair``). Default is None.
     friction_rolling : float, optional
         Rolling friction coefficient, resisting rolling about the two contact tangent axes. Expressed in meters, like
         the torsional coefficient. Only effective when rolling friction is enabled at the scene level (see
-        'RigidOptions.enable_rolling_friction'). If None, parsed from file when available (MJCF), otherwise 0.0001.
-        Default is None.
+        ``RigidOptions.enable_rolling_friction``). If None, parsed from file when available (MJCF), otherwise 0.0001.
+        Pair overrides follow the same rules as ``friction`` (see ``Scene.set_material_pair``). Default is None.
     needs_coup : bool, optional
         Whether the material participates in coupling with other solvers. Default is True.
     coup_friction : float, optional
@@ -103,24 +111,26 @@ class Rigid(Kinematic["RigidEntity"]):
     friction: FrictionType | None = None
     friction_torsional: FrictionTorsionalType | None = None
     friction_rolling: FrictionRollingType | None = None
-    needs_coup: StrictBool = True
+    needs_coup: Annotated[StrictBool, EntityOnly] = True
     coup_friction: NonNegativeFloat = 0.1
     coup_softness: NonNegativeFloat = 0.002
     coup_restitution: Annotated[ValidFloat, Field(ge=0.0, le=1.0)] = 0.0
-    sph_drop_retention: NonNegativeFloat = 0.0
+    sph_drop_retention: Annotated[NonNegativeFloat, EntityOnly] = 0.0
     sdf_cell_size: PositiveFloat = 0.005
     sdf_min_res: Annotated[StrictInt, Field(ge=16)] = 32
     sdf_max_res: Annotated[StrictInt, Field(ge=16)] = 128
-    gravity_compensation: ValidFloat = 0.0
-    coup_type: CoupType | None = None
-    coup_links: StrArrayType | None = None
-    enable_coup_collision: StrictBool = True
-    coup_collision_links: StrArrayType | None = None
-    contact_resistance: PositiveFloat | None = None
+    gravity_compensation: Annotated[ValidFloat, EntityOnly] = 0.0
+    coup_type: Annotated[CoupType | None, EntityOnly] = None
+    coup_links: Annotated[StrArrayType | None, EntityOnly] = None
+    enable_coup_collision: Annotated[StrictBool, EntityOnly] = True
+    coup_collision_links: Annotated[StrArrayType | None, EntityOnly] = None
+    contact_resistance: Annotated[PositiveFloat | None, EntityOnly] = None
 
     @model_validator(mode="before")
     @classmethod
-    def _resolve_defaults(cls, data: dict) -> dict:
+    def _resolve_defaults(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
         # ipc_only entities have their dynamics fully controlled by IPC (gravity + collision).
         # Genesis gravity must be disabled to avoid double-counting.
         if data.get("coup_type") == "ipc_only":
