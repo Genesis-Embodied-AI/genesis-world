@@ -48,6 +48,7 @@ from .retime import retime_trajectory
 from .sphere_proxy import build_geom_sphere_proxy
 from .trajopt import (
     build_noise_basis,
+    build_smooth_precond,
     func_optimize,
     func_seed_trajectories,
     func_seed_trajectories_from_rrt,
@@ -68,7 +69,7 @@ _GRASP_NORMAL_COS = -0.5
 _LS_LADDER = (1.0, 0.5, 0.2, 0.08, 0.03, 0.01, 0.003, 0.001)
 _MPPI_N_ITERS = 10
 _MPPI_ANNEAL = 0.7
-_LBFGS_N_ITERS = 96
+_LBFGS_N_ITERS = 48
 _LS_N_TRIALS = N_LS_TRIALS
 _RRT_N_ITERS = 2400
 _RRT_N_SHORTCUT = 24
@@ -853,6 +854,15 @@ class Planner:
         planner_info.links_mass.from_numpy(links_mass)
         planner_info.links_gyration_sq.from_numpy(links_gyration_sq)
         planner_info.mppi_noise_basis.from_numpy(build_noise_basis(N_KNOTS))
+        planner_info.smooth_precond.from_numpy(
+            build_smooth_precond(
+                N_KNOTS,
+                info_values["w_vel"],
+                info_values["w_acc"],
+                info_values["w_jerk"],
+                info_values["w_posture"],
+            )
+        )
         planner_info.ls_ladder.from_numpy(np.array(_LS_LADDER, dtype=gs.np_float))
 
         state_sizes = dict(

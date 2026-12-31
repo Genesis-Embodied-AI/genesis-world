@@ -215,6 +215,7 @@ class PlannerEntityInfo(Data, kind=DataKind.INFO):
     links_gyration_sq: qd.Tensor = field(float, shape=(PLANNER_LINKS,), kind=DataKind.CONSTANT)
     dofs_is_locked: qd.Tensor = field(bool, shape=(PLANNER_QS, ENVS))
     mppi_noise_basis: qd.Tensor = field(float, shape=(KNOTS, NOISE_KNOTS), kind=DataKind.CONSTANT)
+    smooth_precond: qd.Tensor = field(float, shape=(KNOTS, KNOTS), kind=DataKind.CONSTANT)
     ls_ladder: qd.Tensor = field(float, shape=(LS_TRIALS,), kind=DataKind.CONSTANT)
 
     # Per-plan boundary conditions
