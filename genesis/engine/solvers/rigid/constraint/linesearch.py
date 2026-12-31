@@ -160,7 +160,7 @@ def func_row_pt0_terms(
             # the gradient. Its curvature is constant along this direction.
             cone = constraint_solver._func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
             if cone.latch > 0.0:
-                _, _, cone_H = constraint_solver._func_disc_middle(cone.jaref, cone, rigid_config)
+                _rows_force, _cost, cone_H = constraint_solver._func_disc_middle(cone.jaref, cone, rigid_config)
                 for j in qd.static(range(1, CONE_DIM)):
                     i_tri = qd.static(constraint_solver._tri_idx(j, j, CONE_DIM))
                     terms.eq_quad = terms.eq_quad + 0.5 * cone_H[i_tri] * constraint_state.jv[i_row + j, i_b] ** 2

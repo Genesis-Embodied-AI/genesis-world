@@ -2347,7 +2347,7 @@ def _func_tree_row_sqrt(
                 n_rows = CONE_DIM
                 has_curvature = True
                 if qd.static(rigid_config.enable_signorini_contact):
-                    _, _, cone_H = _func_disc_middle(cone.jaref, cone, rigid_config)
+                    _rows_force, _cost, cone_H = _func_disc_middle(cone.jaref, cone, rigid_config)
                     for i in qd.static(range(CONE_DIM)):
                         W[i, i] = qd.sqrt(cone_H[qd.static(_tri_idx(i, i, CONE_DIM))])
                 else:
