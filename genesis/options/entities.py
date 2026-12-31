@@ -366,6 +366,10 @@ class _GeomSetters(_PartSelection[SpecT]):
         """Set the fields each option gives explicitly on the selected geoms, a later call overriding an earlier one."""
         return self._set(options)
 
+    def set_material(self, material: materials.Rigid | str | None) -> Self:
+        """Set the material (or only the material name) of the selected collision geoms (see ``gs.options.Geom``)."""
+        return self._set((Geom(material=material),))
+
     def set_rho(self, rho: float) -> Self:
         """Set the density of the selected collision geoms (see ``gs.options.Geom.rho``)."""
         return self._set((Geom(rho=rho),))

@@ -367,9 +367,7 @@ class InteractiveScene:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}
                 materials_name = {
-                    entity.material.name
-                    for entity in scene.sim.rigid_solver.entities
-                    if entity.material.name is not None
+                    geom.material.name for geom in scene.sim.rigid_solver.geoms if geom.material.name is not None
                 }
                 for pair in material_pairs:
                     missing = [

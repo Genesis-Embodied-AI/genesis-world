@@ -1,3 +1,5 @@
+import xml.etree.ElementTree as ET
+
 import numpy as np
 import pytest
 import torch
@@ -1442,6 +1444,27 @@ def test_material_pair_friction(show_viewer):
         material=roller,
     )
 
+    # Multi-link asset entity whose links take distinct materials via select().set_material()
+    FEET = (("foot_base", 0.3), ("foot_pad", 0.7), ("foot_teflon", 0.0))
+    feet_mjcf = ET.Element("mujoco")
+    worldbody = ET.SubElement(feet_mjcf, "worldbody")
+    for i_foot, (foot_name, _) in enumerate(FEET):
+        body = ET.SubElement(worldbody, "body", name=foot_name, pos=f"0 {0.4 * (len(BOXES) + i_foot)} 0.02")
+        ET.SubElement(body, "freejoint")
+        ET.SubElement(body, "geom", type="box", size="0.1 0.1 0.02", friction="0.8 0.005 0.0001")
+    feet_spec = gs.entities.Rigid(
+        morph=gs.morphs.MJCF(
+            file=ET.tostring(feet_mjcf, encoding="unicode"),
+        ),
+        material=gs.materials.Rigid(
+            name="wood",
+            sdf_cell_size=0.01,
+        ),
+    )
+    feet_spec.select(gs.indices.Link.named("foot_pad")).set_material(Rubber(name="pad"))
+    feet_spec.select(gs.indices.Link.named("foot_teflon")).set_material("teflon")
+    feet = scene.add_entity(spec=feet_spec)
+
     scene.set_material_pair(gs.materials.Rigid, gs.materials.Rigid, gs.options.RigidContact(friction=0.4))
     scene.set_material_pair(gs.materials.Rigid, Rubber, gs.options.RigidContact(friction=0.5))
     scene.set_material_pair(ice, gs.materials.Rigid, gs.options.RigidContact(friction=0.05))
@@ -1452,10 +1475,14 @@ def test_material_pair_friction(show_viewer):
     scene.set_material_pair(ground, roller, gs.options.RigidContact(friction_rolling=FRICTION_ROLLING_PAIR))
     scene.set_material_pair(ground, ground, gs.options.RigidContact(friction=0.25))
     scene.set_material_pair(teflon, ground, gs.options.RigidContact(friction=0.0))
+    scene.set_material_pair("pad", "ground", gs.options.RigidContact(friction=0.7))
     # Later pair replaces earlier pair for the same two materials regardless of argument order or str vs instance
     scene.set_material_pair(ground, wood, gs.options.RigidContact(friction=0.7))
     scene.set_material_pair("wood", "ground", gs.options.RigidContact(friction=0.3))
     scene.build(n_envs=2)
+
+    assert isinstance(feet.get_link("foot_pad").geoms[0].material, Rubber)
+    assert_allclose(feet.get_link("foot_teflon").geoms[0].material.sdf_cell_size, 0.01, tol=gs.EPS)
 
     # set_friction_ratio scales pair friction while set_friction leaves pair-controlled contacts unchanged
     boxes[0].set_friction(0.95)
@@ -1466,12 +1493,15 @@ def test_material_pair_friction(show_viewer):
         scene.step()
     for box in boxes:
         box.set_dofs_velocity(SPEED, dofs_idx_local=0)
+    feet_x_dofs = [6 * i_foot for i_foot in range(len(FEET))]
+    feet.set_dofs_velocity(SPEED, dofs_idx_local=feet_x_dofs)
     spin_sphere.set_dofs_velocity(W_SPIN, dofs_idx_local=5)
     roll_sphere.set_dofs_velocity([V_ROLL, 0.0, 0.0, 0.0, V_ROLL / RADIUS, 0.0])
     # Let contact reference dynamics settle into the slipping/rolling regime before measuring angular rates
     for _ in range(5):
         scene.step()
     box_speeds_start = torch.stack([box.get_dofs_velocity()[..., 0] for box in boxes], dim=-1)
+    feet_speeds_start = feet.get_dofs_velocity(dofs_idx_local=feet_x_dofs)
     spin_w_start = spin_sphere.get_dofs_velocity()[..., 5]
     roll_v_start = roll_sphere.get_dofs_velocity()[..., 0]
     for _ in range(N_SLIDE):
@@ -1481,6 +1511,10 @@ def test_material_pair_friction(show_viewer):
     box_speeds_end = torch.stack([box.get_dofs_velocity()[..., 0] for box in boxes], dim=-1)
     expected = torch.tensor([friction for *_, friction in BOXES], device=gs.device)
     assert_allclose((box_speeds_start - box_speeds_end) / (elapsed * GRAVITY), expected, tol=1e-4)
+
+    feet_expected = torch.tensor([friction for _, friction in FEET], device=gs.device)
+    feet_speeds_end = feet.get_dofs_velocity(dofs_idx_local=feet_x_dofs)
+    assert_allclose((feet_speeds_start - feet_speeds_end) / (elapsed * GRAVITY), feet_expected, tol=1e-4)
 
     spin_rate = FRICTION_TORSIONAL_PAIR * GRAVITY / (0.4 * RADIUS**2)
     assert_allclose(spin_w_start - spin_sphere.get_dofs_velocity()[..., 5], spin_rate * elapsed, rtol=5e-5)

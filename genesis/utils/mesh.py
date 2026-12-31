@@ -1826,19 +1826,24 @@ def postprocess_collision_geoms(
         -1 if watertighten is None else int(watertighten),
         coacd_options.model_dump(),
     ]
+    scalar_fields = tuple(name for name in gs.options.Geom.model_fields if name != "material")
+    materials_id = {}
     for g_info in g_infos:
         mesh = g_info["mesh"]
         geom_type = g_info.get("type")
         sol_params = g_info.get("sol_params")
+        material = g_info.get("material")
+        material_id = -1 if material is None else materials_id.setdefault(material, len(materials_id))
         key_parts += [
             np.ascontiguousarray(mesh.verts),
             np.ascontiguousarray(mesh.faces),
             -1 if geom_type is None else int(geom_type),
             int(g_info.get("contype", 0)),
             int(g_info.get("conaffinity", 0)),
+            material_id,
             *(
                 float("nan") if g_info.get(name) is None else float(g_info[name])
-                for name in (*gs.options.Geom.model_fields, "density")
+                for name in (*scalar_fields, "density")
             ),
             np.zeros(0) if sol_params is None else np.ascontiguousarray(sol_params, dtype=np.float64),
             np.ascontiguousarray(g_info.get("pos", gu.zero_pos()), dtype=np.float64),
@@ -1889,7 +1894,13 @@ def postprocess_collision_geoms(
             uvs=template.uvs,
             metadata=template.metadata.copy(),
         )
-        result.append({**g_info, "mesh": mesh})
+        src_material = g_infos[g_info["sources_idx"][0]].get("material")
+        out = {**g_info, "mesh": mesh}
+        if src_material is None:
+            out.pop("material", None)
+        else:
+            out["material"] = src_material
+        result.append(out)
     return result
 
 
@@ -2152,6 +2163,7 @@ def _postprocess_collision_geoms_impl(
         and len(g_infos) > 1
         and ((not convexify and watertighten is not None) or (not is_authored and must_decompose))
     ):
+        scalar_fields = tuple(name for name in gs.options.Geom.model_fields if name != "material")
         fusion_groups: list[list[int]] = []
         for i, g_info in enumerate(g_infos):
             # Join the first existing sub-group with a matching collision group and contact params, else open a new one.
@@ -2161,6 +2173,7 @@ def _postprocess_collision_geoms_impl(
                     if (
                         first_g_info["type"] not in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN)
                         and all(first_g_info.get(name) == g_info.get(name) for name in ("contype", "conaffinity"))
+                        and first_g_info.get("material") == g_info.get("material")
                         and all(
                             np.allclose(
                                 *(np.nan if info.get(name) is None else info[name] for info in (first_g_info, g_info)),
@@ -2169,7 +2182,7 @@ def _postprocess_collision_geoms_impl(
                             # A fused mesh carries one value of each quantity a geom takes from its asset or a
                             # patch (see 'gs.options.Geom'), so geoms differing in any stay separate. A
                             # quantity left unset, or given as None, compares as missing.
-                            for name in (*gs.options.Geom.model_fields, "density", "sol_params")
+                            for name in (*scalar_fields, "density", "sol_params")
                         )
                     ):
                         fusion_group.append(i)

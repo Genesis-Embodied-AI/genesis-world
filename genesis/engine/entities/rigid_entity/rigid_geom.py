@@ -51,7 +51,7 @@ class RigidGeom(BuildableMixin, RBC):
         self.desc: RigidGeomDescription = desc
         self._link: "RigidLink" = link
         self._entity: "RigidEntity" = link.entity
-        self._material: "RigidMaterial" = link.entity.material
+        self._material: "RigidMaterial" = desc.material
         self._solver: "RigidSolver" = link.entity.solver
 
         self._uid = gs.UID()
@@ -493,6 +493,13 @@ class RigidGeom(BuildableMixin, RBC):
         Get the UV coordinates of the geom.
         """
         return self._uvs
+
+    @property
+    def material(self) -> "RigidMaterial":
+        """
+        Get the material of the geom.
+        """
+        return self._material
 
     @property
     def surface(self):

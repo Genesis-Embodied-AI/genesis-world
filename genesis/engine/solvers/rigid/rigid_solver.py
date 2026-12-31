@@ -1155,12 +1155,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         self._material_pairs.append(pair)
 
     def _create_data_manager(self):
-        materials_name = {entity.material.name for entity in self._entities if entity.material.name is not None}
+        geoms = self.geoms
+        materials_name = {geom.material.name for geom in geoms if geom.material.name is not None}
         for pair in self._material_pairs:
             for side in (pair.material_a, pair.material_b):
                 if isinstance(side, str) and side not in materials_name:
-                    gs.raise_exception(f"No rigid entity is made of material '{side}', which a material pair sets.")
-        geoms = self.geoms
+                    gs.raise_exception(f"No rigid geom is made of material '{side}', which a material pair sets.")
         geoms_unset_frictions = [
             tuple(
                 name
@@ -1175,7 +1175,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         ]
         geoms_contact_group_idx, contact_groups_friction = resolve_material_pairs(
             self._material_pairs,
-            [geom.entity.material for geom in geoms],
+            [geom.material for geom in geoms],
             geoms_unset_frictions,
             fields=("friction", "friction_torsional", "friction_rolling"),
         )

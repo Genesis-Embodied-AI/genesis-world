@@ -5,16 +5,28 @@ from typing import Annotated, Self
 
 import numpy as np
 
-from pydantic import ConfigDict, Field, StrictBool, model_validator
+from pydantic import ConfigDict, Field, StrictBool, StrictStr, model_validator
 
 import genesis as gs
-from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
+from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType, Rigid
 from genesis.repr_base import get_public_name
 from genesis.typing import ValidFloat
 
 from . import indices
 from .options import Options
 from .surfaces import DynamicVertices, Surface
+
+# Fields of gs.materials.Rigid that act on the entity (or link) as a whole and cannot be overridden per geom
+_ENTITY_ONLY_MATERIAL_FIELDS = (
+    "use_visual_raycasting",
+    "sph_drop_retention",
+    "gravity_compensation",
+    "coup_type",
+    "coup_links",
+    "enable_coup_collision",
+    "coup_collision_links",
+    "contact_resistance",
+)
 
 
 class _FrozenOptions(Options):
@@ -31,6 +43,12 @@ class Geom(_FrozenOptions):
 
     Parameters
     ----------
+    material : gs.materials.Rigid | str | None, optional
+        The material of the selected collision geoms. Given as a ``gs.materials.Rigid``, it replaces the entity's
+        material for those geoms (fields left None keep what the asset states, else the solver default); entity-level
+        coupling and gravity-compensation fields cannot be set on it. Given as a string, it sets only the material
+        ``name`` of the selected geoms without overwriting any other material field. Given as None, the geoms keep the
+        entity's material.
     rho : float | None, optional
         The density (kg/m^3). It estimates the mass and the inertia of a link the asset states none for, or of every
         moving link under the 'recompute_inertia' option of the morph. An aligned body is then simulated unaligned.
@@ -47,11 +65,23 @@ class Geom(_FrozenOptions):
         Given as None, it takes the ``visualize_contact`` of the entity spec.
     """
 
+    material: Rigid | Annotated[StrictStr, Field(min_length=1)] | None = None
     rho: ValidFloat | None = None
     friction: FrictionType | None = None
     friction_torsional: FrictionTorsionalType | None = None
     friction_rolling: FrictionRollingType | None = None
     visualize_contact: StrictBool | None = None
+
+    @model_validator(mode="after")
+    def _check_material(self) -> Self:
+        if isinstance(self.material, Rigid):
+            invalid = [name for name in _ENTITY_ONLY_MATERIAL_FIELDS if name in self.material.model_fields_set]
+            if invalid:
+                gs.raise_exception(
+                    f"gs.options.Geom.material cannot set entity-level field(s) {invalid}. "
+                    "Set them on the entity material instead."
+                )
+        return self
 
 
 class VGeom(_FrozenOptions):

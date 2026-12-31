@@ -235,8 +235,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
         materials_cls_by_name = {}
-        for entity in self._entities:
-            material = entity.material
+        materials = [entity.material for entity in self._entities]
+        materials.extend(geom.material for geom in self.rigid_solver.geoms)
+        for material in materials:
             if material.name is not None:
                 prev_cls = materials_cls_by_name.setdefault(material.name, type(material))
                 if prev_cls is not type(material):

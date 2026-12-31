@@ -236,8 +236,11 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
         ),
     )
     rigid_spec.select(gs.indices.Link.subtree("box_*")).set_friction(1.0)
+    rigid_spec.select(gs.indices.Link.named("box_baselink")).set_material(
+        gs.materials.Rigid(name="steel", friction=0.4)
+    )
     with rigid_spec.select(gs.indices.Link.named("box_baselink")) as box_link:
-        box_link.select(gs.indices.Geom.at([0])).set_rho(1000.0)
+        box_link.select(gs.indices.Geom.at([0])).set_material("pad").set_rho(1000.0)
         box_link.select(gs.indices.Geom.at(slice(0, 1))).set_friction_rolling(0.001)
     rigid_spec.select(gs.indices.Geom.named("box*") | gs.indices.Geom.named("*")).set_friction(2.0)
     rigid_spec.select(gs.indices.Link.named("box_baselink")).set_surface(
@@ -299,6 +302,8 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
         gs.entities.Rigid(morph=())
     with pytest.raises(gs.GenesisException, match="sets no field"):
         box_spec.select(gs.indices.Geom.at(0)).set(gs.options.Geom())
+    with pytest.raises(gs.GenesisException, match="gravity_compensation"):
+        gs.options.Geom(material=gs.materials.Rigid(gravity_compensation=1.0))
     out_of_range_spec = box_spec.model_copy()
     out_of_range_spec.select(gs.indices.Link.named("box_baselink")).select(gs.indices.Geom.at(1)).set_friction(1.0)
     with pytest.raises(gs.GenesisException, match="selects no valid geom among 1"):
