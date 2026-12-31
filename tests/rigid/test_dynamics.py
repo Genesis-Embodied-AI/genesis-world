@@ -1092,9 +1092,9 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
         ("crossed_chains", gs.friction_cone.elliptic, gs.contact_resolution.convex, 1000.0),
         ("crossed_chains", gs.friction_cone.elliptic, gs.contact_resolution.signorini, 1000.0),
         ("forked_chain", gs.friction_cone.elliptic, gs.contact_resolution.convex, 1000.0),
-        # Increasing impratio also stiffens the normal response of a pyramid
-        ("forked_chain", gs.friction_cone.pyramidal, gs.contact_resolution.convex, 1.0),
-        ("crossed_chains", gs.friction_cone.pyramidal, gs.contact_resolution.convex, 1.0),
+        # Increasing impratio stiffens the normal response of a pyramid. A tiny step can change the support force.
+        ("forked_chain", gs.friction_cone.pyramidal, gs.contact_resolution.convex, 1000.0),
+        ("long_crossed_chains", gs.friction_cone.pyramidal, gs.contact_resolution.convex, 1.0),
     ],
 )
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
