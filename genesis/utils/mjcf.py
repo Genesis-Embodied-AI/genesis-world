@@ -491,7 +491,11 @@ def parse_link(mj, i_l, scale):
                 gainprm = mj.actuator_gainprm[i_a]
                 biasprm = mj.actuator_biasprm[i_a]
                 j_info["dofs_act_gain"] = np.full((n_dofs,), float(gear * gainprm[0] * scale**3), dtype=gs.np_float)
-                j_info["dofs_act_bias"] = np.tile(gear * biasprm[:3] * scale**3, (n_dofs, 1)).astype(gs.np_float)
+                bias = gear * biasprm[:3]
+                if mj.actuator_trntype[i_a] == mujoco.mjtTrn.mjTRN_JOINT:
+                    # The actuator sees the joint position and velocity multiplied by the gear
+                    bias[1:] *= gear
+                j_info["dofs_act_bias"] = np.tile(bias * scale**3, (n_dofs, 1)).astype(gs.np_float)
 
             if mj.actuator_ctrllimited[i_a] and biastype == mujoco.mjtBias.mjBIAS_NONE:
                 # A negative gear swaps the bounds.
