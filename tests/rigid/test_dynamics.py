@@ -1156,6 +1156,37 @@ def test_chain_impact(xml_path, friction_cone, contact_resolution, impratio, sho
     assert_allclose(heights.amin(dim=-1), 0.005, atol=1e-4)
 
 
+@pytest.mark.parametrize("model_name", ["branched_arm"])
+def test_cg_joint_friction(xml_path, show_viewer, tol):
+    # With one sliding joint the constraint force lies on a single axis. Conjugate gradient with the mass matrix as
+    # preconditioner must recover its effect on the entire tree in one iteration.
+    FRICTIONLOSS = 0.1
+    TORQUES = (0.6, -0.5, 0.0)
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+            constraint_solver=gs.constraint_solver.CG,
+            integrator=gs.integrator.Euler,
+            iterations=1,
+        ),
+        show_viewer=show_viewer,
+    )
+    arm = scene.add_entity(gs.morphs.MJCF(file=xml_path))
+    scene.build(n_envs=len(TORQUES))
+
+    arm.set_dofs_damping(0.0)
+    arm.set_dofs_frictionloss(FRICTIONLOSS, dofs_idx_local=arm.n_dofs - 1)
+    torque = torch.zeros_like(arm.get_dofs_velocity())
+    torque[:, -1] = torch.as_tensor(TORQUES, dtype=gs.tc_float, device=gs.device)
+    arm.control_dofs_force(torque)
+    mass_mat = arm.get_mass_mat()
+    scene.step()
+
+    inertial_force = (mass_mat @ arm.get_dofs_acc()[..., None])[..., 0]
+    assert_allclose(inertial_force, torque - FRICTIONLOSS * torque.sign(), tol=tol)
+
+
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["long_branched_chain", "wide_tree"])
 def test_mass_mat(xml_path, show_viewer, tol):

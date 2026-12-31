@@ -282,6 +282,37 @@ def qd_lane_slot_read(values: qd.template(), k: int, block_dim: qd.template()):
 
 
 @qd.func
+def qd_block_solve_ltdl(tid: int, b: qd.template(), D_inv: qd.template(), sh_L: qd.template(), n: int):
+    """Solve L^T D L x = b with a warp, where D is diagonal and L unit lower triangular.
+
+    Each lane owns the same strided rows of the right-hand sides, inverse diagonal and solution, as in
+    qd_lane_slot_read. The strict lower triangle is packed by row in shared memory. Broadcast each solved row once and
+    subtract its contribution from every remaining equation. All lanes must enter both sweeps.
+    """
+    N_LANES = qd.static(32)
+    x = b
+    for j_rev in range(n - 1):
+        j = n - 1 - j_rev
+        x_j = qd_lane_slot_read(x, j, N_LANES)
+        for k in qd.static(range(x.n)):
+            i = k * N_LANES + tid
+            if i < j:
+                x_i = qd_lane_local_get(x, k, N_LANES) - sh_L[j * (j - 1) // 2 + i] * x_j
+                qd_lane_local_set(x, k, x_i, N_LANES)
+    for k in qd.static(range(x.n)):
+        x_i = qd_lane_local_get(x, k, N_LANES) * D_inv[k]
+        qd_lane_local_set(x, k, x_i, N_LANES)
+    for j in range(n - 1):
+        x_j = qd_lane_slot_read(x, j, N_LANES)
+        for k in qd.static(range(x.n)):
+            i = k * N_LANES + tid
+            if j < i and i < n:
+                x_i = qd_lane_local_get(x, k, N_LANES) - sh_L[i * (i - 1) // 2 + j] * x_j
+                qd_lane_local_set(x, k, x_i, N_LANES)
+    return x
+
+
+@qd.func
 def qd_lane_slot_gather(values: qd.template(), k: int, block_dim: qd.template()):
     """Read a slot of a buffer spread over the lanes of a block, each lane naming a slot of its own.
 

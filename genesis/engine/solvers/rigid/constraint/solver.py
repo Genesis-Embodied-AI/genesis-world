@@ -7095,14 +7095,81 @@ def func_update_gradient(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    is_seed: qd.template(),
 ):
-    """Compute the gradient of every env and its solve (Mgrad = H^-1 grad for Newton, M^-1 grad for CG), one
-    thread per env."""
-    B = constraint_state.jac.shape[2]
+    """Compute the gradient and its preconditioned direction for every island still iterating.
 
-    qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
-    for i_b in range(B):
-        func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    The conjugate gradient solver applies the inverse mass matrix on every iteration. When the blocks fit in shared
+    memory, a warp handles one tree. The other solves run one thread per environment, including the Hessian factor
+    if that thread owns the entire Newton iteration.
+    """
+    B = constraint_state.grad.shape[1]
+    if qd.static(rigid_config.solver_type == gs.constraint_solver.CG and rigid_config.enable_shared_mass_assembly):
+        N_LANES = qd.static(32)
+        MAX_DOFS = qd.static(rigid_config.max_dofs_per_block)
+        N_CHUNKS = qd.static((MAX_DOFS + N_LANES - 1) // N_LANES)
+        n_trees = rigid_info.trees_n_dofs.shape[0]
+        qd.loop_config(name="precondition_cg", block_dim=N_LANES)
+        for i_bt, tid in qd.ndrange(B * n_trees, N_LANES):
+            i_b, i_t = i_bt // n_trees, i_bt % n_trees
+            sh_L = qd.simt.block.SharedArray((MAX_DOFS * (MAX_DOFS - 1) // 2,), gs.qd_float)
+            i_island = 0
+            if qd.static(not rigid_config.is_single_island):
+                i_island = island_state.trees_island_idx[i_t, i_b]
+            if i_island >= 0 and constraint_state.is_improved[i_b]:
+                if constraint_state.island.is_improved[i_island, i_b]:
+                    i_d_tree = rigid_info.trees_dof_start[i_t]
+                    n_dofs_tree = rigid_info.trees_n_dofs[i_t]
+                    i_d_start = i_d_tree
+                    for _ in range(n_dofs_tree):
+                        if i_d_start >= i_d_tree + n_dofs_tree:
+                            break
+                        i_d_end = rigid_info.dofs_mass_block_end[i_d_start]
+                        n_dofs = i_d_end - i_d_start
+                        grad = qd.Vector.zero(gs.qd_float, N_CHUNKS)
+                        D_inv = qd.Vector.zero(gs.qd_float, N_CHUNKS)
+                        for i_chunk_ in qd.static(range(N_CHUNKS)):
+                            i_d_ = i_chunk_ * N_LANES + tid
+                            if i_d_ < n_dofs:
+                                i_d = i_d_start + i_d_
+                                grad[i_chunk_] = (
+                                    constraint_state.Ma[i_d, i_b]
+                                    - dyn_state.dofs.qf_smooth[i_d, i_b]
+                                    - constraint_state.qfrc_constraint[i_d, i_b]
+                                )
+                                constraint_state.grad[i_d, i_b] = grad[i_chunk_]
+                                D_inv[i_chunk_] = rigid_info.mass_mat_D_inv[i_d, i_b]
+                        # The factor writes only the ancestors of each dof. An entry across branches is zero even
+                        # when the scratch array still holds data from another step.
+                        n_entries = n_dofs * (n_dofs - 1) // 2
+                        for i_chunk_ in range((n_entries + N_LANES - 1) // N_LANES):
+                            i_flat = i_chunk_ * N_LANES + tid
+                            if i_flat < n_entries:
+                                i_d_, j_d_ = func_linear_to_lower_tri(i_flat, is_strict=True)
+                                i_d, j_d = i_d_start + i_d_, i_d_start + j_d_
+                                L_ij = gs.qd_float(0.0)
+                                if rigid_info.mass_parent_mask[i_d, j_d] > 0.0:
+                                    L_ij = rigid_info.mass_mat_L[i_d, j_d, i_b]
+                                sh_L[i_flat] = L_ij
+                        su.qd_warp_sync(rigid_config.backend)
+                        Mgrad = su.qd_block_solve_ltdl(tid, grad, D_inv, sh_L, n_dofs)
+                        for i_chunk_ in qd.static(range(N_CHUNKS)):
+                            i_d_ = i_chunk_ * N_LANES + tid
+                            if i_d_ < n_dofs:
+                                constraint_state.Mgrad[i_d_start + i_d_, i_b] = Mgrad[i_chunk_]
+                        su.qd_warp_sync(rigid_config.backend)
+                        i_d_start = i_d_end
+    else:
+        qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
+        for i_b in range(B):
+            if qd.static(is_seed) or (constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]):
+                if qd.static(not is_seed and rigid_config.has_per_env_solve_seed):
+                    func_hessian_and_cholesky_factor_direct_per_env(
+                        i_b, island_state, constraint_state, rigid_info, rigid_config
+                    )
+                func_update_gradient_per_env(
+                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                )
 
 
 @qd.func
@@ -7362,7 +7429,9 @@ def func_solve_init_pre(
 
         if qd.static(not rigid_config.has_per_env_solve_seed):
             # Initial gradient (Mgrad = H^-1 grad for Newton, grad for CG), the decomposed arm's first search direction
-            func_update_gradient(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
+            func_update_gradient(
+                dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, is_seed=True
+            )
 
 
 @qd.func

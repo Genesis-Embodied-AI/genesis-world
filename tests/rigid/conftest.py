@@ -1081,6 +1081,11 @@ def _build_hinge_tree(model_name, n_trunk_links, n_branches, n_branch_links):
 
 
 @pytest.fixture(scope="session")
+def branched_arm():
+    return _build_hinge_tree("branched_arm", n_trunk_links=3, n_branches=4, n_branch_links=8)
+
+
+@pytest.fixture(scope="session")
 def long_branched_chain():
     # Chains of 96 dofs, along which the mass matrix is factored, the branches sharing their first 64 dofs
     return _build_hinge_tree("long_branched_chain", n_trunk_links=64, n_branches=2, n_branch_links=32)
