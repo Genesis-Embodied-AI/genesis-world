@@ -29,6 +29,10 @@ def _validate_sampler(v: str) -> str:
 SamplerType = Annotated[str, BeforeValidator(_validate_sampler)]
 
 
+class EntityOnly:
+    """Metadata marker for material fields that apply to the entity as a whole and cannot be overridden per geom."""
+
+
 class Material[EntityT: "Entity"](Options):
     """
     The base class of materials.
@@ -52,7 +56,7 @@ class Material[EntityT: "Entity"](Options):
     whether their visual geoms admit DynamicVertices."""
 
     name: Annotated[StrictStr, Field(min_length=1)] | None = None
-    use_visual_raycasting: StrictBool | None = None
+    use_visual_raycasting: Annotated[StrictBool | None, EntityOnly] = None
 
     @field_validator("use_visual_raycasting")
     @classmethod

@@ -5,6 +5,7 @@ from pydantic import Field, StrictBool, model_validator
 import genesis as gs
 from genesis.typing import NonNegativeFloat, PositiveFloat, StrictInt, StrArrayType, ValidFloat
 
+from .base import EntityOnly
 from .kinematic import Kinematic
 
 if TYPE_CHECKING:
@@ -110,20 +111,20 @@ class Rigid(Kinematic["RigidEntity"]):
     friction: FrictionType | None = None
     friction_torsional: FrictionTorsionalType | None = None
     friction_rolling: FrictionRollingType | None = None
-    needs_coup: StrictBool = True
+    needs_coup: Annotated[StrictBool, EntityOnly] = True
     coup_friction: NonNegativeFloat = 0.1
     coup_softness: NonNegativeFloat = 0.002
     coup_restitution: Annotated[ValidFloat, Field(ge=0.0, le=1.0)] = 0.0
-    sph_drop_retention: NonNegativeFloat = 0.0
+    sph_drop_retention: Annotated[NonNegativeFloat, EntityOnly] = 0.0
     sdf_cell_size: PositiveFloat = 0.005
     sdf_min_res: Annotated[StrictInt, Field(ge=16)] = 32
     sdf_max_res: Annotated[StrictInt, Field(ge=16)] = 128
-    gravity_compensation: ValidFloat = 0.0
-    coup_type: CoupType | None = None
-    coup_links: StrArrayType | None = None
-    enable_coup_collision: StrictBool = True
-    coup_collision_links: StrArrayType | None = None
-    contact_resistance: PositiveFloat | None = None
+    gravity_compensation: Annotated[ValidFloat, EntityOnly] = 0.0
+    coup_type: Annotated[CoupType | None, EntityOnly] = None
+    coup_links: Annotated[StrArrayType | None, EntityOnly] = None
+    enable_coup_collision: Annotated[StrictBool, EntityOnly] = True
+    coup_collision_links: Annotated[StrArrayType | None, EntityOnly] = None
+    contact_resistance: Annotated[PositiveFloat | None, EntityOnly] = None
 
     @model_validator(mode="before")
     @classmethod

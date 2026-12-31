@@ -8,25 +8,13 @@ import numpy as np
 from pydantic import ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
+from genesis.engine.materials.base import EntityOnly
 from genesis.engine.materials.rigid import Rigid
 from genesis.repr_base import get_public_name
 
 from . import indices
 from .options import Options
 from .surfaces import DynamicVertices, Surface
-
-# Fields of gs.materials.Rigid that act on the entity (or link) as a whole and cannot be overridden per geom
-_ENTITY_ONLY_MATERIAL_FIELDS = (
-    "use_visual_raycasting",
-    "needs_coup",
-    "sph_drop_retention",
-    "gravity_compensation",
-    "coup_type",
-    "coup_links",
-    "enable_coup_collision",
-    "coup_collision_links",
-    "contact_resistance",
-)
 
 
 class _FrozenOptions(Options):
@@ -61,8 +49,11 @@ class Geom(_FrozenOptions):
 
     @model_validator(mode="after")
     def _check_material(self) -> Self:
-        if isinstance(self.material, Rigid):
-            invalid = [name for name in _ENTITY_ONLY_MATERIAL_FIELDS if name in self.material.model_fields_set]
+        if self.material is not None:
+            model_fields = type(self.material).model_fields
+            invalid = sorted(
+                name for name in self.material.model_fields_set if EntityOnly in model_fields[name].metadata
+            )
             if invalid:
                 gs.raise_exception(
                     f"gs.options.Geom.material cannot set entity-level field(s) {invalid}. "
