@@ -6,7 +6,7 @@ from collections.abc import Sequence
 import numpy as np
 
 import genesis as gs
-from genesis.engine.materials.base import FieldRole, Material
+from genesis.engine.materials.base import IgnorePairEquality, Material
 from genesis.engine.materials.rigid import Rigid
 from genesis.options.contacts import RigidContact
 
@@ -39,7 +39,7 @@ class MaterialPairDescription:
     def sides_key(self) -> frozenset:
         """What identifies the two materials, whatever their order."""
         return frozenset(
-            side if isinstance(side, type) else side._physical_key for side in (self.material_a, self.material_b)
+            side if isinstance(side, type) else side._pair_key for side in (self.material_a, self.material_b)
         )
 
 
@@ -48,16 +48,16 @@ def _get_side_rank(side: Material | type[Material], material: Material) -> int |
     None without a match."""
     if isinstance(side, type):
         return 1 + type(material).__mro__.index(side) if isinstance(material, side) else None
-    return 0 if side._physical_key == material._physical_key else None
+    return 0 if side._pair_key == material._pair_key else None
 
 
 def format_material(material: Material) -> str:
-    """Format a material on one line, with the physical fields it was given alone."""
+    """Format a material on one line, with the fields participating in pair equality alone."""
     model_fields = type(material).model_fields
     fields = ", ".join(
         f"{name}={getattr(material, name)!r}"
         for name in sorted(material.model_fields_set)
-        if FieldRole.SIMULATION not in model_fields[name].metadata
+        if IgnorePairEquality not in model_fields[name].metadata
     )
     return f"{type(material).__name__}({fields})"
 

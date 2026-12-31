@@ -1,5 +1,4 @@
 import re
-from enum import Enum, auto
 from typing import TYPE_CHECKING, Annotated, ClassVar
 
 from pydantic import BeforeValidator, ConfigDict, StrictBool, StrictStr, field_validator
@@ -30,12 +29,8 @@ def _validate_sampler(v: str) -> str:
 SamplerType = Annotated[str, BeforeValidator(_validate_sampler)]
 
 
-class FieldRole(Enum):
-    """What a field of a material stands for, given beside its type as ``Annotated[..., FieldRole.SIMULATION]``."""
-
-    SIMULATION = auto()
-    """How the entities of the material are simulated rather than what they are made of, such as the resolution of a
-    grid. Materials differing by such fields alone are the same material in a pair (see ``Scene.set_material_pair``)."""
+class IgnorePairEquality:
+    """Metadata marker excluding a material field from material-pair equality (see ``Scene.set_material_pair``)."""
 
 
 class Material[EntityT: "Entity"](Options):
@@ -61,7 +56,7 @@ class Material[EntityT: "Entity"](Options):
     whether their visual geoms admit DynamicVertices."""
 
     name: StrictStr | None = None
-    use_visual_raycasting: Annotated[StrictBool | None, FieldRole.SIMULATION] = None
+    use_visual_raycasting: Annotated[StrictBool | None, IgnorePairEquality] = None
 
     @field_validator("use_visual_raycasting")
     @classmethod
@@ -74,14 +69,14 @@ class Material[EntityT: "Entity"](Options):
         return value
 
     @property
-    def _physical_key(self) -> tuple:
-        """What identifies the material in a pair: its class and its fields, those of role SIMULATION excluded."""
+    def _pair_key(self) -> tuple:
+        """What identifies the material in a pair: its class and its fields, those marked IgnorePairEquality excluded."""
         cls = type(self)
         return (
             cls,
             *(
                 getattr(self, name)
                 for name, info in cls.model_fields.items()
-                if FieldRole.SIMULATION not in info.metadata
+                if IgnorePairEquality not in info.metadata
             ),
         )

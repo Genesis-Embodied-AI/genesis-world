@@ -1155,10 +1155,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         self._material_pairs.append(pair)
 
     def _create_data_manager(self):
-        materials_key = {entity.material._physical_key for entity in self._entities}
+        materials_key = {entity.material._pair_key for entity in self._entities}
         for pair in self._material_pairs:
             for side in (pair.material_a, pair.material_b):
-                if not isinstance(side, type) and side._physical_key not in materials_key:
+                if not isinstance(side, type) and side._pair_key not in materials_key:
                     gs.raise_exception(
                         f"No rigid entity is made of {format_material(side)}, which a material pair sets."
                     )

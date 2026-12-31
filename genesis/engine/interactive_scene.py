@@ -367,12 +367,12 @@ class InteractiveScene:
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}
-                materials_key = {entity.material._physical_key for entity in scene.sim.rigid_solver.entities}
+                materials_key = {entity.material._pair_key for entity in scene.sim.rigid_solver.entities}
                 for pair in material_pairs:
                     missing = [
                         format_material(side)
                         for side in (pair.material_a, pair.material_b)
-                        if not isinstance(side, type) and side._physical_key not in materials_key
+                        if not isinstance(side, type) and side._pair_key not in materials_key
                     ]
                     if not missing:
                         scene.sim.set_material_pair(pair)
