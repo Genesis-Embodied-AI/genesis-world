@@ -482,6 +482,48 @@ def _func_load_triangle(i_f: int, phase: qd.template(), dyn_info: DynInfo, rigid
 
 
 @qd.func
+def _func_is_segment_inside_box_face_slab(
+    va: qd.types.vector(3),
+    vb: qd.types.vector(3),
+    normal_b: qd.types.vector(3),
+    box_half_ext: qd.types.vector(3),
+    edge_normal_cos: float,
+) -> bool:
+    """Return whether segment [va, vb] lies strictly inside the single-face Voronoi slab of normal_b on a box.
+
+    For each tangential axis k != n, f_k(p) = (h_k - |p_k|) + min(s_n * p_n - h_n, 0) is concave. When s_n * p_n > 0
+    and f_k(p) > 0 at both endpoints, every point on [va, vb] has constant face normal s_n * e_n and cannot cross a box
+    edge.
+    """
+    is_inside = False
+    n_abs = qd.abs(normal_b)
+    if n_abs[0] > edge_normal_cos or n_abs[1] > edge_normal_cos or n_abs[2] > edge_normal_cos:
+        is_x = n_abs[0] >= n_abs[1] and n_abs[0] >= n_abs[2]
+        is_y = (not is_x) and (n_abs[1] >= n_abs[2])
+        s_n = 1.0 if (normal_b[0] if is_x else (normal_b[1] if is_y else normal_b[2])) >= 0.0 else -1.0
+        h_n = box_half_ext[0] if is_x else (box_half_ext[1] if is_y else box_half_ext[2])
+        h_1 = box_half_ext[1] if is_x else (box_half_ext[2] if is_y else box_half_ext[0])
+        h_2 = box_half_ext[2] if is_x else (box_half_ext[0] if is_y else box_half_ext[1])
+        pa_n = s_n * (va[0] if is_x else (va[1] if is_y else va[2]))
+        pb_n = s_n * (vb[0] if is_x else (vb[1] if is_y else vb[2]))
+        if pa_n > 0.0 and pb_n > 0.0:
+            pa_1 = va[1] if is_x else (va[2] if is_y else va[0])
+            pb_1 = vb[1] if is_x else (vb[2] if is_y else vb[0])
+            pa_2 = va[2] if is_x else (va[0] if is_y else va[1])
+            pb_2 = vb[2] if is_x else (vb[0] if is_y else vb[1])
+            da_in = qd.min(pa_n - h_n, 0.0)
+            db_in = qd.min(pb_n - h_n, 0.0)
+            if (
+                h_1 - qd.abs(pa_1) + da_in > 0.0
+                and h_2 - qd.abs(pa_2) + da_in > 0.0
+                and h_1 - qd.abs(pb_1) + db_in > 0.0
+                and h_2 - qd.abs(pb_2) + db_in > 0.0
+            ):
+                is_inside = True
+    return is_inside
+
+
+@qd.func
 def _func_eval_sub_candidate(
     i_sub: int,
     i_f: int,
@@ -565,6 +607,7 @@ def _func_eval_sub_candidate(
             pos_probe = vert_b
     elif (
         phase.is_polyhedral_pair
+        and dyn_info.geoms.type[phase.j_gb] != gs.GEOM_TYPE.PLANE
         and fw.is_refined
         and fw.sd < phase.accept_margin
         and (fw.sd_v0 >= 0.0 or fw.sd_v1 >= 0.0 or fw.sd_v2 >= 0.0)
@@ -580,16 +623,22 @@ def _func_eval_sub_candidate(
             edge_a, edge_b = edge_b, edge_a
             sd_a, sd_b = sd_b, sd_a
         if sd_b >= -phase.accept_margin:
-            edge_vec = edge_b - edge_a
-            edge_len = edge_vec.norm()
-            if edge_len > EPS and edge_vec.dot(fw.normal) < EDGE_LEAVING_COS * edge_len:
-                is_edge_sub = True
-                is_active = True
-                edge_dir = edge_vec / edge_len
-                step_tol = qd.max(1e-4 * edge_len, EPS)
-                seed_nudge = 0.05 * phase.h_max_b if phase.h_max_b > EPS else 1e-3 * edge_len
-                s_start = 0.0 if sd_a < 0.0 else qd.math.clamp((fw.pos - edge_a).dot(edge_dir), 0.0, edge_len)
-                pos_start = edge_a + s_start * edge_dir
+            is_box_interior_edge = dyn_info.geoms.type[
+                phase.j_gb
+            ] == gs.GEOM_TYPE.BOX and _func_is_segment_inside_box_face_slab(
+                edge_a, edge_b, fw.normal, 0.5 * dyn_info.geoms.data[phase.j_gb][:3], EDGE_NORMAL_COS
+            )
+            if not is_box_interior_edge:
+                edge_vec = edge_b - edge_a
+                edge_len = edge_vec.norm()
+                if edge_len > EPS and edge_vec.dot(fw.normal) < EDGE_LEAVING_COS * edge_len:
+                    is_edge_sub = True
+                    is_active = True
+                    edge_dir = edge_vec / edge_len
+                    step_tol = qd.max(1e-4 * edge_len, EPS)
+                    seed_nudge = 0.05 * phase.h_max_b if phase.h_max_b > EPS else 1e-3 * edge_len
+                    s_start = 0.0 if sd_a < 0.0 else qd.math.clamp((fw.pos - edge_a).dot(edge_dir), 0.0, edge_len)
+                    pos_start = edge_a + s_start * edge_dir
 
     # Unified 9-step state machine keeping a single func_sdf_and_grad_local and a single _func_refine_near_surface
     # call site across FW, vertex, smooth-primitive projection, and edge-trace evaluations.
@@ -598,52 +647,60 @@ def _func_eval_sub_candidate(
     sub_normal_b = qd.Vector.zero(gs.qd_float, 3)
     is_valid = False
     for i_step in range(9):
+        if not is_active:
+            break
         is_eval_step = False
         s_try = 0.0
-        if is_active:
-            if not is_edge_sub:
+        if not is_edge_sub:
+            is_eval_step = True
+        else:
+            is_need_sdf = True
+            if i_step == 0:
                 is_eval_step = True
-            else:
-                is_need_sdf = True
-                if i_step == 0:
-                    is_eval_step = True
-                    pos_probe = edge_a + s_start * edge_dir
-                elif i_step <= 2:
-                    if is_seed_ok and sd_seed >= 0.0:
-                        proj_n = normal_seed.dot(edge_dir)
-                        if qd.abs(proj_n) > EDGE_DESCENT_COS:
-                            s_next = qd.math.clamp(s_start - (sd_seed + seed_nudge) / proj_n, 0.0, edge_len)
-                            if qd.abs(s_next - s_start) > step_tol:
-                                s_start = s_next
-                                is_eval_step = True
-                                pos_probe = edge_a + s_start * edge_dir
-                elif i_step == 3:
-                    if is_seed_ok and sd_seed < 0.0 and normal_seed.dot(fw.normal) > EDGE_NORMAL_COS:
-                        pos_start = edge_a + s_start * edge_dir
-                        s_max = edge_len - s_start
-                        # Clip ray pos_start + s * edge_dir to j_gb's local AABB
-                        if dyn_info.geoms.type[phase.j_gb] != gs.GEOM_TYPE.PLANE:
-                            aabb_min_b = rigid_info.geoms_AABB0[phase.j_gb, 0]
-                            aabb_max_b = rigid_info.geoms_AABB0[phase.j_gb, 7]
-                            aabb_far = qd.select(edge_dir >= 0.0, aabb_max_b, aabb_min_b)
-                            is_axis_active = qd.abs(edge_dir) > EPS
-                            safe_dir = qd.select(is_axis_active, edge_dir, 1.0)
-                            t_slab = qd.select(is_axis_active, qd.max((aabb_far - pos_start) / safe_dir, 0.0), s_max)
-                            s_max = qd.min(s_max, t_slab.min())
-                        s_best = 0.0
-                        sd_best = sd_seed
-                        normal_best = normal_seed
-                        is_edge_hit = True
-                        if s_max > step_tol:
-                            s_try = s_max
-                            pos_probe = pos_start + s_try * edge_dir
+                pos_probe = edge_a + s_start * edge_dir
+            elif i_step <= 2:
+                if is_seed_ok and sd_seed >= 0.0:
+                    proj_n = normal_seed.dot(edge_dir)
+                    if qd.abs(proj_n) > EDGE_DESCENT_COS:
+                        s_next = qd.math.clamp(s_start - (sd_seed + seed_nudge) / proj_n, 0.0, edge_len)
+                        if qd.abs(s_next - s_start) > step_tol:
+                            s_start = s_next
                             is_eval_step = True
-                elif is_bisecting:
-                    span = s_hi - s_lo
+                            pos_probe = edge_a + s_start * edge_dir
+            elif i_step == 3:
+                if is_seed_ok and sd_seed < 0.0 and normal_seed.dot(fw.normal) > EDGE_NORMAL_COS:
+                    pos_start = edge_a + s_start * edge_dir
+                    s_max = edge_len - s_start
+                    # Clip ray pos_start + s * edge_dir to j_gb's local AABB
+                    if dyn_info.geoms.type[phase.j_gb] != gs.GEOM_TYPE.PLANE:
+                        aabb_min_b = rigid_info.geoms_AABB0[phase.j_gb, 0]
+                        aabb_max_b = rigid_info.geoms_AABB0[phase.j_gb, 7]
+                        aabb_far = qd.select(edge_dir >= 0.0, aabb_max_b, aabb_min_b)
+                        is_axis_active = qd.abs(edge_dir) > EPS
+                        safe_dir = qd.select(is_axis_active, edge_dir, 1.0)
+                        t_slab = qd.select(is_axis_active, qd.max((aabb_far - pos_start) / safe_dir, 0.0), s_max)
+                        s_max = qd.min(s_max, t_slab.min())
+                    s_best = 0.0
+                    sd_best = sd_seed
+                    normal_best = normal_seed
+                    is_edge_hit = True
+                    if s_max > step_tol:
+                        s_try = s_max
+                        pos_probe = pos_start + s_try * edge_dir
+                        is_eval_step = True
+                    else:
+                        is_active = False
+                else:
+                    is_active = False
+            elif is_bisecting:
+                span = s_hi - s_lo
+                if span > step_tol:
                     step_back = qd.max(qd.max(sd_hi, 0.0), 0.25 * span)
                     s_try = qd.max(s_lo + 0.1 * span, s_hi - step_back)
                     pos_probe = pos_start + s_try * edge_dir
                     is_eval_step = True
+                else:
+                    is_active = False
 
         if is_eval_step:
             is_refine_step = True
@@ -698,12 +755,18 @@ def _func_eval_sub_candidate(
                         s_best = s_max
                         sd_best = sd_p
                         normal_best = normal_p
+                        is_active = False
                     else:
                         s_lo = 0.0
                         s_hi = s_max
                         sd_hi = sd_p
                         is_hi_boundary = not (is_ok_p and normal_p.dot(fw.normal) > EDGE_NORMAL_COS)
-                        is_bisecting = True
+                        # Each face region of a convex box is convex; an AABB-clipped segment whose endpoints share the
+                        # same face normal never crosses a box edge, so bisection cannot locate a boundary corner.
+                        if is_hi_boundary or dyn_info.geoms.type[phase.j_gb] != gs.GEOM_TYPE.BOX:
+                            is_bisecting = True
+                        else:
+                            is_active = False
                 else:
                     if is_ok_p and sd_p < 0.0 and normal_p.dot(fw.normal) > EDGE_NORMAL_COS:
                         s_lo = s_try
@@ -970,7 +1033,8 @@ def _func_emit_slot_contacts(
     use_atomic = qd.static(rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
 
     n_active_cones = 0
-    if qd.static(is_coop):
+    is_single_warp = qd.static(is_coop and BLOCK_DIM == 32)
+    if qd.static(is_coop and not is_single_warp):
         if tid < 2:
             emit.meta[tid] = 0
         qd.simt.block.sync()
@@ -986,7 +1050,7 @@ def _func_emit_slot_contacts(
                     + slots_data[i_slot_start + 3, CONTACT_SLOT.W]
                     > 0.0
                 ):
-                    if qd.static(is_coop):
+                    if qd.static(is_coop and not is_single_warp):
                         qd.atomic_add(emit.meta[0], 1)
                     else:
                         n_active_cones += 1
@@ -998,7 +1062,7 @@ def _func_emit_slot_contacts(
                     ),
                 )
                 if cone_pen_max > 0.0:
-                    if qd.static(is_coop):
+                    if qd.static(is_coop and not is_single_warp):
                         qd.atomic_add(emit.meta[0], 1)
                     else:
                         n_active_cones += 1
@@ -1006,7 +1070,10 @@ def _func_emit_slot_contacts(
                     for i_ext in qd.static(range(4)):
                         if slots_data[i_slot_start + i_ext, CONTACT_SLOT.PEN] < min_pen:
                             slots_data[i_slot_start + i_ext, CONTACT_SLOT.PEN] = 0.0
-    if qd.static(is_coop):
+    if qd.static(is_single_warp):
+        n_active_cones = su.qd_block_sum(n_active_cones)
+        su.qd_warp_sync(rigid_config.backend)
+    elif qd.static(is_coop):
         qd.simt.block.sync()
         n_active_cones = emit.meta[0]
 
@@ -1018,8 +1085,10 @@ def _func_emit_slot_contacts(
                     i_cone = i_chunk_ * BLOCK_DIM + tid
                     if i_cone < N_CONES:
                         _func_merge_cone_halves(i_cone, slots_data)
-        if qd.static(is_coop):
-            qd.simt.block.sync()
+                if qd.static(is_single_warp):
+                    su.qd_warp_sync(rigid_config.backend)
+                elif qd.static(is_coop):
+                    qd.simt.block.sync()
 
         # Normalize surviving weighted slots in place and count valid candidates
         n_valid = 0
@@ -1043,7 +1112,7 @@ def _func_emit_slot_contacts(
                                     pos_mean_j = pos_a[j] + pos_mean_j
                                 slots_data[i_slot, CONTACT_SLOT.POS + j] = pos_mean_j
                                 slots_data[i_slot, CONTACT_SLOT.NORMAL + j] = normal_unit[j]
-                            if qd.static(is_coop):
+                            if qd.static(is_coop and not is_single_warp):
                                 qd.atomic_add(emit.meta[1], 1)
                             else:
                                 n_valid += 1
@@ -1052,54 +1121,50 @@ def _func_emit_slot_contacts(
                     else:
                         slots_data[i_slot, CONTACT_SLOT.PEN] = 0.0
                 elif slots_data[i_slot, CONTACT_SLOT.PEN] > 0.0:
-                    if qd.static(is_coop):
+                    if qd.static(is_coop and not is_single_warp):
                         qd.atomic_add(emit.meta[1], 1)
                     else:
                         n_valid += 1
-        if qd.static(is_coop):
+        if qd.static(is_single_warp):
+            n_valid = su.qd_block_sum(n_valid)
+            su.qd_warp_sync(rigid_config.backend)
+        elif qd.static(is_coop):
             qd.simt.block.sync()
             n_valid = emit.meta[1]
 
         if n_valid > 0:
             tol_sq = tol**2
-            is_truncating = n_valid > (MAX_CONTACTS - n_initial_emitted)
+            n_added = 0
+            i_c_start = 0
+            # Emit slots strictly deepest-first so spatial deduplication always preserves the deepest witness
+            # (e.g. collapsing all 4 diagonal extreme slots around a curved apex onto the single deepest contact).
             if qd.static(is_coop):
-                # Warp 0 runs parallel argmax + parallel duplicate check across all 32 lanes (4 slots/lane),
-                # avoiding O(N_SLOTS^2) serial scanning on lane 0 when truncating.
+                # Warp 0 runs register-cached parallel argmax + parallel duplicate check across all 32 lanes
+                # (4 slots/lane), avoiding shared-memory writes and syncs during selection.
                 if tid < 32:
+                    lane_pens = qd.Vector.zero(gs.qd_float, 4)
+                    for k in qd.static(range(4)):
+                        i_slot = tid + k * 32
+                        if i_slot < N_SLOTS:
+                            lane_pens[k] = slots_data[i_slot, CONTACT_SLOT.PEN]
                     n_emitted = n_initial_emitted
-                    n_added = 0
-                    is_done = False
-                    for i_pick in range(N_SLOTS):
-                        if not is_done and n_emitted < MAX_CONTACTS:
-                            i_slot_pick = -1
-                            pen_pick = 0.0
-                            if not is_truncating:
-                                pen_s = slots_data[i_pick, CONTACT_SLOT.PEN]
-                                if pen_s > 0.0:
-                                    i_slot_pick = i_pick
-                                    pen_pick = pen_s
-                            else:
-                                lane_pen = 0.0
-                                lane_slot = N_SLOTS
-                                for k in qd.static(range(4)):
-                                    i_slot = tid + k * 32
-                                    if i_slot < N_SLOTS:
-                                        pen_s = slots_data[i_slot, CONTACT_SLOT.PEN]
-                                        if pen_s > lane_pen:
-                                            lane_pen = pen_s
-                                            lane_slot = i_slot
-                                pen_pick = su.qd_block_max(lane_pen)
-                                if pen_pick > 0.0:
-                                    i_slot_pick = su.qd_block_min(lane_slot if lane_pen >= pen_pick else N_SLOTS)
-                                    if tid == 0:
-                                        # Negate rather than zero so subsequent picks skip it while emit recovers pen
-                                        slots_data[i_slot_pick, CONTACT_SLOT.PEN] = -pen_pick
-                                    qd.simt.subgroup.sync()
-                                else:
-                                    is_done = True
-
-                            if i_slot_pick >= 0:
+                    for _ in range(n_valid):
+                        if n_emitted < MAX_CONTACTS:
+                            lane_pen = gs.qd_float(0.0)
+                            lane_slot = N_SLOTS
+                            for k in qd.static(range(4)):
+                                p_k = lane_pens[k]
+                                if p_k > lane_pen:
+                                    lane_pen = p_k
+                                    lane_slot = tid + k * 32
+                            pen_pick = su.qd_block_max(lane_pen)
+                            if pen_pick > 0.0:
+                                i_slot_pick = su.qd_block_min(lane_slot if lane_pen >= pen_pick else N_SLOTS)
+                                if i_slot_pick % 32 == tid:
+                                    k_pick = i_slot_pick // 32
+                                    for k in qd.static(range(4)):
+                                        if k == k_pick:
+                                            lane_pens[k] = 0.0
                                 pos_slot = qd.Vector(
                                     [slots_data[i_slot_pick, CONTACT_SLOT.POS + j] for j in qd.static(range(3))],
                                     dt=gs.qd_float,
@@ -1118,43 +1183,33 @@ def _func_emit_slot_contacts(
                                         for j in qd.static(range(3)):
                                             emit.pos[n_emitted, j] = pos_slot[j]
                                         emit.idx[n_added] = i_slot_pick
-                                    qd.simt.subgroup.sync()
+                                    su.qd_warp_sync(rigid_config.backend)
                                     n_emitted += 1
                                     n_added += 1
 
-                    if tid == 0:
-                        i_c_start = 0
-                        if n_added > 0:
-                            i_c_start = func_reserve_contacts(
-                                i_b, n_added, collider_state, collider_info, use_atomic=use_atomic, errno=errno
-                            )
+                    if tid == 0 and n_added > 0:
+                        i_c_start = func_reserve_contacts(
+                            i_b, n_added, collider_state, collider_info, use_atomic=use_atomic, errno=errno
+                        )
+                    if qd.static(is_single_warp):
+                        i_c_start = su.qd_block_shuffle(i_c_start, 0)
+                    elif tid == 0:
                         emit.meta[0] = n_added
                         emit.meta[1] = i_c_start
             else:
                 n_emitted = n_initial_emitted
-                n_added = 0
-                is_done = False
-                for i_pick in range(N_SLOTS):
-                    if not is_done and n_emitted < MAX_CONTACTS:
+                for _ in range(n_valid):
+                    if n_emitted < MAX_CONTACTS:
                         i_slot_pick = -1
-                        pen_pick = 0.0
-                        if not is_truncating:
-                            pen_s = slots_data[i_pick, CONTACT_SLOT.PEN]
-                            if pen_s > 0.0:
-                                i_slot_pick = i_pick
+                        pen_pick = gs.qd_float(0.0)
+                        for i_slot in range(N_SLOTS):
+                            pen_s = slots_data[i_slot, CONTACT_SLOT.PEN]
+                            if pen_s > pen_pick:
                                 pen_pick = pen_s
-                        else:
-                            for i_slot in range(N_SLOTS):
-                                pen_s = slots_data[i_slot, CONTACT_SLOT.PEN]
-                                if pen_s > pen_pick:
-                                    pen_pick = pen_s
-                                    i_slot_pick = i_slot
-                            if i_slot_pick >= 0:
-                                slots_data[i_slot_pick, CONTACT_SLOT.PEN] = -pen_pick
-                            else:
-                                is_done = True
-
+                                i_slot_pick = i_slot
                         if i_slot_pick >= 0:
+                            # Negate rather than zero so subsequent picks skip it while emit recovers pen via abs
+                            slots_data[i_slot_pick, CONTACT_SLOT.PEN] = -pen_pick
                             pos_slot = qd.Vector(
                                 [slots_data[i_slot_pick, CONTACT_SLOT.POS + j] for j in qd.static(range(3))],
                                 dt=gs.qd_float,
@@ -1173,19 +1228,16 @@ def _func_emit_slot_contacts(
                                 n_emitted += 1
                                 n_added += 1
 
-                i_c_start = 0
                 if n_added > 0:
                     i_c_start = func_reserve_contacts(
                         i_b, n_added, collider_state, collider_info, use_atomic=use_atomic, errno=errno
                     )
-                emit.meta[0] = n_added
-                emit.meta[1] = i_c_start
 
-            if qd.static(is_coop):
+            if qd.static(is_coop and not is_single_warp):
                 qd.simt.block.sync()
+                n_added = emit.meta[0]
+                i_c_start = emit.meta[1]
 
-            n_added = emit.meta[0]
-            i_c_start = emit.meta[1]
             if n_added > 0:
                 # The contacts have no backward pass, see func_contact_mpr_terrain
                 if qd.static(rigid_config.requires_grad):
@@ -2436,18 +2488,21 @@ def _func_narrowphase_nonconvex_curved(
 
 @qd.func
 def _func_accumulate_refined_slot(
-    hit: qd.template(),
     pos_a: qd.types.vector(3),
+    tilt_gain: float,
+    hit: qd.template(),
     slots: qd.template(),
     is_polyhedral_pair: bool,
 ):
     """Accumulate a refined witness into 4 diagonal extreme slots + deepest anchor (polyhedral) or weighted quadrant."""
     if is_polyhedral_pair:
+        INV_SQRT2 = qd.static(0.7071067811865476)
+        diag_gain = tilt_gain * INV_SQRT2
         i_slot_start = hit.i_cone * 4
         for i_ext in qd.static(range(4)):
             sign_u = -1.0 if i_ext < 2 else 1.0
             sign_v = -1.0 if (i_ext % 2) == 0 else 1.0
-            score = sign_u * hit.proj_u + sign_v * hit.proj_v + hit.pen
+            score = hit.pen + diag_gain * (sign_u * hit.proj_u + sign_v * hit.proj_v)
             i_slot = i_slot_start + i_ext
             if slots.data[i_slot, CONTACT_SLOT.PEN] <= 0.0 or score > slots.score[i_slot]:
                 slots.score[i_slot] = score
@@ -2477,12 +2532,102 @@ def _func_accumulate_refined_slot(
 
 
 @qd.func
+def _func_accumulate_refined_hits_coop(
+    tid: int,
+    pos_a: qd.types.vector(3),
+    tilt_gain: float,
+    hit: qd.template(),
+    slots: qd.template(),
+    rigid_config: qd.template(),
+    is_polyhedral_pair: bool,
+):
+    """Reduce a 32-lane wave of refined witnesses directly into cone slots using warp-level SIMT primitives."""
+    if is_polyhedral_pair:
+        active_mask = su.qd_block_ballot(hit.i_cone >= 0)
+        if active_mask != 0:
+            INV_SQRT2 = qd.static(0.7071067811865476)
+            diag_gain = tilt_gain * INV_SQRT2
+            rem_mask = active_mask
+            while rem_mask != 0:
+                i_leader = qd.cast(qd.math.ffs(rem_mask), gs.qd_int) - 1
+                i_cone_cur = su.qd_block_shuffle(hit.i_cone, i_leader)
+                is_cur = hit.i_cone == i_cone_cur
+                cur_mask = su.qd_block_ballot(is_cur)
+                rem_mask = rem_mask ^ cur_mask
+
+                i_slot_start = i_cone_cur * 4
+                for i_ext in qd.static(range(4)):
+                    sign_u = -1.0 if i_ext < 2 else 1.0
+                    sign_v = -1.0 if (i_ext % 2) == 0 else 1.0
+                    score = (
+                        hit.pen + diag_gain * (sign_u * hit.proj_u + sign_v * hit.proj_v)
+                        if is_cur
+                        else gs.qd_float(-1e30)
+                    )
+                    max_score = su.qd_block_max(score)
+                    i_slot = i_slot_start + i_ext
+                    if slots.data[i_slot, CONTACT_SLOT.PEN] <= 0.0 or max_score > slots.score[i_slot]:
+                        win_mask = su.qd_block_ballot(is_cur and score >= max_score)
+                        i_win = qd.cast(qd.math.ffs(win_mask), gs.qd_int) - 1
+                        if tid == i_win:
+                            slots.score[i_slot] = score
+                            slots.data[i_slot, CONTACT_SLOT.PEN] = hit.pen
+                            for j in qd.static(range(3)):
+                                slots.data[i_slot, CONTACT_SLOT.POS + j] = hit.pos[j]
+                                slots.data[i_slot, CONTACT_SLOT.NORMAL + j] = hit.normal[j]
+
+                pen_cur = hit.pen if is_cur else gs.qd_float(0.0)
+                max_pen = su.qd_block_max(pen_cur)
+                if max_pen > slots.deepest[i_cone_cur, CONTACT_SLOT.PEN]:
+                    win_mask = su.qd_block_ballot(is_cur and pen_cur >= max_pen)
+                    i_win = qd.cast(qd.math.ffs(win_mask), gs.qd_int) - 1
+                    if tid == i_win:
+                        slots.deepest[i_cone_cur, CONTACT_SLOT.PEN] = hit.pen
+                        for j in qd.static(range(3)):
+                            slots.deepest[i_cone_cur, CONTACT_SLOT.POS + j] = hit.pos[j]
+                            slots.deepest[i_cone_cur, CONTACT_SLOT.NORMAL + j] = hit.normal[j]
+            su.qd_warp_sync(rigid_config.backend)
+    else:
+        i_quad = (1 if hit.proj_u >= 0.0 else 0) * 2 + (1 if hit.proj_v >= 0.0 else 0)
+        i_slot_lane = hit.i_cone * 4 + i_quad if hit.i_cone >= 0 else -1
+        active_mask = su.qd_block_ballot(i_slot_lane >= 0)
+        if active_mask != 0:
+            w_lane = hit.pen**2 if i_slot_lane >= 0 else gs.qd_float(0.0)
+            pos_rel = hit.pos - pos_a
+            rem_mask = active_mask
+            while rem_mask != 0:
+                i_leader = qd.cast(qd.math.ffs(rem_mask), gs.qd_int) - 1
+                i_slot_cur = su.qd_block_shuffle(i_slot_lane, i_leader)
+                is_cur = i_slot_lane == i_slot_cur
+                cur_mask = su.qd_block_ballot(is_cur)
+                rem_mask = rem_mask ^ cur_mask
+
+                w_sum = su.qd_block_sum(w_lane if is_cur else gs.qd_float(0.0))
+                pen_max = su.qd_block_max(hit.pen if is_cur else gs.qd_float(0.0))
+                if tid == 0:
+                    slots.data[i_slot_cur, CONTACT_SLOT.W] = slots.data[i_slot_cur, CONTACT_SLOT.W] + w_sum
+                    if pen_max > slots.data[i_slot_cur, CONTACT_SLOT.PEN]:
+                        slots.data[i_slot_cur, CONTACT_SLOT.PEN] = pen_max
+                for j in qd.static(range(3)):
+                    pos_j = su.qd_block_sum(w_lane * pos_rel[j] if is_cur else gs.qd_float(0.0))
+                    nrm_j = su.qd_block_sum(w_lane * hit.normal[j] if is_cur else gs.qd_float(0.0))
+                    if tid == 0:
+                        slots.data[i_slot_cur, CONTACT_SLOT.POS + j] = (
+                            slots.data[i_slot_cur, CONTACT_SLOT.POS + j] + pos_j
+                        )
+                        slots.data[i_slot_cur, CONTACT_SLOT.NORMAL + j] = (
+                            slots.data[i_slot_cur, CONTACT_SLOT.NORMAL + j] + nrm_j
+                        )
+            su.qd_warp_sync(rigid_config.backend)
+
+
+@qd.func
 def _func_refined_pair_loop(
     i_sb: int,
     tid: int,
     bvh: qd.template(),
     sh_cands: qd.template(),
-    sh_hits: qd.template(),
+    sh_tasks: qd.template(),
     slots: qd.template(),
     emit: qd.template(),
     dyn_state: DynState,
@@ -2505,10 +2650,12 @@ def _func_refined_pair_loop(
 ):
     N_CONES = qd.static(26)
     N_SLOTS = qd.static(N_CONES * 4)
-    INTERIOR_PEAK_RATIO = qd.static(0.5)
     DEEPEST_MATCH_RATIO = qd.static(0.99)
+    EDGE_LEAVING_COS = qd.static(0.95)
+    EDGE_NORMAL_COS = qd.static(0.85)
     # First edge trace among the sub-candidates of a triangle, see _func_eval_sub_candidate
     SUB_EDGE_START = qd.static(4)
+    EPS = rigid_info.EPS[None]
     i_split, i_b = i_sb // B, i_sb % B
     n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
     i_pair_start = i_split * n_pairs // n_splits if qd.static(is_coop) else i_split
@@ -2533,6 +2680,10 @@ def _func_refined_pair_loop(
             quat_b = dyn_state.geoms.quat[i_gb, i_b]
             pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
             tol = collider_info.MC_TOLERANCE[None] * pair_scale
+            # Support tilt matches the coplanarity pruning tolerance: flat patches up to this tilt keep all 4
+            # boundary corners, while any sphere of radius R stays within tilt_gain * R < MC_TOLERANCE * sqrt(3) * R
+            # of its apex and collapses onto the single deepest contact during deepest-first deduplication.
+            tilt_gain = qd.max(collider_info.contact_pruning_tolerance[None], collider_info.MC_TOLERANCE[None])
             center_a_local = dyn_info.geoms.center[i_ga]
             is_polyhedral_pair = not (
                 _func_is_smooth_primitive(dyn_info.geoms.type[i_ga])
@@ -2551,7 +2702,7 @@ def _func_refined_pair_loop(
                     i_cone = i_chunk_ * BLOCK_DIM + tid
                     if i_cone < N_CONES:
                         slots.deepest[i_cone, CONTACT_SLOT.PEN] = 0.0
-                qd.simt.block.sync()
+                su.qd_warp_sync(rigid_config.backend)
             else:
                 for i_slot in range(N_SLOTS):
                     slots.score[i_slot] = -1e30
@@ -2599,32 +2750,31 @@ def _func_refined_pair_loop(
                     if qd.static(is_coop):
                         # Small meshes (e.g. boxes with 12 faces) fit in one wave without BVH stack overhead
                         is_direct_faces = n_faces_ga <= BLOCK_DIM or i_tree < 0
-                        if tid == 0:
-                            bvh.n_stack[0] = 0
-                            bvh.n_leaves[0] = 0
-                            if is_direct_faces:
-                                bvh.n_leaves[0] = n_faces_ga
-                            else:
+                        n_stack = 0
+                        n_leaves = 0
+                        if is_direct_faces:
+                            n_leaves = n_faces_ga
+                            if tid < n_faces_ga:
+                                bvh.leaves_idx[tid] = i_f_start + tid
+                        else:
+                            if tid == 0:
                                 bvh.stack[0] = meshes_trees.trees_root_idx[i_tree]
-                                bvh.n_stack[0] = 1
-                        if is_direct_faces and tid < n_faces_ga:
-                            bvh.leaves_idx[tid] = i_f_start + tid
-                        qd.simt.block.sync()
+                            n_stack = 1
+                        su.qd_warp_sync(rigid_config.backend)
 
                         leaf_base = meshes_trees.instances_leaf_base[j_ga] if i_tree >= 0 else i_f_start
                         leaf_offset = meshes_trees.trees_leaf_offset[i_tree] if i_tree >= 0 else 0
+                        vert_dedup_sq = (1e-4 * phase.diag_ja) ** 2
+                        is_edge_stage = is_polyhedral_pair and dyn_info.geoms.type[j_gb] != gs.GEOM_TYPE.PLANE
+                        n_stages = 3 if is_edge_stage else 2
 
-                        while bvh.n_stack[0] > 0 or bvh.n_leaves[0] > 0:
-                            n_stack = bvh.n_stack[0]
-                            if n_stack > 0 and bvh.n_leaves[0] < BLOCK_DIM:
+                        while n_stack > 0 or n_leaves > 0:
+                            if n_stack > 0 and n_leaves < BLOCK_DIM:
                                 n_pop_max = BLOCK_DIM if n_stack <= STACK_MULTI_POP_LIMIT else 1
                                 n_pop = qd.min(n_stack, n_pop_max)
                                 i_stack_base = n_stack - n_pop
                                 i_node = bvh.stack[i_stack_base + tid] if tid < n_pop else -1
-                                qd.simt.block.sync()
-                                if tid == 0:
-                                    bvh.n_stack[0] = i_stack_base
-                                qd.simt.block.sync()
+                                su.qd_warp_sync(rigid_config.backend)
                                 is_leaf_push = False
                                 leaf_face = -1
                                 is_node_push = False
@@ -2646,28 +2796,22 @@ def _func_refined_pair_loop(
                                                 child_left = i_left
                                 leaf_incl, leaf_total = su.qd_block_scan(1 if is_leaf_push else 0)
                                 stack_incl, stack_total = su.qd_block_scan(2 if is_node_push else 0)
-                                n_leaves_base = bvh.n_leaves[0]
                                 if is_leaf_push:
-                                    bvh.leaves_idx[n_leaves_base + leaf_incl - 1] = leaf_face
+                                    bvh.leaves_idx[n_leaves + leaf_incl - 1] = leaf_face
                                 if is_node_push:
                                     i_stack_write = i_stack_base + stack_incl - 2
                                     bvh.stack[i_stack_write] = child_right
                                     bvh.stack[i_stack_write + 1] = child_left
-                                qd.simt.block.sync()
-                                if tid == 0:
-                                    bvh.n_leaves[0] = n_leaves_base + leaf_total
-                                    bvh.n_stack[0] = i_stack_base + stack_total
-                                qd.simt.block.sync()
+                                n_leaves = n_leaves + leaf_total
+                                n_stack = i_stack_base + stack_total
+                                su.qd_warp_sync(rigid_config.backend)
 
-                            n_leaves = bvh.n_leaves[0]
-                            if n_leaves >= BLOCK_DIM or (bvh.n_stack[0] == 0 and n_leaves > 0):
+                            if n_leaves >= BLOCK_DIM or (n_stack == 0 and n_leaves > 0):
                                 n_wave = qd.min(n_leaves, BLOCK_DIM)
                                 i_leaf_start = n_leaves - n_wave
                                 i_f = bvh.leaves_idx[i_leaf_start + tid] if tid < n_wave else -1
-                                qd.simt.block.sync()
-                                if tid == 0:
-                                    bvh.n_leaves[0] = i_leaf_start
-                                qd.simt.block.sync()
+                                n_leaves = i_leaf_start
+                                su.qd_warp_sync(rigid_config.backend)
 
                                 tri = qd.Struct(
                                     v0=qd.Vector.zero(gs.qd_float, 3),
@@ -2700,98 +2844,168 @@ def _func_refined_pair_loop(
                                         is_curved_only=False,
                                     )
 
-                                # The candidate triangles of a wave are few and their sub-candidates slow, so the lanes
-                                # share the sub-candidates of all of them. The edge traces come after every other one,
-                                # whose Frank-Wolfe minimizers they read.
+                                # Compact candidate triangles, then execute homogeneous waves: FW refinement (stage 0),
+                                # active vertex sub-candidates (stage 1), and active edge traces (stage 2).
                                 cand_incl, n_cands = su.qd_block_scan(1 if fw.is_cand else 0)
-                                if fw.is_cand:
-                                    i_cand = cand_incl - 1
-                                    sh_cands.faces_idx[i_cand] = i_f
-                                    sh_cands.sd[i_cand] = fw.sd
-                                    sh_cands.sd_v0[i_cand] = fw.sd_v0
-                                    sh_cands.sd_v1[i_cand] = fw.sd_v1
-                                    sh_cands.sd_v2[i_cand] = fw.sd_v2
-                                    for j in qd.static(range(3)):
-                                        sh_cands.pos[i_cand, j] = fw.pos[j]
-                                        sh_cands.grad[i_cand, j] = fw.grad[j]
-                                qd.simt.block.sync()
+                                if n_cands > 0:
+                                    if fw.is_cand:
+                                        i_cand = cand_incl - 1
+                                        sh_cands.faces_idx[i_cand] = i_f
+                                        sh_cands.sd[i_cand] = fw.sd
+                                        sh_cands.sd_v0[i_cand] = fw.sd_v0
+                                        sh_cands.sd_v1[i_cand] = fw.sd_v1
+                                        sh_cands.sd_v2[i_cand] = fw.sd_v2
+                                        for j in qd.static(range(3)):
+                                            sh_cands.pos[i_cand, j] = fw.pos[j]
+                                            sh_cands.grad[i_cand, j] = fw.grad[j]
+                                    su.qd_warp_sync(rigid_config.backend)
 
-                                for i_stage in range(2 if is_polyhedral_pair else 1):
-                                    i_sub_start = 0 if i_stage == 0 else SUB_EDGE_START
-                                    n_tasks = n_cands * (SUB_EDGE_START if i_stage == 0 else n_subs - SUB_EDGE_START)
-                                    for i_chunk_ in range((n_tasks + BLOCK_DIM - 1) // BLOCK_DIM):
-                                        i_task = i_chunk_ * BLOCK_DIM + tid
-                                        hit = qd.Struct(
-                                            i_cone=-1,
-                                            pen=gs.qd_float(0.0),
-                                            proj_u=gs.qd_float(0.0),
-                                            proj_v=gs.qd_float(0.0),
-                                            pos=qd.Vector.zero(gs.qd_float, 3),
-                                            normal=qd.Vector.zero(gs.qd_float, 3),
-                                        )
-                                        if i_task < n_tasks:
-                                            i_cand = i_task % n_cands
-                                            i_sub = i_sub_start + i_task // n_cands
-                                            i_f = sh_cands.faces_idx[i_cand]
-                                            tri = _func_load_triangle(i_f, phase, dyn_info, rigid_info)
-                                            fw.sd = sh_cands.sd[i_cand]
-                                            fw.sd_v0 = sh_cands.sd_v0[i_cand]
-                                            fw.sd_v1 = sh_cands.sd_v1[i_cand]
-                                            fw.sd_v2 = sh_cands.sd_v2[i_cand]
-                                            fw.is_refined = i_stage == 1 and sh_cands.is_refined[i_cand] != 0
-                                            for j in qd.static(range(3)):
-                                                fw.pos[j] = sh_cands.pos[i_cand, j]
-                                                fw.grad[j] = sh_cands.grad[i_cand, j]
-                                                fw.normal[j] = sh_cands.normal[i_cand, j]
-                                            hit, is_refined, normal = _func_eval_sub_candidate(
-                                                i_sub,
-                                                i_f,
-                                                tri,
-                                                fw,
-                                                phase,
-                                                dyn_info,
-                                                rigid_info,
-                                                collider_info,
-                                                sdf_info,
-                                                meshes_trees,
-                                                rigid_config,
+                                    sub_masks = 0
+                                    for i_stage in range(n_stages):
+                                        n_tasks = 0
+                                        if i_stage == 0:
+                                            n_tasks = n_cands
+                                        else:
+                                            stage_mask = (
+                                                (sub_masks >> 1) & 0x7 if i_stage == 1 else (sub_masks >> 4) & 0x3F
                                             )
-                                            if i_sub == 0:
-                                                sh_cands.is_refined[i_cand] = 1 if is_refined else 0
+                                            sub_base = 1 if i_stage == 1 else SUB_EDGE_START
+                                            n_lane = 0
+                                            for k in qd.static(range(6)):
+                                                n_lane = n_lane + ((stage_mask >> k) & 1)
+                                            task_incl, n_tasks = su.qd_block_scan(n_lane)
+                                            if n_tasks > 0:
+                                                i_dst = task_incl - n_lane
+                                                for k in qd.static(range(6)):
+                                                    if ((stage_mask >> k) & 1) != 0:
+                                                        sh_tasks[i_dst] = (tid << 4) | (sub_base + k)
+                                                        i_dst = i_dst + 1
+                                                su.qd_warp_sync(rigid_config.backend)
+
+                                        for i_chunk_ in range((n_tasks + BLOCK_DIM - 1) // BLOCK_DIM):
+                                            i_task = i_chunk_ * BLOCK_DIM + tid
+                                            hit = qd.Struct(
+                                                i_cone=-1,
+                                                pen=gs.qd_float(0.0),
+                                                proj_u=gs.qd_float(0.0),
+                                                proj_v=gs.qd_float(0.0),
+                                                pos=qd.Vector.zero(gs.qd_float, 3),
+                                                normal=qd.Vector.zero(gs.qd_float, 3),
+                                            )
+                                            if i_task < n_tasks:
+                                                i_cand = tid
+                                                i_sub = 0
+                                                if i_stage != 0:
+                                                    packed = sh_tasks[i_task]
+                                                    i_cand = packed >> 4
+                                                    i_sub = packed & 0xF
+                                                i_f = sh_cands.faces_idx[i_cand]
+                                                tri = _func_load_triangle(i_f, phase, dyn_info, rigid_info)
+                                                fw.sd = sh_cands.sd[i_cand]
+                                                fw.sd_v0 = sh_cands.sd_v0[i_cand]
+                                                fw.sd_v1 = sh_cands.sd_v1[i_cand]
+                                                fw.sd_v2 = sh_cands.sd_v2[i_cand]
+                                                fw.is_refined = i_stage == 2
                                                 for j in qd.static(range(3)):
-                                                    sh_cands.normal[i_cand, j] = normal[j]
-                                        hit_incl, n_hits = su.qd_block_scan(1 if hit.i_cone >= 0 else 0)
-                                        if n_hits > 0:
-                                            if hit.i_cone >= 0:
-                                                i_hit = hit_incl - 1
-                                                sh_hits.cones_idx[i_hit] = hit.i_cone
-                                                sh_hits.pen[i_hit] = hit.pen
-                                                sh_hits.proj_u[i_hit] = hit.proj_u
-                                                sh_hits.proj_v[i_hit] = hit.proj_v
-                                                for j in qd.static(range(3)):
-                                                    sh_hits.pos[i_hit, j] = hit.pos[j]
-                                                    sh_hits.normal[i_hit, j] = hit.normal[j]
-                                            qd.simt.block.sync()
-                                            if tid == 0:
-                                                for i_hit in range(n_hits):
-                                                    hit_q = qd.Struct(
-                                                        i_cone=sh_hits.cones_idx[i_hit],
-                                                        pen=sh_hits.pen[i_hit],
-                                                        proj_u=sh_hits.proj_u[i_hit],
-                                                        proj_v=sh_hits.proj_v[i_hit],
-                                                        pos=qd.Vector(
-                                                            [sh_hits.pos[i_hit, j] for j in qd.static(range(3))],
-                                                            dt=gs.qd_float,
-                                                        ),
-                                                        normal=qd.Vector(
-                                                            [sh_hits.normal[i_hit, j] for j in qd.static(range(3))],
-                                                            dt=gs.qd_float,
-                                                        ),
-                                                    )
-                                                    _func_accumulate_refined_slot(
-                                                        hit_q, pos_a, slots, is_polyhedral_pair
-                                                    )
-                                        qd.simt.block.sync()
+                                                    fw.pos[j] = sh_cands.pos[i_cand, j]
+                                                    fw.grad[j] = sh_cands.grad[i_cand, j]
+                                                    fw.normal[j] = sh_cands.normal[i_cand, j]
+                                                hit, is_refined, normal = _func_eval_sub_candidate(
+                                                    i_sub,
+                                                    i_f,
+                                                    tri,
+                                                    fw,
+                                                    phase,
+                                                    dyn_info,
+                                                    rigid_info,
+                                                    collider_info,
+                                                    sdf_info,
+                                                    meshes_trees,
+                                                    rigid_config,
+                                                )
+                                                if i_stage == 0:
+                                                    for j in qd.static(range(3)):
+                                                        sh_cands.normal[i_cand, j] = normal[j]
+                                                    # Pre-filter active vertex and edge sub-candidates while tri and fw
+                                                    # are resident in registers so later waves run without idle lanes.
+                                                    if (
+                                                        fw.sd_v0 < phase.accept_margin
+                                                        and (tri.v0 - fw.pos).norm_sqr() > vert_dedup_sq
+                                                    ):
+                                                        sub_masks = sub_masks | (1 << 1)
+                                                    if (
+                                                        fw.sd_v1 < phase.accept_margin
+                                                        and (tri.v1 - fw.pos).norm_sqr() > vert_dedup_sq
+                                                    ):
+                                                        sub_masks = sub_masks | (1 << 2)
+                                                    if (
+                                                        fw.sd_v2 < phase.accept_margin
+                                                        and (tri.v2 - fw.pos).norm_sqr() > vert_dedup_sq
+                                                    ):
+                                                        sub_masks = sub_masks | (1 << 3)
+                                                    if (
+                                                        is_edge_stage
+                                                        and is_refined
+                                                        and fw.sd < phase.accept_margin
+                                                        and (fw.sd_v0 >= 0.0 or fw.sd_v1 >= 0.0 or fw.sd_v2 >= 0.0)
+                                                    ):
+                                                        is_box_jb = dyn_info.geoms.type[j_gb] == gs.GEOM_TYPE.BOX
+                                                        box_half_jb = 0.5 * dyn_info.geoms.data[j_gb][:3]
+                                                        for i_edge in qd.static(range(3)):
+                                                            va = (
+                                                                tri.v0
+                                                                if i_edge == 0
+                                                                else (tri.v1 if i_edge == 1 else tri.v2)
+                                                            )
+                                                            vb = (
+                                                                tri.v1
+                                                                if i_edge == 0
+                                                                else (tri.v2 if i_edge == 1 else tri.v0)
+                                                            )
+                                                            sd_a = (
+                                                                fw.sd_v0
+                                                                if i_edge == 0
+                                                                else (fw.sd_v1 if i_edge == 1 else fw.sd_v2)
+                                                            )
+                                                            sd_b = (
+                                                                fw.sd_v1
+                                                                if i_edge == 0
+                                                                else (fw.sd_v2 if i_edge == 1 else fw.sd_v0)
+                                                            )
+                                                            if not (
+                                                                is_box_jb
+                                                                and _func_is_segment_inside_box_face_slab(
+                                                                    va, vb, normal, box_half_jb, EDGE_NORMAL_COS
+                                                                )
+                                                            ):
+                                                                edge_vec = vb - va
+                                                                edge_len = edge_vec.norm()
+                                                                if edge_len > EPS:
+                                                                    dot_n = edge_vec.dot(normal)
+                                                                    if (
+                                                                        sd_b >= -phase.accept_margin
+                                                                        and dot_n < EDGE_LEAVING_COS * edge_len
+                                                                    ):
+                                                                        sub_masks = sub_masks | (
+                                                                            1 << (SUB_EDGE_START + i_edge * 2)
+                                                                        )
+                                                                    if (
+                                                                        sd_a >= -phase.accept_margin
+                                                                        and -dot_n < EDGE_LEAVING_COS * edge_len
+                                                                    ):
+                                                                        sub_masks = sub_masks | (
+                                                                            1 << (SUB_EDGE_START + i_edge * 2 + 1)
+                                                                        )
+                                            _func_accumulate_refined_hits_coop(
+                                                tid,
+                                                pos_a,
+                                                tilt_gain,
+                                                hit,
+                                                slots,
+                                                rigid_config,
+                                                is_polyhedral_pair,
+                                            )
+                                    su.qd_warp_sync(rigid_config.backend)
                     else:
                         if i_tree >= 0:
                             leaf_base = meshes_trees.instances_leaf_base[j_ga]
@@ -2841,7 +3055,7 @@ def _func_refined_pair_loop(
                                                         fw.normal = normal
                                                     if hit.i_cone >= 0:
                                                         _func_accumulate_refined_slot(
-                                                            hit, pos_a, slots, is_polyhedral_pair
+                                                            pos_a, tilt_gain, hit, slots, is_polyhedral_pair
                                                         )
                                         else:
                                             if n_stack + 2 <= STACK_CAP:
@@ -2850,7 +3064,7 @@ def _func_refined_pair_loop(
                                                 n_stack += 2
 
             if qd.static(is_coop):
-                qd.simt.block.sync()
+                su.qd_warp_sync(rigid_config.backend)
             if is_polyhedral_pair:
                 for i_chunk_ in range((N_CONES + BLOCK_DIM - 1) // BLOCK_DIM):
                     i_cone = i_chunk_ * BLOCK_DIM + tid
@@ -2859,21 +3073,33 @@ def _func_refined_pair_loop(
                         if pen_deep > 0.0:
                             i_slot_start = i_cone * 4
                             max_ext_pen = 0.0
-                            min_ext_pen = pen_deep
+                            min_dist_sq = gs.qd_float(1e30)
                             i_ext_replace = 0
+                            pos_deep = qd.Vector(
+                                [slots.deepest[i_cone, CONTACT_SLOT.POS + j] for j in qd.static(range(3))],
+                                dt=gs.qd_float,
+                            )
+                            # Replace an empty slot first, otherwise the spatially nearest extreme slot so the deepest
+                            # witness stays outside the triangle of the remaining three slots and survives hull pruning.
                             for i_ext in qd.static(range(4)):
-                                p_e = slots.data[i_slot_start + i_ext, CONTACT_SLOT.PEN]
+                                i_slot = i_slot_start + i_ext
+                                p_e = slots.data[i_slot, CONTACT_SLOT.PEN]
                                 if p_e > max_ext_pen:
                                     max_ext_pen = p_e
-                                if p_e < min_ext_pen:
-                                    min_ext_pen = p_e
+                                if p_e <= 0.0:
+                                    min_dist_sq = -1.0
                                     i_ext_replace = i_ext
+                                elif min_dist_sq >= 0.0:
+                                    pos_e = qd.Vector(
+                                        [slots.data[i_slot, CONTACT_SLOT.POS + j] for j in qd.static(range(3))],
+                                        dt=gs.qd_float,
+                                    )
+                                    d_sq = (pos_e - pos_deep).norm_sqr()
+                                    if d_sq < min_dist_sq:
+                                        min_dist_sq = d_sq
+                                        i_ext_replace = i_ext
                             if max_ext_pen < DEEPEST_MATCH_RATIO * pen_deep:
                                 i_dst = i_slot_start + i_ext_replace
-                                if max_ext_pen < INTERIOR_PEAK_RATIO * pen_deep:
-                                    for i_ext in qd.static(range(4)):
-                                        slots.data[i_slot_start + i_ext, CONTACT_SLOT.PEN] = 0.0
-                                    i_dst = i_slot_start
                                 slots.data[i_dst, CONTACT_SLOT.PEN] = pen_deep
                                 for j in qd.static(range(3)):
                                     slots.data[i_dst, CONTACT_SLOT.POS + j] = slots.deepest[
@@ -2883,7 +3109,7 @@ def _func_refined_pair_loop(
                                         i_cone, CONTACT_SLOT.NORMAL + j
                                     ]
                 if qd.static(is_coop):
-                    qd.simt.block.sync()
+                    su.qd_warp_sync(rigid_config.backend)
             _func_emit_slot_contacts(
                 i_ga,
                 i_gb,
@@ -2911,7 +3137,7 @@ def _func_refined_pair_loop(
                 errno=errno,
             )
             if qd.static(is_coop):
-                qd.simt.block.sync()
+                su.qd_warp_sync(rigid_config.backend)
 
 
 @qd.func
@@ -2969,8 +3195,6 @@ def _func_narrowphase_nonconvex_refined(
             sh_bvh = qd.Struct(
                 stack=qd.simt.block.SharedArray((STACK_CAP,), gs.qd_int),
                 leaves_idx=qd.simt.block.SharedArray((LEAF_CAP,), gs.qd_int),
-                n_stack=qd.simt.block.SharedArray((1,), gs.qd_int),
-                n_leaves=qd.simt.block.SharedArray((1,), gs.qd_int),
             )
             sh_cands = qd.Struct(
                 faces_idx=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int),
@@ -2980,17 +3204,9 @@ def _func_narrowphase_nonconvex_refined(
                 sd_v2=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
                 pos=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
                 grad=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
-                is_refined=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int),
                 normal=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
             )
-            sh_hits = qd.Struct(
-                cones_idx=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int),
-                pen=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
-                proj_u=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
-                proj_v=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
-                pos=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
-                normal=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
-            )
+            sh_tasks = qd.simt.block.SharedArray((BLOCK_DIM * 6,), gs.qd_int)
             sh_slots = qd.Struct(
                 data=qd.simt.block.SharedArray((N_SLOTS, CONTACT_SLOT.STRIDE), gs.qd_float),
                 score=qd.simt.block.SharedArray((N_SLOTS,), gs.qd_float),
@@ -2999,7 +3215,6 @@ def _func_narrowphase_nonconvex_refined(
             sh_emit = qd.Struct(
                 pos=qd.simt.block.SharedArray((MAX_CONTACTS, 3), gs.qd_float),
                 idx=qd.simt.block.SharedArray((MAX_CONTACTS,), gs.qd_int),
-                meta=qd.simt.block.SharedArray((2,), gs.qd_int),
             )
             if is_active:
                 _func_refined_pair_loop(
@@ -3007,7 +3222,7 @@ def _func_narrowphase_nonconvex_refined(
                     tid,
                     sh_bvh,
                     sh_cands,
-                    sh_hits,
+                    sh_tasks,
                     sh_slots,
                     sh_emit,
                     dyn_state,
@@ -3032,7 +3247,7 @@ def _func_narrowphase_nonconvex_refined(
             if is_active:
                 bvh = qd.Struct(stack=qd.Vector.zero(gs.qd_int, STACK_CAP))
                 sh_cands = None
-                sh_hits = None
+                sh_tasks = None
                 slots = qd.Struct(
                     data=qd.Matrix.zero(gs.qd_float, N_SLOTS, CONTACT_SLOT.STRIDE),
                     score=qd.Vector.zero(gs.qd_float, N_SLOTS),
@@ -3041,14 +3256,13 @@ def _func_narrowphase_nonconvex_refined(
                 emit = qd.Struct(
                     pos=qd.Matrix.zero(gs.qd_float, MAX_CONTACTS, 3),
                     idx=qd.Vector.zero(gs.qd_int, MAX_CONTACTS),
-                    meta=qd.Vector.zero(gs.qd_int, 2),
                 )
                 _func_refined_pair_loop(
                     i_sb,
                     tid,
                     bvh,
                     sh_cands,
-                    sh_hits,
+                    sh_tasks,
                     slots,
                     emit,
                     dyn_state,

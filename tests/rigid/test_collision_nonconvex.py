@@ -918,6 +918,149 @@ def test_edge_edge_contact(show_viewer):
 
 
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_nonconvex_resting_contact(show_viewer):
+    BOWL_TABLE_Z = 0.02
+    TRAY_X = 1.5
+    SPHERE_X = -1.5
+    SPHERE_RADIUS = 0.4
+    SPHERE_SLOPE_DEG = 8.0
+    N_STEPS = 100
+    N_SETTLE = 60
+
+    # Pair 1: curved-classified bowl with a rounded/beveled foot resting on a primitive box under an off-center load.
+    # The shallower outer bevel must not steal the extreme contact slots from the deeper load-bearing foot ring.
+    bowl_profile = np.array(
+        [
+            [0.0, -0.024],
+            [0.064, -0.024],
+            [0.070, -0.0278],
+            [0.074, -0.0283],
+            [0.077, -0.0284],
+            [0.080, -0.0283],
+            [0.084, -0.0276],
+            [0.095, -0.023],
+            [0.145, 0.028],
+            [0.138, 0.028],
+            [0.088, -0.018],
+            [0.0, -0.018],
+        ]
+    )
+    bowl_mesh = trimesh.creation.revolve(bowl_profile, sections=64)
+    bowl_foot_z = float(-bowl_mesh.vertices[:, 2].min())
+
+    # Pair 2: flat-classified hollow tray with a wider skirt stepped 0.5 mm above the inner base resting on the plane.
+    tray_base = trimesh.creation.box(extents=(0.14, 0.14, 0.04)).apply_translation((0.0, 0.0, 0.02))
+    tray_skirt = trimesh.creation.box(extents=(0.20, 0.20, 0.0395)).apply_translation((0.0, 0.0, 0.02025))
+    tray_cavity = trimesh.creation.box(extents=(0.10, 0.10, 0.03)).apply_translation((0.0, 0.0, 0.03))
+    tray_mesh = trimesh.boolean.difference([trimesh.boolean.union([tray_base, tray_skirt]), tray_cavity])
+
+    # Pair 3: hollow curved sphere mesh on a tilted box must collapse to a single apex contact and roll freely.
+    sphere_outer = trimesh.creation.icosphere(subdivisions=3, radius=SPHERE_RADIUS)
+    sphere_inner = trimesh.creation.icosphere(subdivisions=2, radius=0.5 * SPHERE_RADIUS)
+    sphere_inner.invert()
+    hollow_sphere_mesh = trimesh.util.concatenate([sphere_outer, sphere_inner])
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -3.0, 1.0),
+            camera_lookat=(0.0, 0.0, 0.15),
+            camera_fov=38,
+        ),
+        show_viewer=show_viewer,
+    )
+    plane = scene.add_entity(gs.morphs.Plane())
+    table = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.50, 0.70, 2.0 * BOWL_TABLE_Z),
+            pos=(0.0, 0.0, BOWL_TABLE_Z),
+            fixed=True,
+        ),
+    )
+    bowl = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(bowl_mesh,),
+            pos=(0.0, 0.0, 2.0 * BOWL_TABLE_Z + bowl_foot_z),
+            decimate=False,
+            convexify=False,
+        ),
+        visualize_contact=True,
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.035,
+            pos=(0.015, -0.010, 2.0 * BOWL_TABLE_Z + 0.06),
+        ),
+    )
+    heavy = gs.materials.Rigid(
+        rho=5000.0,
+    )
+    tray = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(tray_mesh,),
+            pos=(TRAY_X, 0.0, 0.002),
+            decimate=False,
+            convexify=False,
+        ),
+        material=heavy,
+        visualize_contact=True,
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.04,
+            pos=(TRAY_X + 0.008, 0.005, 0.08),
+        ),
+        material=heavy,
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(1.5, 2.0, 0.10),
+            pos=(SPHERE_X, 0.0, 0.20),
+            euler=(SPHERE_SLOPE_DEG, 0.0, 0.0),
+            fixed=True,
+        ),
+    )
+    hollow_sphere = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(hollow_sphere_mesh,),
+            pos=(SPHERE_X, 0.0, 0.25 + SPHERE_RADIUS),
+            decimate=False,
+            convexify=False,
+        ),
+        visualize_contact=True,
+    )
+    scene.build(n_envs=2)
+    bowl.set_quat(gu.xyz_to_quat(torch.tensor((0.0, 0.0, 0.37), dtype=gs.tc_float)), envs_idx=1)
+    tray.set_quat(gu.xyz_to_quat(torch.tensor((0.0, 0.0, 0.25), dtype=gs.tc_float)), envs_idx=1)
+
+    bowl_vel_max = 0.0
+    tray_vel_max = 0.0
+    for step in range(N_STEPS):
+        scene.step()
+        if step >= N_SETTLE:
+            bowl_contacts = bowl.get_contacts(with_entity=table)["valid_mask"].sum(dim=-1)
+            tray_contacts = tray.get_contacts(with_entity=plane)["valid_mask"].sum(dim=-1)
+            assert (bowl_contacts == 4).all()
+            assert (tray_contacts == 4).all()
+            bowl_vel_max = max(bowl_vel_max, float(bowl.get_dofs_velocity().abs().max()))
+            tray_vel_max = max(tray_vel_max, float(tray.get_dofs_velocity().abs().max()))
+
+    # Measured settle residuals across CPU/Metal/CUDA:
+    # bowl vel <= 1.4e-4, tilt <= 2.3e-4; tray vel <= 2.7e-6, tilt <= 3.6e-5.
+    assert bowl_vel_max < 5e-4
+    assert tray_vel_max < 1e-5
+    assert_allclose(gu.quat_to_xyz(bowl.get_quat())[..., :2], 0.0, atol=1e-3)
+    assert_allclose(gu.quat_to_xyz(tray.get_quat())[..., :2], 0.0, atol=1e-4)
+    # Hollow shell (r_in = 0.5 R, I / (m R^2) = 0.443) rolling down an 8-deg ramp covers ~0.473 m in 1 s.
+    assert_allclose(hollow_sphere.get_pos()[..., 1], -0.473, atol=2e-2)
+
+
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 def test_sdf_analytic_far_field_and_single_contact(show_viewer, tol):
     @qd.kernel
     def _kernel_eval_sdf_points(
