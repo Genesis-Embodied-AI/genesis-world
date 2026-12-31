@@ -635,8 +635,6 @@ class RigidConfig(Config):
     # Dof capacity of the projection of coupled rows and shared memory per block in 32-bit words, zero if disabled
     tree_projection_dofs: int = 0
     tree_shared_words: int = 0
-    # Lanes factoring different islands in the same block
-    tree_block_dim: int = 32
     # Largest dof count of an island whose coupled trees use the dense factor under enable_tree_hessian, 0 if none does
     coupled_dense_dofs_max: int = 0
     # Whether contacts carry torsional friction rows resisting relative spin about the contact normal: one extra

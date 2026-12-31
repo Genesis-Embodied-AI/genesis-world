@@ -3275,8 +3275,8 @@ def func_solve_islands_trees(
     # One full panel leaves room for several smaller ones
     N_REQUIRED = qd.static((MAX_COUPLED + 1) * (MAX_DOFS + 1))
     PANEL_WORDS = qd.static(N_AVAILABLE if N_AVAILABLE < N_REQUIRED else N_REQUIRED)
-    # Each lane factors one island. Small blocks distribute long chains across more multiprocessors.
-    qd.loop_config(name="solve_islands_trees", block_dim=rigid_config.tree_block_dim)
+    # Each lane factors one island
+    qd.loop_config(name="solve_islands_trees", block_dim=32)
     for i_island, i_b in qd.ndrange(*constraint_state.island.is_improved.shape):
         if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
             if constraint_state.island.is_improved[i_island, i_b] and constraint_state.island.is_tree[i_island, i_b]:

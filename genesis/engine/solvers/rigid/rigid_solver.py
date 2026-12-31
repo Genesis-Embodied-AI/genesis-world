@@ -895,27 +895,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         # An island holds at most every dof of the scene
         dense_island_dofs_max = min(self.n_dofs, coupled_dense_dofs_max) if enable_tree_hessian else self.n_dofs
 
-        tree_projection_dofs = 0
-        tree_shared_words = 0
-        tree_block_dim = 32
-        if (
-            enable_tree_hessian
-            and enable_cooperative_constraint_kernels
-            and is_fp32
-            and not is_elliptic
-            and not self._enable_mujoco_compatibility
-            and not self._options.noslip_iterations
-        ):
-            # A warp projects an island with at most half as many coupled rows as the tile holds dofs. Round to
-            # whole warps, bounded by twice the largest square tile on the device. Larger islands use the iterative
-            # tree solve. In ndarray mode the same kernel serves different scene sizes.
-            max_dofs = 2 * get_gpu_shared_tile_sizes(2)[-1]
-            n_dofs = max_dofs if is_generic else min(self.n_dofs, max_dofs)
-            tree_projection_dofs = -(-n_dofs // 32) * 32
-            tree_shared_words = get_gpu_block_shared_memory_bytes() // 4
-            if not is_large_batch:
-                tree_block_dim = 8
-
         rigid_config = dict(
             backend=gs.backend,
             para_level=self.sim.para_level,
@@ -936,9 +915,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             sparse_solve=sparse_solve,
             enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse and not enable_tree_hessian,
             enable_tree_factor=enable_tree_factor,
-            tree_projection_dofs=tree_projection_dofs,
-            tree_shared_words=tree_shared_words,
-            tree_block_dim=tree_block_dim,
             coupled_dense_dofs_max=coupled_dense_dofs_max,
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
@@ -1008,6 +984,24 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 max_dofs_per_block = min(
                     (size for size in shared_tile_sizes if size >= max_block_dofs), default=shared_tile_sizes[-1]
                 )
+
+                if (
+                    enable_tree_hessian
+                    and enable_cooperative_constraint_kernels
+                    and is_fp32
+                    and not is_elliptic
+                    and not self._enable_mujoco_compatibility
+                    and not self._options.noslip_iterations
+                ):
+                    # The projection holds up to half as many coupled rows as dofs. Use twice the largest square tile
+                    # for wide islands and half a tile to let several blocks run together on short chains. Both widths
+                    # span whole warps. Outside performance mode one kernel serves every scene size on the device.
+                    tile_size = shared_tile_sizes[-1]
+                    small_dofs, large_dofs = (-(-n // 32) * 32 for n in (tile_size // 2, 2 * tile_size))
+                    rigid_config["tree_projection_dofs"] = (
+                        small_dofs if not is_generic and self.n_dofs <= small_dofs else large_dofs
+                    )
+                    rigid_config["tree_shared_words"] = get_gpu_block_shared_memory_bytes() // 4
 
                 # The cooperative per-island solve stages one island's tile in shared memory, in size classes (see
                 # island_tile_cap_first in rigid/data.py): the last cap is the shared tile of the largest island that
