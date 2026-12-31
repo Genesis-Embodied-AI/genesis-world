@@ -1,9 +1,12 @@
 import os
+import sys
 import time
 from functools import cached_property
 
 import numpy as np
 import torch
+
+import pyglet
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -12,6 +15,8 @@ from genesis.repr_base import RBC
 from genesis.utils.image_exporter import as_grayscale_image
 from genesis.utils.misc import BuildableMixin, get_entry_point_name, sanitize_index, tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
+
+from .image_window import ImageWindow
 
 RECORDING_DEFAULT_FPS = 60
 
@@ -125,6 +130,8 @@ class Camera(BuildableMixin, RBC):
         self._recorded_steps_per_frame = 1
         self._recorded_t_next = 0
         self._recorded_encoders = []
+        self._gui_windows: dict[str, ImageWindow] = {}
+        self._viewer_gui_titles: set[str] = set()
 
         self._attached_link = None
         self._attached_offset_T = None
@@ -215,7 +222,21 @@ class Camera(BuildableMixin, RBC):
         # FIXME: For some reason, it is necessary to update the camera twice with the raytracer
         self._renderer.update_camera(self)
 
+    def _close_gui_windows(self):
+        for window in self._gui_windows.values():
+            window.close()
+        self._gui_windows.clear()
+
+        if self._viewer_gui_titles:
+            viewer = self._visualizer._viewer
+            viewer_window = viewer._window if viewer is not None else None
+            if viewer_window is not None:
+                for title in self._viewer_gui_titles:
+                    viewer_window.close_image(title)
+            self._viewer_gui_titles.clear()
+
     def destroy(self):
+        self._close_gui_windows()
         # Finalizing here is what makes stopping a recording explicitly optional: a camera going away still leaves a
         # playable video behind rather than a truncated file and a thread nobody joins.
         if self._recorded_encoders:
@@ -450,15 +471,14 @@ class Camera(BuildableMixin, RBC):
 
         # Display images if requested and supported
         if self._GUI and self._visualizer.has_display:
-            # Postpone import of OpenCV at runtime to reduce hard system dependencies
-            import cv2
-
             title = f"Genesis - Camera {self._idx}"
             if self._debug:
                 title += " (debug)"
             if self._is_batched:
                 rendered_envs_idx = self._visualizer._context.rendered_envs_idx
                 title += f" - Environments {rendered_envs_idx}"
+            viewer = self._visualizer._viewer
+            viewer_window = viewer._window if viewer is not None else None
             for img_type, (flag, buffer) in enumerate(
                 ((rgb, rgb_arr), (depth, depth_arr), (segmentation, seg_color_arr), (normal, normal_arr))
             ):
@@ -466,12 +486,25 @@ class Camera(BuildableMixin, RBC):
                     buffer = tensor_to_array(buffer)
                     if img_type == IMAGE_TYPE.DEPTH:
                         buffer = as_grayscale_image(buffer, black_to_white=False)
-                    else:
-                        buffer = np.flip(buffer, axis=-1)
                     if self._is_batched:
                         buffer = np.concatenate(list(buffer), axis=1)
-                    cv2.imshow(f"{title} [{IMAGE_TYPE(img_type)}]", buffer)
-            cv2.waitKey(1)
+                    win_title = f"{title} [{IMAGE_TYPE(img_type)}]"
+                    if viewer_window is not None:
+                        viewer_window.show_image(win_title, buffer)
+                        self._viewer_gui_titles.add(win_title)
+                    else:
+                        window = self._gui_windows.get(win_title)
+                        if window is None:
+                            window = ImageWindow(win_title)
+                            self._gui_windows[win_title] = window
+                        window.update(buffer)
+            if viewer_window is None and self._gui_windows:
+                if sys.platform != "win32":
+                    pyglet.app.platform_event_loop.step(0.0)
+                for win_title, window in list(self._gui_windows.items()):
+                    window.dispatch_events()
+                    if not window.is_open:
+                        self._gui_windows.pop(win_title, None)
 
         return rgb_arr if rgb else None, depth_arr, seg_arr, normal_arr
 
@@ -902,6 +935,8 @@ class Camera(BuildableMixin, RBC):
     @GUI.setter
     def GUI(self, value):
         self._GUI = value
+        if not value:
+            self._close_gui_windows()
 
     @property
     def spp(self):

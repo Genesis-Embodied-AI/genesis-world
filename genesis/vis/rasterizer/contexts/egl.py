@@ -1,11 +1,12 @@
 """EGL surfaceless offscreen OpenGL context backend for Linux."""
 
-from collections.abc import Callable
 import ctypes
 import functools
 import os
+from collections.abc import Callable
 
 import OpenGL.platform
+import pyglet
 
 import genesis as gs
 
@@ -190,6 +191,9 @@ class EGLContext(GLContext):
     def make_current(self) -> None:
         if not egl.eglMakeCurrent(self._display, egl.EGL_NO_SURFACE, egl.EGL_NO_SURFACE, self._context):
             gs.raise_exception("Unable to make the EGL context current.")
+        # Invalidate pyglet's cached current-context tracking, or the next context switch of a window would be skipped.
+        pyglet.gl.current_context = None
+        pyglet.gl.gl_info.remove_active_context()
 
     def release(self) -> None:
         if self._display is not None:

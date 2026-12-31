@@ -36,9 +36,9 @@ void main()
     vec3 a = g_in[0].local_pos;
     vec3 b = g_in[1].local_pos;
     vec3 c = g_in[2].local_pos;
-    vec3 centroid = (a + b + c) / 3.0;
+    vec3 center = (a + b + c) / 3.0;
     vec3 face_dir = normalize(cross(b - a, c - a));
-    emit_segment(g_in[0].clip_from_local, g_in[0].clip_env_offset, centroid, face_dir);
+    emit_segment(g_in[0].clip_from_local, g_in[0].clip_env_offset, center, face_dir);
 #endif
 
 #ifdef VERTEX_NORMALS

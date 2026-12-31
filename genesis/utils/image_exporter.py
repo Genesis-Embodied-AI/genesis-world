@@ -1,14 +1,20 @@
 import os
 from collections.abc import Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor, Executor
+from concurrent.futures import Executor, ThreadPoolExecutor
 from functools import partial
 
-import torch
 import numpy as np
+import torch
+
+from PIL import Image
 
 import genesis as gs
 from genesis.constants import IMAGE_TYPE
 from genesis.utils.misc import tensor_to_array
+
+
+def _save_png(path: str, img_data: np.ndarray, compress_level: int) -> None:
+    Image.fromarray(img_data).save(path, compress_level=compress_level)
 
 
 def as_grayscale_image(
@@ -169,9 +175,6 @@ class FrameImageExporter:
             Executor to which I/O bounded jobs (saving to PNG) will be submitted. A local executor will be instantiated
             if none is provided.
         """
-        # Postpone import of OpenCV at runtime to reduce hard system dependencies
-        import cv2
-
         # Pack frames data for convenience
         frame_data = (rgb, depth, segmentation, normal)
 
@@ -216,17 +219,11 @@ class FrameImageExporter:
                 imgs_data = as_grayscale_image(imgs_data, None, enable_log_scale=False, black_to_white=True)
             imgs_data = imgs_data.astype(np.uint8)
 
-            # Flip channel order if necessary
-            if imgs_data.ndim == 4:
-                imgs_data = np.flip(imgs_data, axis=-1)
-
-            # Export image array as (compressed) PNG file.
-            # Note that 'pillow>=11' is now consistently faster than 'cv2' when compression level is explicitly
-            # specified, yet slower for (implicit) default compression level, namely 3.
-            cv2_params = [cv2.IMWRITE_PNG_COMPRESSION, compress_level] if compress_level is not None else None
+            # Export image array as a compressed PNG file
+            png_compress_level = 3 if compress_level is None else compress_level
             for i_env, img_data in enumerate(imgs_data):
                 frame_path = os.path.join(self.export_dir, f"{img_type}_cam{i_cam}_env{i_env}_{i_step:03d}.png")
-                executor.submit(partial(cv2.imwrite, params=cv2_params), frame_path, img_data)
+                executor.submit(partial(_save_png, compress_level=png_compress_level), frame_path, img_data)
             exported_types.append((len(imgs_data), img_type.name.lower()))
 
         if exported_types:
