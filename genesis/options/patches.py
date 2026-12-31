@@ -19,6 +19,7 @@ from .surfaces import DynamicVertices, Surface
 # Fields of gs.materials.Rigid that act on the entity (or link) as a whole and cannot be overridden per geom
 _ENTITY_ONLY_MATERIAL_FIELDS = (
     "use_visual_raycasting",
+    "needs_coup",
     "sph_drop_retention",
     "gravity_compensation",
     "coup_type",

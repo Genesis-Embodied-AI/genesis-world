@@ -1671,7 +1671,7 @@ class RigidEntity(KinematicEntity):
         # Add collision geometries
         coup_links = self.material.coup_links
         for g_desc in v_link.geoms:
-            needs_coup = g_desc.material.needs_coup and (coup_links is None or link.name in coup_links)
+            needs_coup = self.material.needs_coup and (coup_links is None or link.name in coup_links)
             link._add_geom(g_desc, needs_coup=needs_coup)
 
         # Add visual geoms and record vgeom range via parent
@@ -1849,7 +1849,7 @@ class RigidEntity(KinematicEntity):
             link._add_vgeom(g_desc)
         coup_links = self.material.coup_links
         for g_desc in l_desc.geoms:
-            needs_coup = g_desc.material.needs_coup and (coup_links is None or link.name in coup_links)
+            needs_coup = self.material.needs_coup and (coup_links is None or link.name in coup_links)
             link._add_geom(g_desc, needs_coup=needs_coup)
 
         return link, joints
