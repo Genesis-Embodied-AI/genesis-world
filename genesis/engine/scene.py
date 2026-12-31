@@ -1057,40 +1057,49 @@ class Scene(BuildableMixin, RBC):
 
     @gs.assert_unbuilt
     def set_material_pair(
-        self, material_a: Rigid | type[Material], material_b: Rigid | type[Material], options: RigidContact
+        self,
+        material_a: str | Rigid | type[Material],
+        material_b: str | Rigid | type[Material],
+        options: RigidContact,
     ) -> None:
         """
         Set the options of the contacts between two materials, in place of those deduced from each material.
 
-        Each material is given as an instance, or as a class standing for every material deriving from it. The same
-        material may be given twice, for the contacts between entities made of it. Two materials are the same if all
-        their physical parameters and their name are equal, whichever instance each entity was created with. The
-        parameters of the coupling and of the signed distance field, and the gravity compensation, are left out.
+        Each material is given by its name (as a string or through a named material instance), or as a class standing
+        for every material deriving from it. The same material may be given twice, for the contacts between entities
+        made of it. Entities whose materials share a name match the same pairs and must use the same material class.
 
         Every option is resolved on its own for each contact, from the pairs setting it, in this order:
 
-        1. The pair of the two materials.
-        2. A pair of one of the materials and a class of the other.
+        1. The pair of the two named materials.
+        2. A pair of one named material and a class of the other.
         3. A pair of two classes. It is a default: it applies only if neither geom has a value of its own, stated by its
            material, by its asset or through ``gs.entities.Rigid.select``. MJCF files state every coefficient.
         4. The largest value of the two geoms.
 
         The nearest class prevails among pairs of the same kind, and building the scene raises an exception if two pairs
-        match as closely. It raises too if no entity is made of a material given as an instance.
+        match as closely. It raises too if no rigid entity uses a material named in a pair.
 
         The options are resolved when the scene is built. Afterwards, ``set_friction`` leaves the contacts whose friction
         a pair sets unchanged, while ``set_friction_ratio`` scales the friction of every contact.
 
         Parameters
         ----------
-        material_a : gs.materials.Rigid | type
+        material_a : str | gs.materials.Rigid | type
             The first material. The order of the two materials is irrelevant.
-        material_b : gs.materials.Rigid | type
+        material_b : str | gs.materials.Rigid | type
             The second material.
         options : gs.options.RigidContact
             The options of the contacts. They replace those set before for the same two materials.
         """
-        self._sim.set_material_pair(MaterialPairDescription(material_a, material_b, options))
+        sides = []
+        for side in (material_a, material_b):
+            if isinstance(side, Rigid):
+                if side.name is None:
+                    gs.raise_exception("A material given to 'set_material_pair' must carry a 'name'.")
+                side = side.name
+            sides.append(side)
+        self._sim.set_material_pair(MaterialPairDescription(*sides, options))
 
     @gs.assert_unbuilt
     def build(

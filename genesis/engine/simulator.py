@@ -234,6 +234,16 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
+        materials_cls_by_name = {}
+        for entity in self._entities:
+            material = entity.material
+            if material.name is not None:
+                prev_cls = materials_cls_by_name.setdefault(material.name, type(material))
+                if prev_cls is not type(material):
+                    gs.raise_exception(
+                        f"Material name '{material.name}' is used by both '{prev_cls.__name__}' and "
+                        f"'{type(material).__name__}'. Materials sharing a name must be of the same class."
+                    )
         # On CPU every loop is serialized, parallelization only paying off for n_envs >= number of threads, so it is
         # left to the user to enforce it through the environment variable 'GS_PARA_LEVEL'. On GPU, every loop of a
         # batched scene is parallelized, and only the loops large enough to pay off otherwise.

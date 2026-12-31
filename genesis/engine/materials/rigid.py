@@ -5,7 +5,6 @@ from pydantic import Field, StrictBool, model_validator
 import genesis as gs
 from genesis.typing import NonNegativeFloat, PositiveFloat, StrictInt, StrArrayType, ValidFloat
 
-from .base import IgnorePairEquality
 from .kinematic import Kinematic
 
 if TYPE_CHECKING:
@@ -31,8 +30,8 @@ class Rigid(Kinematic["RigidEntity"]):
     Parameters
     ----------
     name : str | None, optional
-        A name telling the material apart from others of equal parameters, which are otherwise the same material in the
-        pairs of ``Scene.set_material_pair``. Default is None.
+        A name identifying the material in the pairs of ``Scene.set_material_pair``. Entities whose materials share a
+        name must use the same material class. Default is None.
     use_visual_raycasting : bool | None, optional
         Deprecated: use ``use_visual_raycasting`` of the entity spec (see ``gs.entities.Rigid``).
     rho : float or None, optional
@@ -111,20 +110,20 @@ class Rigid(Kinematic["RigidEntity"]):
     friction: FrictionType | None = None
     friction_torsional: FrictionTorsionalType | None = None
     friction_rolling: FrictionRollingType | None = None
-    needs_coup: Annotated[StrictBool, IgnorePairEquality] = True
-    coup_friction: Annotated[NonNegativeFloat, IgnorePairEquality] = 0.1
-    coup_softness: Annotated[NonNegativeFloat, IgnorePairEquality] = 0.002
-    coup_restitution: Annotated[ValidFloat, Field(ge=0.0, le=1.0), IgnorePairEquality] = 0.0
-    sph_drop_retention: Annotated[NonNegativeFloat, IgnorePairEquality] = 0.0
-    sdf_cell_size: Annotated[PositiveFloat, IgnorePairEquality] = 0.005
-    sdf_min_res: Annotated[StrictInt, Field(ge=16), IgnorePairEquality] = 32
-    sdf_max_res: Annotated[StrictInt, Field(ge=16), IgnorePairEquality] = 128
-    gravity_compensation: Annotated[ValidFloat, IgnorePairEquality] = 0.0
-    coup_type: Annotated[CoupType | None, IgnorePairEquality] = None
-    coup_links: Annotated[StrArrayType | None, IgnorePairEquality] = None
-    enable_coup_collision: Annotated[StrictBool, IgnorePairEquality] = True
-    coup_collision_links: Annotated[StrArrayType | None, IgnorePairEquality] = None
-    contact_resistance: Annotated[PositiveFloat | None, IgnorePairEquality] = None
+    needs_coup: StrictBool = True
+    coup_friction: NonNegativeFloat = 0.1
+    coup_softness: NonNegativeFloat = 0.002
+    coup_restitution: Annotated[ValidFloat, Field(ge=0.0, le=1.0)] = 0.0
+    sph_drop_retention: NonNegativeFloat = 0.0
+    sdf_cell_size: PositiveFloat = 0.005
+    sdf_min_res: Annotated[StrictInt, Field(ge=16)] = 32
+    sdf_max_res: Annotated[StrictInt, Field(ge=16)] = 128
+    gravity_compensation: ValidFloat = 0.0
+    coup_type: CoupType | None = None
+    coup_links: StrArrayType | None = None
+    enable_coup_collision: StrictBool = True
+    coup_collision_links: StrArrayType | None = None
+    contact_resistance: PositiveFloat | None = None
 
     @model_validator(mode="before")
     @classmethod

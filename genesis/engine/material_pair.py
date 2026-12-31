@@ -6,26 +6,29 @@ from collections.abc import Sequence
 import numpy as np
 
 import genesis as gs
-from genesis.engine.materials.base import IgnorePairEquality, Material
+from genesis.engine.materials.base import Material
 from genesis.engine.materials.rigid import Rigid
 from genesis.options.contacts import RigidContact
 
 
 @dataclasses.dataclass(frozen=True)
 class MaterialPairDescription:
-    """Describe the options of the contacts between two materials, each given as a material or as a material class."""
+    """Describe the options of the contacts between two materials, each given by name or as a material class."""
 
-    material_a: Rigid | type[Material]
-    material_b: Rigid | type[Material]
+    material_a: str | type[Material]
+    material_b: str | type[Material]
     options: RigidContact
 
     def __post_init__(self):
         for side in (self.material_a, self.material_b):
-            if isinstance(side, type):
+            if isinstance(side, str):
+                if not side:
+                    gs.raise_exception("A material name in a material pair cannot be empty.")
+            elif isinstance(side, type):
                 if not (issubclass(side, Material) and (issubclass(side, Rigid) or issubclass(Rigid, side))):
                     gs.raise_exception(f"No rigid material is of class '{side.__name__}'.")
-            elif not isinstance(side, Rigid):
-                gs.raise_exception(f"A material pair takes rigid materials or material classes, got {side!r}.")
+            else:
+                gs.raise_exception(f"A material pair takes material names or rigid material classes, got {side!r}.")
         if not isinstance(self.options, RigidContact):
             gs.raise_exception(f"A pair of rigid materials takes 'gs.options.RigidContact', got {self.options!r}.")
         if (
@@ -38,28 +41,19 @@ class MaterialPairDescription:
     @property
     def sides_key(self) -> frozenset:
         """What identifies the two materials, whatever their order."""
-        return frozenset(
-            side if isinstance(side, type) else side._pair_key for side in (self.material_a, self.material_b)
-        )
+        return frozenset((self.material_a, self.material_b))
 
 
-def _get_side_rank(side: Material | type[Material], material: Material) -> int | None:
-    """Rank how closely a side of a pair matches a material: 0 for the material itself, then the distance to the class,
+def _get_side_rank(side: str | type[Material], material: Material) -> int | None:
+    """Rank how closely a side of a pair matches a material: 0 for the material name, then the distance to the class,
     None without a match."""
     if isinstance(side, type):
         return 1 + type(material).__mro__.index(side) if isinstance(material, side) else None
-    return 0 if side._pair_key == material._pair_key else None
+    return 0 if material.name == side else None
 
 
-def format_material(material: Material) -> str:
-    """Format a material on one line, with the fields participating in pair equality alone."""
-    model_fields = type(material).model_fields
-    fields = ", ".join(
-        f"{name}={getattr(material, name)!r}"
-        for name in sorted(material.model_fields_set)
-        if IgnorePairEquality not in model_fields[name].metadata
-    )
-    return f"{type(material).__name__}({fields})"
+def _format_material(material: Material) -> str:
+    return repr(material.name) if material.name is not None else type(material).__name__
 
 
 def resolve_material_pairs(
@@ -138,8 +132,8 @@ def resolve_material_pairs(
                 ]
                 if len(values) != 1:
                     gs.raise_exception(
-                        f"Several material pairs set '{field}' for the contacts between {format_material(material_1)} and "
-                        f"{format_material(material_2)}, none closer than the others. Set the pair of these two "
+                        f"Several material pairs set '{field}' for the contacts between {_format_material(material_1)} "
+                        f"and {_format_material(material_2)}, none closer than the others. Set the pair of these two "
                         "materials."
                     )
                 groups_value[i_1, i_2, i_f] = groups_value[i_2, i_1, i_f] = values[0]

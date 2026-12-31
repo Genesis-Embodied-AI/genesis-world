@@ -18,7 +18,7 @@ from genesis.engine.entities import DroneEntity, RigidEntity, TerrainEntity
 from genesis.engine.entities.rigid_entity import RigidGeom
 from genesis.engine.entities.rigid_entity.description import RigidEntityDescription, _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
-from genesis.engine.material_pair import MaterialPairDescription, format_material, resolve_material_pairs
+from genesis.engine.material_pair import MaterialPairDescription, resolve_material_pairs
 from genesis.engine.render_context import (
     CONSTRAINT_COLOR,
     CONSTRAINT_LINE_RADIUS,
@@ -1155,13 +1155,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         self._material_pairs.append(pair)
 
     def _create_data_manager(self):
-        materials_key = {entity.material._pair_key for entity in self._entities}
+        materials_name = {entity.material.name for entity in self._entities if entity.material.name is not None}
         for pair in self._material_pairs:
             for side in (pair.material_a, pair.material_b):
-                if not isinstance(side, type) and side._pair_key not in materials_key:
-                    gs.raise_exception(
-                        f"No rigid entity is made of {format_material(side)}, which a material pair sets."
-                    )
+                if isinstance(side, str) and side not in materials_name:
+                    gs.raise_exception(f"No rigid entity is made of material '{side}', which a material pair sets.")
         geoms = self.geoms
         geoms_unset_frictions = [
             tuple(
