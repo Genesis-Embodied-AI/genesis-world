@@ -17,7 +17,13 @@ from genesis.utils.data import namespace, opt_in
 from genesis.utils.misc import qd_to_torch, tensor_to_array
 from genesis.utils.sdf import SDF, SDFInfo
 
-from .collision import func_boundary_exclusions, func_resolve_goal, func_validate, kernel_eval_em_arc
+from .collision import (
+    func_boundary_exclusions,
+    func_resolve_goal,
+    func_validate,
+    kernel_detect_held_contacts,
+    kernel_eval_em_arc,
+)
 from .data import (
     N_GOAL_RESTARTS,
     N_KNOTS,
@@ -42,6 +48,7 @@ from .retime import retime_trajectory
 from .sphere_proxy import build_geom_sphere_proxy
 from .trajopt import (
     build_noise_basis,
+    build_smooth_precond,
     func_optimize,
     func_seed_trajectories,
     func_seed_trajectories_from_rrt,
@@ -54,8 +61,9 @@ _SPHERE_PAD = 0.005
 _DEFAULT_VEL_LIMIT = np.pi
 _DEFAULT_ACC_LIMIT = 13.0
 
-# Auto-grasp antipodal squeeze detection thresholds
-_GRASP_CONTACT_TOL = 0.01
+# Auto-grasp antipodal squeeze detection thresholds: 5 mm exact surface clearance covers PD finger tracking and
+# contact compliance while rejecting adjacent non-grasped objects, and cos <= -0.5 requires >= 120 deg opposition.
+_GRASP_CONTACT_TOL = 0.005
 _GRASP_NORMAL_COS = -0.5
 
 # Optimizer, RRT-Connect, and certification algorithm constants
@@ -63,7 +71,7 @@ _LS_LADDER = (1.0, 0.5, 0.2, 0.08, 0.03, 0.01, 0.003, 0.001)
 _MPPI_N_ITERS = 10
 _MPPI_ANNEAL = 0.7
 _LBFGS_N_ITERS = 48
-_LS_N_TRIALS = 4
+_LS_N_TRIALS = N_LS_TRIALS
 _RRT_N_ITERS = 2400
 _RRT_N_SHORTCUT = 24
 _RRT_N_STALL_ITERS = 200
@@ -109,17 +117,16 @@ class PlannerPath:
 
 class _Attachment(NamedTuple):
     entity: object
-    link: object
+    links_idx_local: torch.Tensor
     pos_offset: torch.Tensor
     quat_offset: torch.Tensor
+    is_active: torch.Tensor
+    is_all_active: bool
 
 
 class _EntityContext(NamedTuple):
     planner_info: PlannerEntityInfo
     planner_state: PlannerState
-    spheres_link_idx: torch.Tensor
-    spheres_pos_local: torch.Tensor
-    spheres_radius: torch.Tensor
     dofs_reach: torch.Tensor
     n_rrt_pool: int
 
@@ -463,7 +470,7 @@ def kernel_set_plan_inputs(
         for i_q in range(qpos_start.shape[1]):
             planner_info.qpos_start[i_q, i_b] = qpos_start[i_b_, i_q]
             planner_info.qpos_goal[i_q, i_b] = qpos_goal[i_b_, i_q]
-            planner_info.dofs_is_locked[i_q, i_b] = dofs_is_locked[i_q] != 0
+            planner_info.dofs_is_locked[i_q, i_b] = dofs_is_locked[i_b_, i_q] != 0
         if has_goal_pos:
             planner_info.goal_pos[i_b] = qd.Vector(
                 [goal_pos[i_b_, 0], goal_pos[i_b_, 1], goal_pos[i_b_, 2]], dt=gs.qd_float
@@ -482,12 +489,14 @@ def kernel_set_plan_attachments(
     as_links: qd.types.ndarray(),
     as_pos: qd.types.ndarray(),
     as_rad: qd.types.ndarray(),
+    as_active: qd.types.ndarray(),
     ag_idx: qd.types.ndarray(),
     ag_links: qd.types.ndarray(),
     ag_pos: qd.types.ndarray(),
     ag_quat: qd.types.ndarray(),
     ag_bcenter: qd.types.ndarray(),
     ag_brad: qd.types.ndarray(),
+    ag_active: qd.types.ndarray(),
     planner_info: PlannerEntityInfo,
 ):
     """Write attached held-entity proxy spheres and exact geoms into planner info for the planned environments."""
@@ -495,20 +504,20 @@ def kernel_set_plan_attachments(
         planner_info.attach.n_spheres[None] = n_as
         planner_info.attach.n_geoms[None] = n_ag
     for i_s in range(n_as):
-        planner_info.attach.spheres_link_idx[i_s] = as_links[i_s]
         planner_info.attach.spheres_radius[i_s] = as_rad[i_s]
         for i_b_ in range(envs_idx.shape[0]):
             i_b = envs_idx[i_b_]
+            planner_info.attach.spheres_link_idx[i_s, i_b] = as_links[i_s, i_b_]
             planner_info.attach.spheres_pos_local[i_s, i_b] = qd.Vector(
                 [as_pos[i_s, i_b_, 0], as_pos[i_s, i_b_, 1], as_pos[i_s, i_b_, 2]], dt=gs.qd_float
             )
-            planner_info.attach.spheres_is_active[i_s, i_b] = True
+            planner_info.attach.spheres_is_active[i_s, i_b] = as_active[i_s, i_b_] != 0
     for i_g in range(n_ag):
         planner_info.attach.geoms_idx[i_g] = ag_idx[i_g]
-        planner_info.attach.geoms_link_idx[i_g] = ag_links[i_g]
         planner_info.attach.geoms_bound_radius[i_g] = ag_brad[i_g]
         for i_b_ in range(envs_idx.shape[0]):
             i_b = envs_idx[i_b_]
+            planner_info.attach.geoms_link_idx[i_g, i_b] = ag_links[i_g, i_b_]
             planner_info.attach.geoms_offset_pos[i_g, i_b] = qd.Vector(
                 [ag_pos[i_g, i_b_, 0], ag_pos[i_g, i_b_, 1], ag_pos[i_g, i_b_, 2]], dt=gs.qd_float
             )
@@ -519,7 +528,7 @@ def kernel_set_plan_attachments(
             planner_info.attach.geoms_bound_center_local[i_g, i_b] = qd.Vector(
                 [ag_bcenter[i_g, i_b_, 0], ag_bcenter[i_g, i_b_, 1], ag_bcenter[i_g, i_b_, 2]], dt=gs.qd_float
             )
-            planner_info.attach.geoms_is_active[i_g, i_b] = True
+            planner_info.attach.geoms_is_active[i_g, i_b] = ag_active[i_g, i_b_] != 0
 
 
 class Planner:
@@ -847,6 +856,15 @@ class Planner:
         planner_info.links_mass.from_numpy(links_mass)
         planner_info.links_gyration_sq.from_numpy(links_gyration_sq)
         planner_info.mppi_noise_basis.from_numpy(build_noise_basis(N_KNOTS))
+        planner_info.smooth_precond.from_numpy(
+            build_smooth_precond(
+                N_KNOTS,
+                info_values["w_vel"],
+                info_values["w_acc"],
+                info_values["w_jerk"],
+                info_values["w_posture"],
+            )
+        )
         planner_info.ls_ladder.from_numpy(np.array(_LS_LADDER, dtype=gs.np_float))
 
         state_sizes = dict(
@@ -881,9 +899,6 @@ class Planner:
         context = _EntityContext(
             planner_info=planner_info,
             planner_state=planner_state,
-            spheres_link_idx=torch.as_tensor(spheres_link_idx_np, dtype=gs.tc_int, device=gs.device),
-            spheres_pos_local=torch.as_tensor(spheres_pos_np, dtype=gs.tc_float, device=gs.device),
-            spheres_radius=torch.as_tensor(spheres_radius_np, dtype=gs.tc_float, device=gs.device),
             dofs_reach=torch.as_tensor(dof_reach_np, dtype=gs.tc_float, device=gs.device),
             n_rrt_pool=n_rrt_pool,
         )
@@ -967,103 +982,133 @@ class Planner:
                     break
         return lca
 
-    def _capture_attachment(self, entity, held, attach_link, envs_idx):
+    def _capture_attachment(self, entity, held, links_idx_local_np, envs_idx, is_active, is_all_active):
         solver = self._solver
         envs_idx_arg = envs_idx if solver.n_envs > 0 else None
-        link_pos = solver.get_links_pos(attach_link.idx, envs_idx_arg)[..., 0, :]
-        link_quat = solver.get_links_quat(attach_link.idx, envs_idx_arg)[..., 0, :]
         obj_pos = solver.get_links_pos(held.links[0].idx, envs_idx_arg)[..., 0, :]
         obj_quat = solver.get_links_quat(held.links[0].idx, envs_idx_arg)[..., 0, :]
+        unique_links = sorted({int(i_l) for i_l in links_idx_local_np})
+        if len(unique_links) == 1:
+            link_pos = solver.get_links_pos(entity.link_start + unique_links[0], envs_idx_arg)[..., 0, :]
+            link_quat = solver.get_links_quat(entity.link_start + unique_links[0], envs_idx_arg)[..., 0, :]
+        else:
+            all_pos = solver.get_links_pos([entity.link_start + i_l for i_l in unique_links], envs_idx_arg)
+            all_quat = solver.get_links_quat([entity.link_start + i_l for i_l in unique_links], envs_idx_arg)
+            slot_by_link = {i_l: i_slot for i_slot, i_l in enumerate(unique_links)}
+            slots = [slot_by_link[int(i_l)] for i_l in links_idx_local_np]
+            env_rows = torch.arange(len(links_idx_local_np), device=gs.device)
+            slot_t = torch.tensor(slots, dtype=gs.tc_int, device=gs.device)
+            link_pos = all_pos[env_rows, slot_t]
+            link_quat = all_quat[env_rows, slot_t]
         pos_offset, quat_offset = gu.inv_transform_pos_quat_by_trans_quat(obj_pos, obj_quat, link_pos, link_quat)
         if pos_offset.ndim == 1:
             pos_offset, quat_offset = pos_offset[None], quat_offset[None]
-        return _Attachment(entity=held, link=attach_link, pos_offset=pos_offset, quat_offset=quat_offset)
-
-    def _detect_held_attachments(self, entity, context, envs_idx, excluded_entities):
-        """Detect entities squeezed between at least two distinct robot links with opposing contact directions."""
-        solver = self._solver
-        envs_idx_arg = envs_idx if solver.n_envs > 0 else None
-        links = list(entity.links)
-        links_idx = [link.idx for link in links]
-        links_pos = solver.get_links_pos(links_idx, envs_idx_arg)
-        links_quat = solver.get_links_quat(links_idx, envs_idx_arg)
-        if links_pos.ndim == 2:
-            links_pos, links_quat = links_pos[None], links_quat[None]
-
-        s_links = context.spheres_link_idx
-        robot_spheres = links_pos[:, s_links] + gu.transform_by_quat(
-            context.spheres_pos_local[None].expand(links_pos.shape[0], -1, 3), links_quat[:, s_links]
+        links_idx_local_t = torch.as_tensor(links_idx_local_np, dtype=gs.tc_int, device=gs.device)
+        return _Attachment(
+            entity=held,
+            links_idx_local=links_idx_local_t,
+            pos_offset=pos_offset,
+            quat_offset=quat_offset,
+            is_active=is_active,
+            is_all_active=is_all_active,
         )
-        unique_links = torch.unique(s_links).tolist()
-        link_masks = {i_l: s_links == i_l for i_l in unique_links}
 
-        attachments = []
-        locked_dofs = set()
-        for held in solver.entities:
-            if held is entity or held in excluded_entities:
-                continue
-            if len(held.links) != 1 or held.links[0].is_fixed:
-                continue
-            held_pos = solver.get_links_pos(held.links[0].idx, envs_idx_arg)[..., 0, :]
-            held_quat = solver.get_links_quat(held.links[0].idx, envs_idx_arg)[..., 0, :]
-            if held_pos.ndim == 1:
-                held_pos, held_quat = held_pos[None], held_quat[None]
-            held_local, held_radius = [], []
+    def _detect_held_attachments(self, entity, context, envs_idx, envs_idx_dev, excluded_entities, dofs_locked):
+        """Detect convex entities squeezed between at least two distinct robot links with opposing contact normals."""
+        solver = self._solver
+        candidates = [
+            held
+            for held in solver.entities
+            if held is not entity
+            and held not in excluded_entities
+            and len(held.links) == 1
+            and not held.links[0].is_fixed
+            and len(held.links[0].geoms) > 0
+        ]
+        if not candidates:
+            return []
+
+        held_geoms_idx, held_entity_idx = [], []
+        for i_h, held in enumerate(candidates):
             for geom in held.links[0].geoms:
-                proxy = self._get_geom_proxy(geom)
-                held_local.append(proxy.pos)
-                held_radius.append(proxy.radius)
-            if not held_local:
-                continue
-            held_local_t = torch.as_tensor(np.concatenate(held_local), dtype=gs.tc_float, device=gs.device)
-            held_radius_t = torch.as_tensor(np.concatenate(held_radius), dtype=gs.tc_float, device=gs.device)
-            B_plan = held_pos.shape[0]
-            held_spheres = held_pos[:, None] + gu.transform_by_quat(
-                held_local_t[None].expand(B_plan, -1, 3), held_quat[:, None].expand(B_plan, len(held_local_t), 4)
-            )
-            diff = held_spheres[:, None, :, :] - robot_spheres[:, :, None, :]
-            dist = (
-                torch.linalg.norm(diff, dim=-1) - context.spheres_radius[None, :, None] - held_radius_t[None, None, :]
-            )
+                is_convex = (geom.type in _ANALYTIC_GEOM_TYPES and geom.type != gs.GEOM_TYPE.PLANE) or (
+                    geom.type == gs.GEOM_TYPE.MESH and geom.is_convex
+                )
+                if is_convex:
+                    held_geoms_idx.append(geom.idx)
+                    held_entity_idx.append(i_h)
+        if not held_geoms_idx:
+            return []
 
-            attach_link = None
+        B_plan = len(envs_idx_dev)
+        n_held = len(candidates)
+        link_min_sd = torch.full((B_plan, n_held, entity.n_links), torch.inf, dtype=gs.tc_float, device=gs.device)
+        link_normal = torch.zeros((B_plan, n_held, entity.n_links, 3), dtype=gs.tc_float, device=gs.device)
+        held_geoms_idx_t = torch.tensor(held_geoms_idx, dtype=gs.tc_int, device=gs.device)
+        held_entity_idx_t = torch.tensor(held_entity_idx, dtype=gs.tc_int, device=gs.device)
+
+        collider = solver.collider
+        kernel_detect_held_contacts(
+            envs_idx_dev,
+            held_geoms_idx_t,
+            held_entity_idx_t,
+            _GRASP_CONTACT_TOL,
+            link_min_sd,
+            link_normal,
+            solver.dyn_state,
+            collider.collider_state,
+            context.planner_state,
+            solver.dyn_info,
+            solver.rigid_info,
+            collider.gjk.gjk_info,
+            collider.mpr.mpr_info,
+            collider.support_field.support_field_info,
+            self._world_info,
+            context.planner_info,
+            solver.rigid_config,
+            collider.collider_config,
+        )
+
+        link_min_sd_np = tensor_to_array(link_min_sd)
+        link_normal_np = tensor_to_array(link_normal)
+        links = list(entity.links)
+        attachments = []
+
+        for i_h, held in enumerate(candidates):
+            env_active = np.zeros(B_plan, dtype=gs.np_int)
+            env_lca = np.full(B_plan, -1, dtype=gs.np_int)
             for i_b_ in range(B_plan):
-                contact_links, contact_dirs = [], []
-                for i_l in unique_links:
-                    sel = link_masks[i_l]
-                    d_link = dist[i_b_, sel]
-                    d_min, idx_flat = d_link.reshape(-1).min(dim=0)
-                    if float(d_min) < _GRASP_CONTACT_TOL:
-                        n_h = d_link.shape[1]
-                        i_s = int(idx_flat // n_h)
-                        i_h = int(idx_flat % n_h)
-                        direction = diff[i_b_, sel][i_s, i_h]
-                        norm = float(torch.linalg.norm(direction))
-                        if norm > gs.EPS:
-                            contact_links.append(i_l)
-                            contact_dirs.append(direction / norm)
-                if len(contact_links) >= 2:
-                    dirs = torch.stack(contact_dirs, dim=0)
-                    if float((dirs @ dirs.T).min()) < _GRASP_NORMAL_COS:
-                        ancestors = []
-                        for i_l in contact_links:
-                            chain = []
-                            i_cur = i_l
-                            while i_cur >= 0:
-                                chain.append(i_cur)
-                                parent = links[i_cur].parent_idx
-                                i_cur = parent - entity.link_start if parent >= entity.link_start else -1
-                            ancestors.append(chain)
-                        lca = next(i_l for i_l in ancestors[0] if all(i_l in chain for chain in ancestors))
-                        for chain in ancestors:
-                            for i_l in chain[: chain.index(lca)]:
-                                for joint in links[i_l].joints:
-                                    if joint.n_dofs == 1:
-                                        locked_dofs.add(joint.q_start - entity.q_start)
-                        attach_link = links[lca]
-            if attach_link is not None:
-                attachments.append(self._capture_attachment(entity, held, attach_link, envs_idx))
-        return attachments, locked_dofs
+                contact_links = np.flatnonzero(link_min_sd_np[i_b_, i_h] < _GRASP_CONTACT_TOL)
+                if len(contact_links) < 2:
+                    continue
+                dirs = link_normal_np[i_b_, i_h, contact_links]
+                if float((dirs @ dirs.T).min()) >= _GRASP_NORMAL_COS:
+                    continue
+                ancestors = []
+                for i_l in contact_links:
+                    chain = []
+                    i_cur = int(i_l)
+                    while i_cur >= 0:
+                        chain.append(i_cur)
+                        parent = links[i_cur].parent_idx
+                        i_cur = parent - entity.link_start if parent >= entity.link_start else -1
+                    ancestors.append(chain)
+                lca = next(i_l for i_l in ancestors[0] if all(i_l in chain for chain in ancestors))
+                env_active[i_b_] = 1
+                env_lca[i_b_] = lca
+                for chain in ancestors:
+                    for i_l in chain[: chain.index(lca)]:
+                        for joint in links[i_l].joints:
+                            if joint.n_dofs == 1:
+                                dofs_locked[i_b_, joint.q_start - entity.q_start] = 1
+            if env_active.any():
+                first_lca = int(env_lca[np.flatnonzero(env_active)[0]])
+                env_lca[env_active == 0] = first_lca
+                is_active_t = torch.as_tensor(env_active, dtype=gs.tc_int, device=gs.device)
+                attachments.append(
+                    self._capture_attachment(entity, held, env_lca, envs_idx, is_active_t, bool(env_active.all()))
+                )
+        return attachments
 
     def plan(
         self,
@@ -1134,14 +1179,32 @@ class Planner:
             qpos_goal_t = qpos_goal_t.contiguous()
 
         # Explicit and auto-detected attachments, plus DOFs locked for held objects or outside Cartesian goal's chain
+        all_active = torch.ones(B_plan, dtype=gs.tc_int, device=gs.device)
         attachments = [
-            self._capture_attachment(entity, held, attach_link, envs_idx) for held, attach_link in explicit_attachments
+            self._capture_attachment(
+                entity,
+                held,
+                np.full(B_plan, attach_link.idx - entity.link_start, dtype=gs.np_int),
+                envs_idx,
+                all_active,
+                True,
+            )
+            for held, attach_link in explicit_attachments
         ]
-        locked_dofs = set()
+        dofs_locked = np.zeros((B_plan, n_qs), dtype=gs.np_int)
+        for _, attach_link in explicit_attachments:
+            for link in entity.links:
+                i_cur = link.parent_idx
+                while i_cur >= entity.link_start:
+                    if i_cur == attach_link.idx:
+                        for joint in link.joints:
+                            if joint.n_dofs == 1:
+                                dofs_locked[:, joint.q_start - entity.q_start] = 1
+                        break
+                    i_cur = entity.links[i_cur - entity.link_start].parent_idx
         if attach_held_entities:
             excluded = [att.entity for att in attachments]
-            detected, locked_dofs = self._detect_held_attachments(entity, context, envs_idx, excluded)
-            attachments += detected
+            attachments += self._detect_held_attachments(entity, context, envs_idx, envs_idx_dev, excluded, dofs_locked)
         if has_pose_goal:
             chain_links = set()
             i_cur = goal_link.idx - entity.link_start
@@ -1153,11 +1216,9 @@ class Planner:
                 if i_l not in chain_links:
                     for joint in link.joints:
                         if joint.n_dofs == 1:
-                            locked_dofs.add(joint.q_start - entity.q_start)
+                            dofs_locked[:, joint.q_start - entity.q_start] = 1
 
-        dofs_locked_t = torch.zeros(n_qs, dtype=gs.tc_int, device=gs.device)
-        if locked_dofs:
-            dofs_locked_t[sorted(locked_dofs)] = 1
+        dofs_locked_t = torch.as_tensor(dofs_locked, dtype=gs.tc_int, device=gs.device)
 
         goal_link_idx = goal_link.idx if has_pose_goal else 0
         safety_margin_val = float(safety_margin)
@@ -1179,23 +1240,34 @@ class Planner:
             has_goal_quat=goal_quat is not None,
         )
 
-        attached_geoms = set()
+        attached_geom_active: dict[int, torch.Tensor] = {}
+        fully_attached_geoms: set[int] = set()
         if attachments:
-            as_links, as_pos_list, as_rad_list = [], [], []
-            ag_idx, ag_links, ag_pos_list, ag_quat_list, ag_bcenter_list, ag_brad_list = [], [], [], [], [], []
+            as_links_list, as_pos_list, as_rad_list, as_active_list = [], [], [], []
+            ag_idx, ag_links_list, ag_pos_list, ag_quat_list, ag_bcenter_list, ag_brad_list, ag_active_list = (
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+            )
             for att in attachments:
-                i_l_att = att.link.idx - entity.link_start
                 for geom in att.entity.links[0].geoms:
-                    attached_geoms.add(geom.idx)
+                    attached_geom_active[geom.idx] = att.is_active
+                    if att.is_all_active:
+                        fully_attached_geoms.add(geom.idx)
                     proxy = self._get_geom_proxy(geom)
                     n_s = len(proxy.radius)
                     s_obj = torch.as_tensor(proxy.pos, dtype=gs.tc_float, device=gs.device)
                     s_env = att.pos_offset[None, :, :] + gu.transform_by_quat(
                         s_obj[:, None, :].expand(n_s, B_plan, 3), att.quat_offset[None, :, :].expand(n_s, B_plan, 4)
                     )
-                    as_links.extend([i_l_att] * n_s)
+                    as_links_list.append(att.links_idx_local[None, :].expand(n_s, B_plan))
                     as_pos_list.append(s_env)
                     as_rad_list.append(proxy.radius)
+                    as_active_list.append(att.is_active[None, :].expand(n_s, B_plan))
 
                     verts = gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat)
                     bcenter = 0.5 * (verts.min(axis=0) + verts.max(axis=0))
@@ -1211,16 +1283,21 @@ class Planner:
                     bc_t = torch.as_tensor(bcenter, dtype=gs.tc_float, device=gs.device)
                     bc_env = att.pos_offset + gu.transform_by_quat(bc_t[None].expand(B_plan, 3), att.quat_offset)
                     ag_idx.append(geom.idx)
-                    ag_links.append(i_l_att)
+                    ag_links_list.append(att.links_idx_local)
                     ag_pos_list.append(g_pos_env)
                     ag_quat_list.append(g_quat_env)
                     ag_bcenter_list.append(bc_env)
                     ag_brad_list.append(brad)
+                    ag_active_list.append(att.is_active)
 
-            n_as = len(as_links)
+            n_as = sum(len(rad) for rad in as_rad_list)
             n_ag = len(ag_idx)
             if n_as > 0 or n_ag > 0:
-                as_links_t = torch.tensor(as_links or [0], dtype=gs.tc_int, device=gs.device)
+                as_links_t = (
+                    torch.cat(as_links_list, dim=0).contiguous()
+                    if n_as > 0
+                    else torch.zeros((1, B_plan), dtype=gs.tc_int, device=gs.device)
+                )
                 as_pos_t = (
                     torch.cat(as_pos_list, dim=0).contiguous()
                     if n_as > 0
@@ -1231,8 +1308,17 @@ class Planner:
                     if n_as > 0
                     else torch.zeros(1, dtype=gs.tc_float, device=gs.device)
                 )
+                as_active_t = (
+                    torch.cat(as_active_list, dim=0).contiguous()
+                    if n_as > 0
+                    else torch.zeros((1, B_plan), dtype=gs.tc_int, device=gs.device)
+                )
                 ag_idx_t = torch.tensor(ag_idx or [0], dtype=gs.tc_int, device=gs.device)
-                ag_links_t = torch.tensor(ag_links or [0], dtype=gs.tc_int, device=gs.device)
+                ag_links_t = (
+                    torch.stack(ag_links_list, dim=0).contiguous()
+                    if n_ag > 0
+                    else torch.zeros((1, B_plan), dtype=gs.tc_int, device=gs.device)
+                )
                 ag_pos_t = (
                     torch.stack(ag_pos_list, dim=0).contiguous()
                     if n_ag > 0
@@ -1249,6 +1335,11 @@ class Planner:
                     else torch.zeros((1, B_plan, 3), dtype=gs.tc_float, device=gs.device)
                 )
                 ag_brad_t = torch.tensor(ag_brad_list or [0.0], dtype=gs.tc_float, device=gs.device)
+                ag_active_t = (
+                    torch.stack(ag_active_list, dim=0).contiguous()
+                    if n_ag > 0
+                    else torch.zeros((1, B_plan), dtype=gs.tc_int, device=gs.device)
+                )
                 kernel_set_plan_attachments(
                     envs_idx_dev,
                     n_as,
@@ -1256,23 +1347,25 @@ class Planner:
                     as_links_t,
                     as_pos_t,
                     as_rad_t,
+                    as_active_t,
                     ag_idx_t,
                     ag_links_t,
                     ag_pos_t,
                     ag_quat_t,
                     ag_bcenter_t,
                     ag_brad_t,
+                    ag_active_t,
                     planner_info,
                 )
 
-        # Freeze obstacle poses and AABBs
+        # Freeze obstacle poses and AABBs (exclude geoms attached in all planned envs; deactivate per-env when partial)
         obstacle_geoms = [
             geom
             for other in solver.entities
             if other is not entity
             for link in other.links
             for geom in link.geoms
-            if geom.idx not in attached_geoms
+            if geom.idx not in fully_attached_geoms
         ]
         has_sdf_obstacles = any(geom.type not in _ANALYTIC_GEOM_TYPES for geom in obstacle_geoms)
         if has_sdf_obstacles and self._sdf_info.tile_idx is None:
@@ -1287,9 +1380,15 @@ class Planner:
             dtype=gs.tc_int,
             device=gs.device,
         )
+        obstacle_geoms_is_active = torch.ones((len(obstacle_geoms), B_plan), dtype=gs.tc_int, device=gs.device)
+        for i_gw, geom in enumerate(obstacle_geoms):
+            att_mask = attached_geom_active.get(geom.idx)
+            if att_mask is not None:
+                obstacle_geoms_is_active[i_gw] = torch.where(att_mask != 0, 0, 1)
         kernel_snapshot_world(
             envs_idx_dev,
             obstacle_geoms_idx,
+            obstacle_geoms_is_active,
             solver.dyn_state,
             self._world_state,
             solver.rigid_info,

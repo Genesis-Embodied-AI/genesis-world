@@ -544,52 +544,53 @@ def func_gjk(
                 n_verts = 1
             break
 
-        # Check if the geoms are separated using support vector
-        if not is_dist_needed:
-            is_separated = support_vector.dot(vert.mink) > 0.0
-            if is_separated:
-                n_verts_final = 0
-                n_witnesses = 0
-                dist = gjk_info.FLOAT_MAX[None]
-                is_stopped_early = True
-                break
+        if qd.static(not compute_distance):
+            # Check if the geoms are separated using support vector
+            if not is_dist_needed:
+                is_separated = support_vector.dot(vert.mink) > 0.0
+                if is_separated:
+                    n_verts_final = 0
+                    n_witnesses = 0
+                    dist = gjk_info.FLOAT_MAX[None]
+                    is_stopped_early = True
+                    break
 
-        if n_verts == 3 and is_intersect_usable:
-            # Tetrahedron is generated, try to detect collision if possible.
-            intersect_code = func_gjk_intersect(
-                i_ga,
-                i_gb,
-                i_wk,
-                pos_a,
-                quat_a,
-                pos_b,
-                quat_b,
-                collider_state,
-                gjk_state,
-                dyn_info,
-                gjk_info,
-                support_field_info,
-                rigid_config,
-                collider_config,
-                overlap_only,
-            )
-            if intersect_code == GJK_RETURN_CODE.SEPARATED:
-                # No intersection, geoms are separated
-                n_witnesses = 0
-                dist = gjk_info.FLOAT_MAX[None]
-                n_verts_final = 0
-                is_stopped_early = True
-                break
-            elif intersect_code == GJK_RETURN_CODE.INTERSECT:
-                # Intersection found
-                n_witnesses = 0
-                dist = 0.0
-                n_verts_final = 4
-                is_stopped_early = True
-                break
-            else:
-                # Since func_gjk_intersect failed (e.g. origin is on the simplex face), fallback to distance computation
-                is_intersect_usable = False
+            if n_verts == 3 and is_intersect_usable:
+                # Tetrahedron is generated, try to detect collision if possible.
+                intersect_code = func_gjk_intersect(
+                    i_ga,
+                    i_gb,
+                    i_wk,
+                    pos_a,
+                    quat_a,
+                    pos_b,
+                    quat_b,
+                    collider_state,
+                    gjk_state,
+                    dyn_info,
+                    gjk_info,
+                    support_field_info,
+                    rigid_config,
+                    collider_config,
+                    overlap_only,
+                )
+                if intersect_code == GJK_RETURN_CODE.SEPARATED:
+                    # No intersection, geoms are separated
+                    n_witnesses = 0
+                    dist = gjk_info.FLOAT_MAX[None]
+                    n_verts_final = 0
+                    is_stopped_early = True
+                    break
+                elif intersect_code == GJK_RETURN_CODE.INTERSECT:
+                    # Intersection found
+                    n_witnesses = 0
+                    dist = 0.0
+                    n_verts_final = 4
+                    is_stopped_early = True
+                    break
+                else:
+                    # Since func_gjk_intersect failed (e.g. origin is on the simplex face), fallback to distance computation
+                    is_intersect_usable = False
 
         # Compute the barycentric coordinates of the closest point to the origin in the simplex
         lambda_ = func_gjk_subdistance(i_wk, n_verts + 1, gjk_state, gjk_info)

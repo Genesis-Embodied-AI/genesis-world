@@ -129,14 +129,14 @@ class PlannerAttach(Data, kind=DataKind.INFO):
     """Rigidly attached held entities, both proxy spheres for optimization and exact geoms for certification."""
 
     n_spheres: qd.Tensor = field(int, shape=())
-    spheres_link_idx: qd.Tensor = field(int, shape=(ATTACH_SPHERES,))
+    spheres_link_idx: qd.Tensor = field(int, shape=(ATTACH_SPHERES, ENVS))
     spheres_pos_local: qd.Tensor = field((float, 3), shape=(ATTACH_SPHERES, ENVS))
     spheres_radius: qd.Tensor = field(float, shape=(ATTACH_SPHERES,))
     spheres_is_active: qd.Tensor = field(bool, shape=(ATTACH_SPHERES, ENVS))
 
     n_geoms: qd.Tensor = field(int, shape=())
     geoms_idx: qd.Tensor = field(int, shape=(ATTACH_GEOMS,))
-    geoms_link_idx: qd.Tensor = field(int, shape=(ATTACH_GEOMS,))
+    geoms_link_idx: qd.Tensor = field(int, shape=(ATTACH_GEOMS, ENVS))
     geoms_offset_pos: qd.Tensor = field((float, 3), shape=(ATTACH_GEOMS, ENVS))
     geoms_offset_quat: qd.Tensor = field((float, 4), shape=(ATTACH_GEOMS, ENVS))
     geoms_bound_center_local: qd.Tensor = field((float, 3), shape=(ATTACH_GEOMS, ENVS))
@@ -215,6 +215,7 @@ class PlannerEntityInfo(Data, kind=DataKind.INFO):
     links_gyration_sq: qd.Tensor = field(float, shape=(PLANNER_LINKS,), kind=DataKind.CONSTANT)
     dofs_is_locked: qd.Tensor = field(bool, shape=(PLANNER_QS, ENVS))
     mppi_noise_basis: qd.Tensor = field(float, shape=(KNOTS, NOISE_KNOTS), kind=DataKind.CONSTANT)
+    smooth_precond: qd.Tensor = field(float, shape=(KNOTS, KNOTS), kind=DataKind.CONSTANT)
     ls_ladder: qd.Tensor = field(float, shape=(LS_TRIALS,), kind=DataKind.CONSTANT)
 
     # Per-plan boundary conditions

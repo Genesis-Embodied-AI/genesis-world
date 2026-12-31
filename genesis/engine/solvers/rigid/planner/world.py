@@ -12,6 +12,7 @@ from .data import PlannerWorldInfo, PlannerWorldState
 def kernel_snapshot_world(
     envs_idx: qd.types.ndarray(),
     obstacle_geoms_idx: qd.types.ndarray(),
+    obstacle_geoms_is_active: qd.types.ndarray(),
     dyn_state: DynState,
     planner_world: PlannerWorldState,
     rigid_info: RigidInfo,
@@ -49,7 +50,7 @@ def kernel_snapshot_world(
             aabb_max = qd.max(aabb_max, corner)
         planner_world.geoms_aabb_min[i_gw, i_b] = aabb_min
         planner_world.geoms_aabb_max[i_gw, i_b] = aabb_max
-        planner_world.geoms_is_active[i_gw, i_b] = True
+        planner_world.geoms_is_active[i_gw, i_b] = obstacle_geoms_is_active[i_gw, i_b_] != 0
 
 
 @qd.func

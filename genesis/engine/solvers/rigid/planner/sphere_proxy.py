@@ -83,12 +83,34 @@ def _fill_from_sdf(geom, n_max_spheres, sphere_pad):
         gs.logger.debug(f"Sphere proxy of geom {geom.idx} not certified, retrying with padding {pad:.4f}.")
 
 
+def _fill_box(geom, n_max_spheres):
+    """Cover an axis-aligned box with an optimal grid of circumscribing spheres."""
+    sx, sy, sz = geom.data[:3]
+    best_r = np.inf
+    best_n = (1, 1, 1)
+    for nx in range(1, n_max_spheres + 1):
+        for ny in range(1, n_max_spheres // nx + 1):
+            nz = max(1, n_max_spheres // (nx * ny))
+            r = 0.5 * np.sqrt((sx / nx) ** 2 + (sy / ny) ** 2 + (sz / nz) ** 2)
+            is_tie = np.isclose(r, best_r, rtol=gs.EPS, atol=0.0)
+            if (r < best_r and not is_tie) or (is_tie and nx * ny * nz < best_n[0] * best_n[1] * best_n[2]):
+                best_r = r
+                best_n = (nx, ny, nz)
+    nx, ny, nz = best_n
+    xs = ((np.arange(nx, dtype=gs.np_float) + 0.5) / nx - 0.5) * sx
+    ys = ((np.arange(ny, dtype=gs.np_float) + 0.5) / ny - 0.5) * sy
+    zs = ((np.arange(nz, dtype=gs.np_float) + 0.5) / nz - 0.5) * sz
+    pos = np.stack(np.meshgrid(xs, ys, zs, indexing="ij"), axis=-1).reshape(-1, 3)
+    radius = np.full(len(pos), best_r + gs.EPS, dtype=gs.np_float)
+    return pos, radius
+
+
 def build_geom_sphere_proxy(geom, n_max_spheres, sphere_pad):
     """Build a conservative sphere cover of a geom's collision volume in its link frame.
 
-    The union of the returned spheres contains the geom volume. Spherical geoms return a single exact sphere. Other
-    bounded geoms greedily cover interior signed distance field (SDF) nodes and surface vertices, certified against the
-    full target set.
+    The union of the returned spheres contains the geom volume. Spherical geoms return a single exact sphere. Box geoms
+    return a tight analytical grid cover. Other bounded geoms greedily cover interior signed distance field (SDF) nodes
+    and surface vertices, certified against the full target set.
 
     Parameters
     ----------
@@ -107,6 +129,8 @@ def build_geom_sphere_proxy(geom, n_max_spheres, sphere_pad):
     if geom.type == gs.GEOM_TYPE.SPHERE:
         pos_geom = np.zeros((1, 3), dtype=gs.np_float)
         radius = np.array([geom.data[0]], dtype=gs.np_float)
+    elif geom.type == gs.GEOM_TYPE.BOX:
+        pos_geom, radius = _fill_box(geom, n_max_spheres)
     elif geom.type == gs.GEOM_TYPE.PLANE:
         gs.raise_exception("Sphere proxies cannot cover unbounded plane geoms.")
     else:
