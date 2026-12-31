@@ -33,6 +33,7 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, Ri
 
 from . import solver as constraint_solver
 from .data import ConstraintState
+from .island import func_is_tree_island
 
 # ======================================================================================================================
 # ================================================== Island item lists ================================================
@@ -519,10 +520,7 @@ def func_ls_state_init(
     ls.base_1 = sums_dofs.linear + sums_rows.eq_linear
     ls.base_2 = sums_dofs.quad + sums_rows.eq_quad
     ls.pt0_dcost = sums_dofs.linear + sums_rows.linear
-    if qd.static(
-        rigid_config.use_convex_tree_cone
-        or (rigid_config.enable_tree_hessian and rigid_config.enable_signorini_contact)
-    ):
+    if qd.static(rigid_config.enable_tree_hessian and not rigid_config.enable_mujoco_compatibility):
         # A small angle between the direction and the level set can make the norm-based tolerance larger than the
         # starting slope. A rejected first trial would then certify zero as a minimizer. Also require a reduction of the
         # directional derivative.
@@ -759,15 +757,22 @@ def func_exit_criteria(grad_sq: float, improvement: float, tol_scaled: float):
 
 @qd.func
 def func_exit_decision(
-    terms: qd.template(), improvement: float, inertia: float, rigid_info: RigidInfo, rigid_config: qd.template()
+    i_island: int,
+    i_b: int,
+    terms: qd.template(),
+    inertia: float,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     """Convergence test of one island from its exit terms (see func_dof_exit_terms) and its last line search.
 
-    A flat gradient or stalled improvement stops a convex solve. An exact Newton model can also stop on a small
-    decrement. The upper bounds in a tree solve of elliptic contacts can underestimate the available improvement, so use
-    the accepted cost, model decrease and gradient there. Signorini requires both a flat gradient and a small decrement.
-    Conjugate gradient (CG) also returns the Hager-Zhang conjugate coefficient.
+    A flat gradient or a small accepted decrease stops a convex solve. A dense Newton solve can also stop on a small
+    decrement. A partial solve by conjugate gradient (CG) can underestimate that decrement. Elliptic tree solves check
+    the decrease in the line search. Signorini requires both a flat gradient and a small decrement. CG also returns
+    the Hager-Zhang conjugate coefficient.
     """
+    improvement = constraint_state.island.ls_improvement[i_island, i_b]
     tol_scaled = inertia * rigid_info.tolerance[None]
     descent = terms.descent
     is_flat, is_stalled = func_exit_criteria(terms.grad_sq, improvement, tol_scaled)
@@ -781,7 +786,8 @@ def func_exit_decision(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_mujoco_compatibility
     ):
         # TODO: Remove the MuJoCo compatibility gate once on MuJoCo 3.11, which carries this criterion natively
-        is_improved = is_improved and qd.max(0.5 * descent, 0.0) >= tol_scaled
+        if not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+            is_improved = is_improved and qd.max(0.5 * descent, 0.0) >= tol_scaled
     cg_beta = gs.qd_float(0.0)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
         d_dot_dgrad = terms.d_dot_dgrad
@@ -1053,7 +1059,7 @@ def func_exit_island(
             is_improved = not func_certify_decision(terms, inertia, rigid_info, rigid_config)
         else:
             is_improved, cg_beta = func_exit_decision(
-                terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
+                i_island, i_b, terms, inertia, constraint_state, rigid_info, rigid_config
             )
         if tid == 0:
             constraint_state.island.is_improved[i_island, i_b] = is_improved
@@ -1687,7 +1693,7 @@ def func_exit_islands_coop_per_env(
                 is_improved = not func_certify_decision(terms, inertia, rigid_info, rigid_config)
             else:
                 is_improved, cg_beta = func_exit_decision(
-                    terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
+                    i_island, i_b, terms, inertia, constraint_state, rigid_info, rigid_config
                 )
             constraint_state.island.is_improved[i_island, i_b] = is_improved
         qd.simt.block.sync()

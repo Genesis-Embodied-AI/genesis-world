@@ -2596,6 +2596,7 @@ def func_solve_island_trees(
     norm falls to pcg_tolerance times its initial value or after n_dofs iterations.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
+    is_scaled = qd.static(not rigid_config.enable_signorini_contact and not rigid_config.enable_mujoco_compatibility)
     i_t_start = island_state.tree_slices.start[i_island, i_b]
     n_trees = island_state.tree_slices.n_items[i_island, i_b]
     n_dofs = island_state.dof_slices.n_items[i_island, i_b]
@@ -2643,7 +2644,7 @@ def func_solve_island_trees(
     i_pass_start = -1
     if n_trees == 1:
         i_t_long = -1
-    elif qd.static(rigid_config.use_convex_tree_cone):
+    elif qd.static(is_scaled):
         # The reduced preconditioner scales cross-tree rows during assembly. Check first whether an active row prevents
         # exact elimination of the largest tree, even if it comes after the rows that would be scaled.
         i_pass_start = -2
@@ -2844,24 +2845,28 @@ def func_solve_island_trees(
                 if i_pass == -1 and n_rows_block > 0:
                     i_side_free = -1
                     weight = gs.qd_float(1.0)
-                    if qd.static(rigid_config.use_convex_tree_cone):
+                    if qd.static(is_scaled):
                         if (
                             i_t_long >= 0
                             and not is_fixed
                             and i_side_long >= 0
                             and i_row >= nef
-                            and i_row < ncone
+                            and (qd.static(not rigid_config.enable_elliptic_friction) or i_row < ncone)
                             and has_curvature
                         ):
                             i_side_free = 1 - i_side_long
                             i_d = links_dof_idx[i_side_long]
                             i_l = rigid_info.dofs_link_idx[i_d]
                             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                            # In the preconditioner on B alone, take the geometric mean of the normal stiffness D with
-                            # fixed support and D / (1 + w D) for free support of inverse weight w. This minimizes the
-                            # larger multiplicative error.
+                            # In the preconditioner on B, let the support translate with inverse mass w. Eliminating
+                            # that translation gives stiffness D / (1 + w D ||f||^2) for a row of force f. The geometric
+                            # mean with the fixed-support stiffness D minimizes the larger multiplicative error. A cone
+                            # uses its unit normal for the block, a pyramid the force of each active row.
                             invweight = dyn_info.links.invweight[I_l][0]
-                            if is_compact:
+                            if qd.static(not rigid_config.enable_elliptic_friction):
+                                lin_dir = constraint_state.rows_force[i_row, i_side_long, i_b][:3]
+                                invweight = invweight * lin_dir.norm_sqr()
+                            elif is_compact:
                                 support_w = support_w + invweight
                                 n_supports = n_supports + 1
                             ratio = qd.sqrt(1.0 + invweight * constraint_state.efc_D[i_row, i_b])
