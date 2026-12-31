@@ -70,3 +70,11 @@ def get_shown_color(colors, colors_black, colors_white):
 
     is_lit, is_dark = np.abs(colors - colors_white) < COLOR_ATOL, np.abs(colors - colors_black) < COLOR_ATOL
     return np.select((is_lit, is_dark), (1.0, 0.0), np.nan)
+
+
+def is_software_rendering(scene):
+    """Whether OpenGL renders a scene on the CPU, in the window of its viewer if it has one and offscreen otherwise."""
+    visualizer = scene.visualizer
+    if visualizer.viewer is not None:
+        return visualizer.viewer._window.is_software
+    return visualizer.rasterizer._renderer.is_software

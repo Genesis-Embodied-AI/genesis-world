@@ -9,13 +9,14 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities import HybridEntity
 from genesis.engine.solvers.mpm_solver import MPMInfo, MPMSolver, MPMState, func_add_particle_vel
-from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
+from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench, kernel_flush_external_wrenches
 from genesis.engine.solvers.rigid.data import GeomsInfo, LinksState
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.grad.bridge import reversed_with
 from genesis.utils.data import Data, DataKind, Size, eoa, field
 from genesis.utils.geom import PARTICLES
 from genesis.utils.misc import BuildableMixin, qd_from_torch
+from genesis.utils.simt import requires_deterministic_accumulation
 
 # The muscle groups of the soft parts of every hybrid entity
 GROUPS = Size("groups")
@@ -120,10 +121,10 @@ class RigidMPMHybrid(BuildableMixin):
     left the grid.
     """
 
-    def __init__(self, entities: list[HybridEntity], mpm_solver: MPMSolver, rigid_solver: RigidSolver) -> None:
+    def __init__(self, entities: list[HybridEntity]) -> None:
         self._entities = entities
-        self.mpm_solver = mpm_solver
-        self.rigid_solver = rigid_solver
+        self.mpm_solver: MPMSolver = entities[0].part_soft.solver
+        self.rigid_solver: RigidSolver = entities[0].part_rigid.solver
         self.rigid_mpm_hybrid_info: RigidMPMHybridInfo | None = None
 
     @gs.assert_unbuilt
@@ -170,3 +171,7 @@ class RigidMPMHybrid(BuildableMixin):
             self.mpm_solver.mpm_config,
             is_backward=False,
         )
+        if requires_deterministic_accumulation():
+            kernel_flush_external_wrenches(
+                i_b_start=0, n_envs=self.rigid_solver.n_envs_, links_state=self.rigid_solver.dyn_state.links
+            )

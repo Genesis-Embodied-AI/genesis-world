@@ -52,7 +52,7 @@ from genesis.utils.simt import (
     qd_block_sum,
 )
 
-from .base_solver import ERROR_CODE, SimulatorState
+from .base_solver import ERROR_CODE, SimulatorInfo, SimulatorState, Solver, func_get_time
 from .particle_solver import ParticlesInfo, ParticlesState, ParticleSolver
 
 if TYPE_CHECKING:
@@ -297,7 +297,7 @@ class SPHConfig(Config):
     log2_n_neighbor_lanes: int
 
 
-class SPHSolver(ParticleSolver):
+class SPHSolver(ParticleSolver, Solver[SPHOptions]):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.SPH
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
@@ -611,22 +611,24 @@ class SPHSolver(ParticleSolver):
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self):
-        super().substep_pre_coupling()
+    def substep_pre_coupling(self, i_substep: int):
+        super().substep_pre_coupling(i_substep)
         # With coupled boundaries the coupler already advanced the liquid when it computed the reaction
         if self.is_active and not self.sph_config.has_boundary:
             kernel_reorder_particles(self.sph_state)
             n_workers = self.sph_state.wall_grad.shape[1]
             for i_b_start in range(0, self.n_envs_, n_workers):
                 n_envs = min(n_workers, self.n_envs_ - i_b_start)
-                self.advance_velocity(i_b_start, n_envs)
+                self.advance_velocity(i_b_start, n_envs, i_substep)
                 kernel_copy_from_reordered(i_b_start, n_envs, self.sph_state)
 
     def _reset_emitted_particles(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor) -> None:
         # The refresh of the pressure and film ran before the substep (see 'reset_pressure_and_film' in 'build')
         kernel_clear_particles_pressure(particles_idx, envs_idx, self.sph_state)
 
-    def advance_velocity(self, i_b_start: int, n_envs: int, boundaries_acc: qd.Tensor | None = None) -> None:
+    def advance_velocity(
+        self, i_b_start: int, n_envs: int, i_substep: int, boundaries_acc: qd.Tensor | None = None
+    ) -> None:
         """Advance particle velocities, accounting for wall acceleration in the hydrostatic pressure when available."""
         kernel_solve_divergence(
             i_b_start,
@@ -639,7 +641,15 @@ class SPHSolver(ParticleSolver):
             self.sph_config,
         )
         kernel_compute_non_pressure_forces(
-            i_b_start, n_envs, self._sim_state, self.sph_state, self.sph_info, self.sph_config, self._force_fields
+            i_b_start,
+            n_envs,
+            i_substep,
+            self._sim_state,
+            self.sph_state,
+            self._sim_info,
+            self.sph_info,
+            self.sph_config,
+            self._force_fields,
         )
         kernel_solve_density(
             i_b_start,
@@ -651,7 +661,7 @@ class SPHSolver(ParticleSolver):
             self.sph_config,
         )
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         if self.is_active:
             kernel_advect_position(self.sph_state, self.sph_info)
 
@@ -1176,8 +1186,10 @@ def func_task_compute_non_pressure_forces(
 def kernel_compute_non_pressure_forces(
     i_b_start: int,
     n_envs: int,
+    i_substep: int,
     sim_state: SimulatorState,
     sph_state: SPHState,
+    sim_info: SimulatorInfo,
     sph_info: SPHInfo,
     sph_config: qd.template(),
     force_fields: qd.template(),
@@ -1220,11 +1232,11 @@ def kernel_compute_non_pressure_forces(
                 ret.acc[i] = qd_block_sum(ret.acc[i], sph_config.log2_n_neighbor_lanes)
         if is_active and i_lane == 0:
             acc = force_fields.func_add_acc(
-                sph_info.gravity[i_b] + ret.acc,
-                sph_state.particles_reordered.pos[i_p_, i_w],
-                sph_state.particles_reordered.vel[i_p_, i_w],
-                sim_state.t[i_b],
                 i_p_,
+                pos=sph_state.particles_reordered.pos[i_p_, i_w],
+                vel=sph_state.particles_reordered.vel[i_p_, i_w],
+                acc=sph_info.gravity[i_b] + ret.acc,
+                t=func_get_time(i_b, i_substep, sim_state, sim_info),
             )
             # Neighbors still read the sorted velocities. Stage the prediction in the original order
             sph_state.particles.vel[i_p, i_b] = (

@@ -72,7 +72,14 @@ from genesis.repr_base import RBC
 from genesis.typing import IndexType, UnitIntervalVec4Type
 from genesis.utils import serialization
 from genesis.utils.data import Namespace, namespace
-from genesis.utils.misc import BuildableMixin, indices_to_mask, sanitize_index, tensor_to_array
+from genesis.utils.misc import (
+    BuildableMixin,
+    indices_to_mask,
+    qd_from_torch,
+    qd_to_torch,
+    sanitize_index,
+    tensor_to_array,
+)
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME, pixel_less_textures
 from genesis.utils.tools import RunningMean
 from genesis.utils.warnings import warn_once
@@ -618,7 +625,7 @@ class Scene(BuildableMixin, RBC):
             gs.raise_exception("Light morph only supports `gs.morphs.Primitive` or `gs.morphs.Mesh`.")
         meshes = gs.Mesh.from_morph_surface(morph, gs.surfaces.Plastic(smooth=False))
         for mesh in meshes:
-            self._visualizer.add_mesh_light(
+            self._visualizer.renderer.add_mesh_light(
                 mesh, color, intensity, morph.pos, morph.quat, revert_dir, double_sided, cutoff
             )
 
@@ -648,9 +655,11 @@ class Scene(BuildableMixin, RBC):
         ``link.attach_light(light)`` makes it follow a link, before or after the scene builds.
 
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
-        sensors. Their shadows get coarser with the number of environments in the views showing them side by side (see
-        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light. The batch renderer
-        requires each light to stay as its options state it, and to be attached to no link.
+        sensors. The interactive viewer and the debug cameras show the environments side by side (see
+        ``VisOptions.split_envs``), where the shadows of a light get coarser as the square root of their number, if its
+        pose varies across them or if it is a point, spot or area light and ``env_spacing`` moves them apart. A scene
+        declaring no light is lit by one white directional light. The batch renderer requires each light to stay as its
+        options state it, and to be attached to no link.
 
         Parameters
         ----------
@@ -695,7 +704,7 @@ class Scene(BuildableMixin, RBC):
                     "'scene.add_light(pos, dir, ...)' is specific to BatchRenderer. Use 'scene.add_light(options)' "
                     "with the options of a light, such as 'gs.lights.DirectionalLight'."
                 )
-            self.visualizer.add_light(*args, **kwargs)
+            self._visualizer.renderer.add_light(*args, **kwargs)
             return None
 
         if len(args) + len(kwargs) > 1:
@@ -908,17 +917,19 @@ class Scene(BuildableMixin, RBC):
             Distance from camera center to far plane in meters.
             Only available when using rasterizer in Rasterizer and BatchRender renderer. Defaults to 20.0.
         env_idx : int, optional
-            The specific environment index to bind to the camera. This option must be specified if and only if a
-            non-batched renderer is being used. If provided, only this environment will be taken into account when
-            following a rigid entity via 'follow_entity' and when being attached to some rigid link via 'attach'. Note
-            that this option is unrelated to which environment is being rendering on the scene. Default to None for
-            batched renderers (ie BatchRender), 'rendered_envs_idx[0]' otherwise (ie Raytracer or Rasterizer).
+            The index of the environment to bind the camera to, which it then renders alone. It follows or is attached
+            to the entities of this environment. If None, the camera returns one image per rendered environment (see
+            ``VisOptions.rendered_envs_idx``), at the cost of one render and one image in memory for each, holding a
+            pose in each. A renderer that cannot render environments apart, such as the RayTracer, requires it when
+            several environments are rendered. The BatchRenderer supports None alone. Defaults to None.
         debug : bool
             Whether the camera is a debug camera, which draws what the interactive viewer draws without its
             interaction: the markers, and each entity in its debug representation while the viewer shows it (see
             ``VisOptions.debug``). The Rasterizer renders it whatever the renderer of the scene, so that it records the
             simulation at any resolution and from any pose without interfering with what robots perceive from their
-            environment. Defaults to False.
+            environment. It returns a single image of every rendered environment, laid out side by side, its pose
+            being in the frame of the environment `env_idx`, the first rendered one if None. Given
+            ``VisOptions.split_envs``, it returns the same images as any other camera. Defaults to False.
         lens : gs.options.ThinLens | gs.options.FisheyeLens | None
             The lens of a pinhole camera, which makes it a thin-lens camera, or the calibrated lens of a fisheye camera,
             None for a sharp pinhole image or an equidistant fisheye. Defaults to None.
@@ -1229,12 +1240,14 @@ class Scene(BuildableMixin, RBC):
         # Snapshot the current state before the backward pass rewinds the physics. The clocks go with it: the backward
         # pass of each step winds them down, and the restore below puts the physics back where they were.
         snapshot = self._sim.get_state()
-        steps = self._sim.steps.clone()
+        steps = qd_to_torch(self._sim.sim_state.steps, copy=True)
         # The autograd nodes of the steps unroll the rollout within this backward pass (see genesis.grad.bridge).
         torch.autograd.backward(loss, *args, **kwargs)
         # Resume the same rollout without replacing the state registered by 'reset'
         self._reset(snapshot)
-        self._sim.steps.copy_(steps)
+        qd_from_torch(self._sim.sim_state.steps, steps)
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            torch.mps.synchronize()
         return snapshot
 
     @gs.assert_built
@@ -1794,7 +1807,9 @@ class Scene(BuildableMixin, RBC):
         antialiasing=False,
     ):
         """
-        Render the scene for all cameras using the batch renderer.
+        Render the scene from all its cameras at once.
+
+        The renderer of the scene must support it, such as the batch renderer. It raises otherwise.
 
         Parameters
         ----------
@@ -1814,14 +1829,10 @@ class Scene(BuildableMixin, RBC):
             otherwise a list of tensors of shape (n_envs, H, W) if depth is not None.
             If n_envs == 0, the first dimension of the tensor is squeezed.
         """
-        if self._visualizer.batch_renderer is None:
-            gs.raise_exception("Method only supported by 'BatchRenderer'")
-
-        rgb_out, depth_out, seg_out, normal_out = self._visualizer.batch_renderer.render(
-            rgb, depth, segmentation, normal, antialiasing
-        )
+        renderer = self._visualizer.renderer
+        rgb_out, depth_out, seg_out, normal_out = renderer.render(rgb, depth, segmentation, normal, antialiasing)
         if segmentation and colorize_seg:
-            seg_out = tuple(self._visualizer.batch_renderer.colorize_seg_idxc_arr(seg) for seg in seg_out)
+            seg_out = tuple(renderer.colorize_seg_idxc_arr(seg) for seg in seg_out)
         return rgb_out, depth_out, seg_out, normal_out
 
     @gs.assert_built
@@ -1920,8 +1931,7 @@ class Scene(BuildableMixin, RBC):
             for patch in entity.spec.patches
             if isinstance(patch.options, gs.options.VGeom) and patch.options.surface is not None
         ]
-        if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
-            surfaces.append(self.options.renderer.env_surface)
+        surfaces += [value for _, value in self.options.renderer if isinstance(value, gs.surfaces.Surface)]
         surfaces += [
             sensor.options.env_surface
             for sensor in self.sensors

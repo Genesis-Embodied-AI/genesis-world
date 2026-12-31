@@ -5,6 +5,7 @@ import numpy as np
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity import RigidLink
+from genesis.options.viewer_plugins import MouseInteraction
 from genesis.utils.mesh import create_cylinder, create_plane
 from genesis.utils.misc import tensor_to_array, with_lock
 from genesis.utils.raycast import Ray, RayHit, plane_raycast
@@ -24,42 +25,17 @@ MIN_PICKABLE_MASS = 1e-3
 GRAB_ACC = 10.0
 
 
-class MouseInteractionPlugin(RaycasterViewerPlugin):
+class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
     """
     Drag rigid entities around with the mouse, by a spring attached where the cursor grabbed them.
-
-    Parameters
-    ----------
-    use_force : bool, optional
-        Drag the grabbed link with a spring force, leaving the solver to resolve it against gravity, contacts and the
-        rest of the kinematic tree, so the drag never breaks the physics. False instead moves the link onto the cursor
-        outright, which tracks exactly but drives it through anything in the way and jolts whatever it is attached to.
-        Default is True.
-    spring_slack : float, optional
-        How far below the cursor a grabbed entity hangs once it settles, in meters, when grabbed by the link holding
-        most of its mass. A light link the rest of the entity hangs from lets it hang lower. The stiffness of the spring
-        follows from this and the inertia of the entity as seen from the grabbed link, so heavy and light entities
-        follow the cursor alike, whichever of their links is grabbed. Lower it for a grab that tracks the cursor
-        closely, at the cost of pushing entities through whatever they touch on the way. Raise it to let contacts win
-        instead, at the cost of trailing behind a fast cursor. The distance holds at standard gravity, a weaker gravity
-        holding entities closer still. Only used when `use_force` is True. Default is 0.02.
-    color : tuple of float, optional
-        RGBA color of the line, handle and drag plane drawn while an entity is held. Default is (0.2, 0.8, 0.8, 0.6).
-    use_visual_geom : bool, optional
-        See `RaycasterViewerPlugin`. Default is False.
     """
 
-    def __init__(
-        self,
-        use_force: bool = True,
-        spring_slack: float = 0.02,
-        color: tuple[float, float, float, float] = (0.2, 0.8, 0.8, 0.6),
-        use_visual_geom: bool = False,
-    ) -> None:
-        super().__init__(use_visual_geom)
-        self.use_force = bool(use_force)
-        self.spring_slack = float(spring_slack)
-        self.color = tuple(color)
+    overlay_label = "Mouse Interaction"
+
+    def __init__(self, options: MouseInteraction | None = None) -> None:
+        if options is None:
+            options = MouseInteraction()
+        super().__init__(options, use_visual_geom=options.use_visual_geom)
 
         self._held_link: RigidLink | None = None
         # Whether the last step advanced the simulation, for the mouse handlers and on_draw, which run off the step loop
@@ -91,8 +67,8 @@ class MouseInteractionPlugin(RaycasterViewerPlugin):
         super().build(viewer, camera, scene)
         self._prev_mouse_screen_pos = (self.viewer._viewport_size[0] // 2, self.viewer._viewport_size[1] // 2)
 
-        self._unit_cylinder_mesh = create_cylinder(radius=0.005, height=1.0, color=self.color)
-        plane_color = (*self.color[:3], self.color[3] * 0.5)
+        self._unit_cylinder_mesh = create_cylinder(radius=0.005, height=1.0, color=self.options.color)
+        plane_color = (*self.options.color[:3], self.options.color[3] * 0.5)
         plane_vmesh, _ = create_plane(plane_size=(0.3, 0.3), color_or_texture=plane_color, double_sided=True)
         self._plane_mesh = plane_vmesh
 
@@ -199,7 +175,7 @@ class MouseInteractionPlugin(RaycasterViewerPlugin):
             self._prev_mouse_scene_pos = ray_hit_plane.position
             envs_idx = self._interact_env_idx
 
-            if self.use_force:
+            if self.options.use_force:
                 self._apply_spring_force(ray_hit_plane.position, self.scene.sim.dt)
             else:
                 assert self._held_point_local is not None
@@ -248,7 +224,7 @@ class MouseInteractionPlugin(RaycasterViewerPlugin):
 
                 if not self._debug_interact_nodes:
                     self._debug_interact_nodes.append(
-                        self.scene.draw_debug_sphere(control_point, radius=0.01, color=self.color)
+                        self.scene.draw_debug_sphere(control_point, radius=0.01, color=self.options.color)
                     )
                     self._debug_interact_nodes.append(self.scene.draw_debug_mesh(self._unit_cylinder_mesh, T=line_T))
                     self._debug_interact_nodes.append(self.scene.draw_debug_mesh(self._plane_mesh, T=plane_T))
@@ -279,7 +255,7 @@ class MouseInteractionPlugin(RaycasterViewerPlugin):
                 arrow_T = gu.trans_R_to_T(closest_hit.position, gu.z_up_to_R(closest_hit.normal))
                 if self._debug_normal_node is None:
                     self._debug_normal_node = self.scene.draw_debug_arrow(
-                        closest_hit.position, closest_hit.normal * 0.25, color=self.color
+                        closest_hit.position, closest_hit.normal * 0.25, color=self.options.color
                     )
                 else:
                     self.scene.update_debug_objects((self._debug_normal_node,), (arrow_T,))
@@ -370,7 +346,7 @@ class MouseInteractionPlugin(RaycasterViewerPlugin):
 
         # A link at rest hangs below its center of mass with the spring carrying its whole weight, so the slack alone
         # fixes the natural frequency. The correction offsets the step of free fall the softened solve settles short.
-        nominal_freq = np.sqrt(GRAB_ACC / self.spring_slack)
+        nominal_freq = np.sqrt(GRAB_ACC / self.options.spring_slack)
         natural_freq = nominal_freq / max(1.0 - dt * nominal_freq, gs.EPS)
 
         # Approximate spring-damper along each axis

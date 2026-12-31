@@ -198,7 +198,7 @@ def init_paired_simulators(gs_sim, mj_sim, qpos=None, qvel=None):
     rigid_solver = gs_sim.rigid_solver
     qpos, dofs_vel = rigid_solver.get_qpos(), rigid_solver.get_dofs_velocity()
     # The simulator refreshes invalidated state before the solver runs its untracked kernels
-    gs_sim.substep()
+    gs_sim.substep(i_substep=0)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(rigid_solver.collider, "clear", lambda envs_idx=None: None)
         rigid_solver.set_qpos(qpos)

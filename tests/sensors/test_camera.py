@@ -14,6 +14,7 @@ from genesis.utils.misc import tensor_to_array
 
 from ..conftest import SKIP_NO_LUISA, SKIP_NO_MADRONA
 from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
+from ..utils.misc import is_software_rendering
 
 # LuisaRenderPy is found through the path that genesis appends as it is imported
 ENABLE_RAYTRACER = find_spec("LuisaRenderPy") is not None
@@ -276,6 +277,15 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
             color=(1.0, 0.5, 0.5),
         ),
     )
+    ghost = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=0.1,
+        ),
+        material=gs.materials.Kinematic(),
+        surface=gs.surfaces.Smooth(
+            color=(0.5, 0.5, 1.0),
+        ),
+    )
     camera = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=CAM_RES,
@@ -287,7 +297,10 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
     )
     scene.build(n_envs=2)
 
-    sphere.set_pos([[0.0, 0.0, 2.0], [1.0, 0.5, 0.3]])
+    # The kinematic sphere starts hidden inside the rigid one
+    spheres_pos = [[0.0, 0.0, 2.0], [1.0, 0.5, 0.3]]
+    sphere.set_pos(spheres_pos)
+    ghost.set_pos(spheres_pos)
     scene.step()
 
     data = camera.read()
@@ -304,6 +317,14 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
 
     for i in range(scene.n_envs):
         assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
+
+    # Taking the kinematic sphere out in one environment shows it in the image of that environment alone
+    ghost.set_pos((1.0, -0.8, 0.8), envs_idx=1)
+    scene.step()
+    rgb = camera.read().rgb
+    ghost_px = ((rgb[..., 2] > rgb[..., 0]) & (rgb[..., 2] - rgb[..., 0] > 100)).sum(dim=(-2, -1))
+    assert ghost_px[0] == 0
+    assert ghost_px[1] > 20
 
 
 @pytest.mark.slow  # ~200s
@@ -355,7 +376,7 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
     try:
         assert (data.rgb[0] != data.rgb[1]).any(), "We should have different frames"
     except AssertionError:
-        if sys.platform == "darwin" and scene.visualizer.is_software:
+        if sys.platform == "darwin" and is_software_rendering(scene):
             pytest.xfail("Flaky on MacOS with Apple Software Renderer.")
         raise
 
@@ -378,7 +399,7 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
         try:
             assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
         except AssertionError:
-            if sys.platform == "darwin" and scene.visualizer.is_software:
+            if sys.platform == "darwin" and is_software_rendering(scene):
                 pytest.xfail("Flaky on MacOS with Apple Software Renderer. Nothing but the background was rendered.")
             raise
 

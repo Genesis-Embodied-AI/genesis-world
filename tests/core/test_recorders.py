@@ -240,10 +240,14 @@ def test_file_writers(tmp_path):
         rec_options=gs.recorders.CSVFile(filename=csv_array_file),
     )
 
+    # A subclass of an options class records through the recorder of its base
+    class CustomNPZFile(gs.recorders.NPZFile):
+        pass
+
     npz_file = tmp_path / "scene_data.npz"
     scene.add_recorder(
         data_func=lambda: {"box_pos": box.get_pos(), "dummy": 1, "scale": np.float32(0.5)},
-        rec_options=gs.recorders.NPZFile(filename=npz_file),
+        rec_options=CustomNPZFile(filename=npz_file),
     )
 
     scene.build()

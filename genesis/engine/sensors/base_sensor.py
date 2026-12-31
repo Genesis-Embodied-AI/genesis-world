@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar
 
 import numpy as np
 import torch
@@ -50,6 +50,7 @@ from genesis.utils.misc import (
     sanitize_index,
     tensor_to_array,
 )
+from genesis.utils.registry import get_stated_args
 from genesis.utils.ring_buffer import RingCursor, TensorRingBuffer
 
 if TYPE_CHECKING:
@@ -857,15 +858,11 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        for base in cls.__orig_bases__:
-            origin = get_origin(base)
-            if origin is not None and issubclass(origin, Sensor):
-                args = get_args(base)
-                if len(args) >= 1 and not isinstance(args[0], TypeVar):
-                    cls._options_cls = args[0]
-                if len(args) >= 2 and not isinstance(args[1], TypeVar):
-                    cls._array_cls = args[1]
-                break
+        args = get_stated_args(cls, Sensor)
+        if len(args) >= 1 and not isinstance(args[0], TypeVar):
+            cls._options_cls = args[0]
+        if len(args) >= 2 and not isinstance(args[1], TypeVar):
+            cls._array_cls = args[1]
         # A class naming its own options is a concrete sensor type: it registers itself and needs its array
         if "_options_cls" in cls.__dict__:
             if "_array_cls" not in cls.__dict__:

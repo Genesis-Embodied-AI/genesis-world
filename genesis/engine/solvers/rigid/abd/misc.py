@@ -977,10 +977,10 @@ def func_add_external_wrench(
     """
     Apply a force at a point of a rigid link and a couple, their reaction on another solver.
 
-    With `is_exact`, the force and its torque add to the exact sums of the link, whatever the order of the terms, which
-    kernel_flush_external_wrenches adds to the link at the end of the substep (see LinksState). Otherwise, they
-    add to the external wrench of the link directly, which the variant of a kernel that autodiff reverses requires, since
-    the reversal reads the adjoint of the external wrench of the link and not that of its sums.
+    With `is_exact`, the force and its torque add to the exact sums of the link, whatever the order of the terms. The
+    caller then adds these sums to the link within the same substep (see 'kernel_flush_external_wrenches').
+    Otherwise, they add to the external wrench of the link directly, which the variant of a kernel that autodiff
+    reverses requires, since the reversal reads the adjoint of the external wrench of the link and not that of its sums.
     """
     moment = torque + (pos - links_state.root_COM[i_l, i_b]).cross(force)
     if qd.static(is_exact):

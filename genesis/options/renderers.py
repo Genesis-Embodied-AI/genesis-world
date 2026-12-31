@@ -14,6 +14,8 @@ from .surfaces import Surface
 
 
 if TYPE_CHECKING:
+    from genesis.vis.base_renderer import Renderer
+
     LightArray = Sequence[Mapping[str, Any] | "SphereLight"]
 else:
     LightArray = Annotated[List["SphereLight"], Field(strict=False)]
@@ -41,10 +43,14 @@ class SphereLight(Options):
     radius: float = 4.0
 
 
-class RendererOptions(Options):
+class RendererOptions[RendererT: "Renderer"](Options):
     """
-    This is the base class for all `gs.renderers.*` classes.
-    Note that this is not an actual renderer, but rather a renderer configuration specifying which renderer to use and its parameters.
+    Base class for all `gs.renderers.*` classes, the options selecting the renderer of a scene and configuring it.
+
+    The renderer of an extension derives its options from this class and states them as its generic argument, e.g.
+    ``class MyRenderer(Renderer[MyRendererOptions]): ...``. Naming the renderer in turn, e.g.
+    ``class MyRendererOptions(RendererOptions["MyRenderer"]): ...``, lets Genesis find it in the package of its options
+    without importing it beforehand.
     """
 
     pass

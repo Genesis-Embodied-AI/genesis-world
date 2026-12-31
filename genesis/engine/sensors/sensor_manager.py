@@ -1,8 +1,4 @@
-import importlib
-import pkgutil
-import sys
-import traceback
-from typing import TYPE_CHECKING, ForwardRef, NamedTuple, get_args, get_origin
+from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 
@@ -11,6 +7,7 @@ from genesis.options.sensors import types as _sensor_types_namespace
 from genesis.options.sensors.options import SensorOptions
 from genesis.typing import IndexType
 from genesis.utils.misc import BatchedMixin, BuildableMixin
+from genesis.utils.registry import Registry
 
 from .base_sensor import Sensor, SensorArray, SharedSensorContext, sensor_init_args
 
@@ -31,7 +28,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
     """
 
     # Maps sensor options class -> sensor class for runtime dispatch.
-    SENSOR_TYPES_MAP: dict[type[SensorOptions], type["Sensor"]] = {}
+    SENSOR_TYPES_MAP: Registry[SensorOptions, "Sensor"] = Registry()
 
     @classmethod
     def register_sensor_type(cls, options_cls: type[SensorOptions], sensor_cls: type["Sensor"]) -> None:
@@ -51,7 +48,13 @@ class SensorManager(BuildableMixin, BatchedMixin):
         # free to attach the same sensor to another entity. The copy is shallow: the sensor assigns whole fields, and
         # options of plugins may hold native objects that cannot be copied (the assets of a renderer).
         sensor_options = sensor_options.model_copy()
-        sensor_cls = SensorManager._resolve_sensor_cls(type(sensor_options))
+        sensor_cls = SensorManager.SENSOR_TYPES_MAP.lookup(sensor_options)
+        if sensor_cls is None:
+            options_name = type(sensor_options).__name__
+            gs.raise_exception(
+                f"No sensor class is registered for {options_name}. Name it as the generic argument of its options, "
+                f"e.g. `class {options_name}(SensorOptions['MySensor']): ...`, or import the module declaring it."
+            )
         # One array per sensor type, constructed on its first sensor: two types built on the same array class get one
         # array each, and a bulk read keeps one entry per type
         # A type registers its array only once its first sensor constructs, since an empty array cannot build.
@@ -64,73 +67,6 @@ class SensorManager(BuildableMixin, BatchedMixin):
         array.add_sensor(sensor)
         self._sensors.append(sensor)
         return sensor
-
-    @staticmethod
-    def _resolve_sensor_cls(options_cls: type["SensorOptions"]) -> type["Sensor"]:
-        """
-        Resolve the sensor class of an options class.
-
-        The registry is consulted first. On a miss, the options class must name its sensor type through its generic
-        parameter, and the sibling modules of the options package are imported, which registers the sensor class.
-        """
-        sensor_cls = SensorManager.SENSOR_TYPES_MAP.get(options_cls)
-        if sensor_cls is not None:
-            return sensor_cls
-
-        # Not registered yet: check that the options class specifies its sensor type, then try to discover it. The
-        # sensor class name is extracted from the generic metadata on the options class bases.
-        is_parameterized = False
-        for base in options_cls.__bases__:
-            meta = base.__pydantic_generic_metadata__
-            if meta["origin"] is not None and issubclass(meta["origin"], SensorOptions):
-                is_parameterized = bool(meta["args"]) and isinstance(meta["args"][0], str)
-                break
-        # Fallback: typing introspection on __orig_bases__ (for pydantic versions that flatten bases)
-        if not is_parameterized:
-            for base in options_cls.__orig_bases__:
-                origin = get_origin(base)
-                if origin is not None and issubclass(origin, SensorOptions):
-                    args = get_args(base)
-                    is_parameterized = bool(args) and isinstance(args[0], (str, ForwardRef))
-                    break
-
-        if not is_parameterized:
-            gs.raise_exception(
-                f"{options_cls.__name__} must parameterize its SensorOptions base with a sensor class, "
-                f"e.g. `class {options_cls.__name__}(SensorOptions['MySensor']): ...`"
-            )
-
-        # Try to discover the sensor module from sibling modules of the options package. A sibling module lacking an
-        # optional dependency is skipped, and reported if no other sibling registers the sensor class. Any other import
-        # error is logged with its traceback and skipped as well, so that a broken external plugin never crashes Genesis.
-        skipped_modules_error = []
-        options_module = options_cls.__module__
-        if "." in options_module:
-            pkg_name = options_module.rsplit(".", 1)[0]
-            pkg = sys.modules.get(pkg_name)
-            if pkg is not None:
-                pkg_path = pkg.__dict__.get("__path__")
-                if pkg_path is not None:
-                    for _, modname, _ in pkgutil.iter_modules(pkg_path, pkg.__name__ + "."):
-                        if modname not in sys.modules:
-                            try:
-                                importlib.import_module(modname)
-                            except ModuleNotFoundError as e:
-                                skipped_modules_error.append(f"{modname}: {e}")
-                                continue
-                            except Exception:
-                                gs.logger.warning(
-                                    f"Failed to import sensor module '{modname}':\n{traceback.format_exc()}"
-                                )
-                                continue
-                        if options_cls in SensorManager.SENSOR_TYPES_MAP:
-                            return SensorManager.SENSOR_TYPES_MAP[options_cls]
-
-        gs.raise_exception(
-            f"No sensor class registered for {options_cls.__name__}. Ensure the sensor module is in the same "
-            "package as the options module, or import the sensor class manually before calling add_sensor()."
-            + "".join(f"\nSkipped for a missing dependency: {error}" for error in skipped_modules_error)
-        )
 
     def get_context(self, context_cls: type[SharedSensorContext]) -> SharedSensorContext:
         """The shared context of the given class, constructed on its first request and shared by every array asking."""
@@ -209,7 +145,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
             without history, the history dimension is omitted.
         """
         result: "dict[int, NamedTuple | torch.Tensor]" = {}
-        for array in self._arrays.values():
+        for sensor_cls, array in self._arrays.items():
             if entity_idx is None:
                 data = array.read(envs_idx=envs_idx, is_ground_truth=is_ground_truth, copy=True)
             else:
@@ -217,8 +153,8 @@ class SensorManager(BuildableMixin, BatchedMixin):
                 if sensors_sel is None:
                     continue
                 data = array.read(sensors_sel, envs_idx, is_ground_truth=is_ground_truth, copy=True)
-            options_cls = type(array.sensors[0].options)
-            type_id = _sensor_types_namespace.get_id(options_cls)
+            # The options of a sensor may be of a subclass of those its class is registered for
+            type_id = _sensor_types_namespace.get_id(sensor_cls._options_cls)
             result[type_id] = data
         return result
 
