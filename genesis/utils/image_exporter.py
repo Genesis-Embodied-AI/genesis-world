@@ -1,7 +1,6 @@
 import os
 from collections.abc import Iterable, Sequence
 from concurrent.futures import Executor, ThreadPoolExecutor
-from functools import partial
 
 import numpy as np
 import torch
@@ -11,10 +10,6 @@ from PIL import Image
 import genesis as gs
 from genesis.constants import IMAGE_TYPE
 from genesis.utils.misc import tensor_to_array
-
-
-def _save_png(path: str, img_data: np.ndarray, compress_level: int) -> None:
-    Image.fromarray(img_data).save(path, compress_level=compress_level)
 
 
 def as_grayscale_image(
@@ -223,7 +218,7 @@ class FrameImageExporter:
             png_compress_level = 3 if compress_level is None else compress_level
             for i_env, img_data in enumerate(imgs_data):
                 frame_path = os.path.join(self.export_dir, f"{img_type}_cam{i_cam}_env{i_env}_{i_step:03d}.png")
-                executor.submit(partial(_save_png, compress_level=png_compress_level), frame_path, img_data)
+                executor.submit(Image.fromarray(img_data).save, frame_path, compress_level=png_compress_level)
             exported_types.append((len(imgs_data), img_type.name.lower()))
 
         if exported_types:
