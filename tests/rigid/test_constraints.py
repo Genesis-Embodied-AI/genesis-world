@@ -705,6 +705,38 @@ def test_set_sol_params(n_envs, batched, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_contact_solve_overflow(show_viewer):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.4, -0.5, 0.3),
+            camera_lookat=(0.0, 0.0, 0.09),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(gs.morphs.Plane())
+    sphere = scene.add_entity(
+        gs.morphs.Sphere(
+            pos=(0.0, 0.0, 0.09),
+            radius=0.1,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # The impact speed is finite but the quadratic cost of stopping the sphere overflows. A rejected trial can
+    # leave a finite acceleration, so the error must be reported by the solve itself.
+    SPEED = torch.finfo(gs.tc_float).max ** 0.5
+    sphere.set_dofs_velocity(-SPEED, dofs_idx_local=2, envs_idx=1)
+    scene.step()
+    assert_equal(scene.get_error_envs_mask(), [False, True])
+    with pytest.raises(gs.GenesisException, match="constraint line search"):
+        scene.sim.check_errno()
+
+
+@pytest.mark.required
 @pytest.mark.parametrize(
     "backend, precision, model_name",
     [

@@ -704,6 +704,7 @@ def test_constraint_solver_backward():
         rigid_solver.rigid_info,
         rigid_solver.rigid_config,
         constraint_solver._n_iterations,
+        rigid_solver._errno,
     )
     solve()
 

@@ -29,7 +29,8 @@ from genesis.engine.solvers.rigid.abd.forward_dynamics import (
     func_load_link_inertia_sqrt,
 )
 from genesis.engine.solvers.rigid.abd.misc import func_list_item, func_list_range_start
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, IslandState, RigidInfo
+from genesis.utils.misc import qd_isfinite
 
 from . import solver as constraint_solver
 from .data import ConstraintState
@@ -482,6 +483,7 @@ def func_ls_state_empty():
 
 @qd.func
 def func_ls_state_init(
+    i_b: int,
     ls: qd.template(),
     sums_dofs: qd.template(),
     sums_rows: qd.template(),
@@ -489,6 +491,7 @@ def func_ls_state_init(
     kink0: float,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Initialize one island's line search in place from its initialization sums over its dofs (see func_dof_pt0_terms)
     and over its rows (see func_row_pt0_terms), on the island's own inertia scale.
@@ -526,13 +529,24 @@ def func_ls_state_init(
         # directional derivative.
         ls.gtol = qd.min(ls.gtol, qd.min(1.0, rigid_info.ls_tolerance[None]) * qd.abs(ls.pt0_dcost))
     pt0_d2cost = 2.0 * (sums_dofs.quad + sums_rows.quad)
+    # A vanishing direction ends the search before any trial is evaluated. Check the initial model before the
+    # curvature floor or the cap on the Newton step can hide a non-finite value.
+    is_finite = (
+        qd_isfinite(search_norm)
+        and qd_isfinite(scale)
+        and qd_isfinite(gtol)
+        and qd_isfinite(ls.base_1)
+        and qd_isfinite(ls.base_2)
+        and qd_isfinite(ls.pt0_dcost)
+        and qd_isfinite(pt0_d2cost)
+    )
     if pt0_d2cost <= 0.0:
         pt0_d2cost = EPS
     ls.pt0_d2cost = pt0_d2cost
     ls.kink0 = kink0
     ls.phase = 0
     ls.n_alphas = 1
-    alpha_0 = qd.min(-ls.pt0_dcost / pt0_d2cost, kink0)
+    alpha_0 = -ls.pt0_dcost / pt0_d2cost
     is_stopped = search_norm < EPS
     if qd.static(rigid_config.use_convex_tree_cone):
         # A change of active set can cut a promising step short. Only test the measured decrease for a stall when both
@@ -545,10 +559,13 @@ def func_ls_state_init(
             # Mass and equality curvature alone bound the decrease on the entire ray
             if ls.pt0_dcost**2 < 4.0 * ls.base_2 * tol_scaled:
                 is_stopped = True
+    if not is_finite or not qd_isfinite(alpha_0):
+        errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_LINE_SEARCH
+        is_stopped = True
     if is_stopped:
         ls.phase = 3
-        alpha_0 = 0.0
-    ls.alphas[0] = alpha_0
+    else:
+        ls.alphas[0] = qd.min(alpha_0, kink0)
 
 
 @qd.func
@@ -568,11 +585,13 @@ def func_bracket_third_candidate(pt1: qd.template(), pt2: qd.template()):
 
 @qd.func
 def func_ls_state_advance(
+    i_b: int,
     ls: qd.template(),
     sums_alphas: qd.template(),
     kinks: qd.types.vector(3),
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Advance one island's line search in place by one transition from the accumulated terms of its pending candidates.
 
@@ -598,6 +617,10 @@ def func_ls_state_advance(
             coef_1 = ls.base_1 + sums_alphas.c1[i]
             costs[i] = alpha_i**2 * coef_2 + alpha_i * coef_1 + sums_alphas.c0[i]
             dcosts[i] = 2.0 * alpha_i * coef_2 + coef_1
+    # Check before bracketing or flooring curvature. A comparison can silently discard a non-finite trial, even
+    # when the iterate and its acceleration stay finite. Unused candidates carry zero steps and row terms.
+    is_finite = qd_isfinite(ls.alphas) and qd_isfinite(costs) and qd_isfinite(dcosts) and qd_isfinite(d2costs)
+    for i in qd.static(range(3)):
         if d2costs[i] <= 0.0:
             d2costs[i] = EPS
     ls.n_ls_iters = ls.n_ls_iters + ls.n_alphas
@@ -608,7 +631,10 @@ def func_ls_state_advance(
     is_done = False
     is_walking = False
 
-    if ls.phase == 0:
+    if not is_finite:
+        errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_LINE_SEARCH
+        is_done = True
+    elif ls.phase == 0:
         ls.pt1.alpha = ls.alphas[0]
         ls.pt1.cost = costs[0]
         ls.pt1.dcost = dcosts[0]
@@ -898,6 +924,7 @@ def func_search_island(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_coop: qd.template(),
+    errno: qd.Tensor,
 ):
     """Search the step of one island and apply it.
 
@@ -952,7 +979,7 @@ def func_search_island(
                 kink0 = su.qd_block_min(kink0)
         ls = func_ls_state_empty()
         func_ls_state_init(
-            ls, sums_dofs, sums_rows, island_state.inertia[i_island, i_b], kink0, rigid_info, rigid_config
+            i_b, ls, sums_dofs, sums_rows, island_state.inertia[i_island, i_b], kink0, rigid_info, rigid_config, errno
         )
         # Under is_coop the lanes hold identical state, the block sums handing every lane the same bits, so the
         # rounds are uniform across the block
@@ -977,7 +1004,7 @@ def func_search_island(
                     for i in qd.static(range(3)):
                         if i < ls.n_alphas:
                             kinks[i] = su.qd_block_min(kinks[i])
-            func_ls_state_advance(ls, sums_alphas, kinks, rigid_info, rigid_config)
+            func_ls_state_advance(i_b, ls, sums_alphas, kinks, rigid_info, rigid_config, errno)
         # A null step converges the island; otherwise its dofs and rows take the step
         if not ls.has_step:
             if tid == 0:
@@ -1130,6 +1157,7 @@ def func_linesearch_islands_serial_per_env(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Line search of every island of one env by a single thread, then the step applied.
 
@@ -1157,6 +1185,7 @@ def func_linesearch_islands_serial_per_env(
             rigid_info,
             rigid_config,
             is_coop=False,
+            errno=errno,
         ):
             is_moved = True
     return is_moved
@@ -1260,6 +1289,7 @@ def func_linesearch_islands_coop_per_env(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Lockstep line search of every island of one env by the BLOCK_DIM lanes of its block, then the step applied.
 
@@ -1441,7 +1471,15 @@ def func_linesearch_islands_coop_per_env(
             if qd.static(rigid_config.use_signorini_latch):
                 kink0 = sh_ls.kinks[0, tid]
             func_ls_state_init(
-                ls, sums_dofs, sums_rows, island_state.inertia[i_island, i_b], kink0, rigid_info, rigid_config
+                i_b,
+                ls,
+                sums_dofs,
+                sums_rows,
+                island_state.inertia[i_island, i_b],
+                kink0,
+                rigid_info,
+                rigid_config,
+                errno,
             )
         qd.simt.block.sync()
         is_pending = ls.phase >= 0 and ls.phase < 3
@@ -1556,7 +1594,7 @@ def func_linesearch_islands_coop_per_env(
                 if qd.static(rigid_config.use_signorini_latch):
                     for i in qd.static(range(3)):
                         kinks[i] = sh_ls.kinks[i, tid]
-                func_ls_state_advance(ls, sums_alphas, kinks, rigid_info, rigid_config)
+                func_ls_state_advance(i_b, ls, sums_alphas, kinks, rigid_info, rigid_config, errno)
             qd.simt.block.sync()
             is_pending = ls.phase >= 0 and ls.phase < 3
             sh_ls.is_pending[tid] = is_pending

@@ -24,6 +24,7 @@ class RIGID_ERROR_CODE(ERROR_CODE):
     INVALID_FORCE_NAN = auto()
     INVALID_ACC_NAN = auto()
     OVERFLOW_PLANNER_EXCLUSIONS = auto()
+    INVALID_LINE_SEARCH = auto()
 
 
 QS = Size("qs")

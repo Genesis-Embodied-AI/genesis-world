@@ -232,6 +232,7 @@ def _func_islands_linesearch_and_apply(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Steps 1 to 4: the lockstep line search of every island of an env and the step applied, by the lanes of the env's
     warp (see linesearch.py).
@@ -305,6 +306,7 @@ def _func_islands_linesearch_and_apply(
                     rigid_info,
                     rigid_config,
                     is_coop=True,
+                    errno=errno,
                 )
                 if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_moved
@@ -321,7 +323,7 @@ def _func_islands_linesearch_and_apply(
                     )
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 is_moved = linesearch.func_linesearch_islands_coop_per_env(
-                    i_b, i_lane, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                    i_b, i_lane, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, errno
                 )
                 if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_moved
@@ -339,7 +341,7 @@ def _func_islands_linesearch_and_apply(
             else:
                 if i_lane == 0:
                     constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
-                        i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                        i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, errno
                     )
 
 
@@ -966,6 +968,7 @@ def _func_solve_dense_island(
     max_dofs: qd.template(),
     row_tile: qd.template(),
     is_shared: bool,
+    errno: qd.Tensor,
 ):
     """Run the Newton iterations of one island until it converges, by the lanes of its block.
 
@@ -1009,6 +1012,7 @@ def _func_solve_dense_island(
                 rigid_info,
                 rigid_config,
                 is_coop=True,
+                errno=errno,
             )
             if is_iterating:
                 _func_update_constraint_forces_coop(
@@ -1204,6 +1208,7 @@ def _func_solve_dense_islands(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     n_shared_iters: qd.template(),
+    errno: qd.Tensor,
 ):
     """Run the rest of the Newton iterations of every dense island within the last tile cap, one block each.
 
@@ -1254,6 +1259,7 @@ def _func_solve_dense_islands(
                 MAX_DOFS,
                 ROW_TILE,
                 is_shared,
+                errno,
             )
 
 
@@ -1267,10 +1273,11 @@ def _func_solve_iter_pre(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_tiled_newton: qd.template(),
+    errno: qd.Tensor,
 ):
     # Every island's line search in lockstep, the step applied and the CG gradients saved per island
     _func_islands_linesearch_and_apply(
-        n_iters_left, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+        n_iters_left, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, errno
     )
     if qd.static(not rigid_config.enable_cooperative_constraint_kernels):
         _func_update_constraint_forces(island_state, constraint_state, rigid_config)
@@ -1303,6 +1310,7 @@ def _func_solve_iter_post(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_tiled_newton: qd.template(),
+    errno: qd.Tensor,
 ):
     # Most islands iterate at first and few past that, see _func_solve_dense_islands
     N_SHARED_ITERS = qd.static(2)
@@ -1324,6 +1332,7 @@ def _func_solve_iter_post(
                 rigid_info,
                 rigid_config,
                 N_SHARED_ITERS,
+                errno,
             )
     else:
         _func_update_gradient(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
@@ -1374,6 +1383,7 @@ def _kernel_solve_above_cap_graph(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     while qd.graph.do_while(n_iters_left):
         _func_solve_iter_pre(
@@ -1385,6 +1395,7 @@ def _kernel_solve_above_cap_graph(
             rigid_info,
             rigid_config,
             is_tiled_newton=True,
+            errno=errno,
         )
         _func_above_cap_init_cursor(above_cap_step_left, island_state, constraint_state, rigid_config)
         while qd.graph.do_while(above_cap_step_left):
@@ -1402,6 +1413,7 @@ def _kernel_solve_above_cap_graph(
             rigid_info,
             rigid_config,
             is_tiled_newton=True,
+            errno=errno,
         )
 
 
@@ -1417,6 +1429,7 @@ def _kernel_solve_graph(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     is_tiled_newton = qd.static(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.has_per_env_solve_seed
@@ -1431,6 +1444,7 @@ def _kernel_solve_graph(
             rigid_info,
             rigid_config,
             is_tiled_newton=is_tiled_newton,
+            errno=errno,
         )
         if qd.static(is_tiled_newton and rigid_config.has_island_above_tile_cap):
             solver.func_factor_solve_above_cap_all(
@@ -1454,13 +1468,16 @@ def _kernel_solve_graph(
             rigid_info,
             rigid_config,
             is_tiled_newton=is_tiled_newton,
+            errno=errno,
         )
 
 
 @solver.solve_body.register(
     is_compatible=lambda *args, **kwargs: solver._get_config(*args, **kwargs).prefer_decomposed_solver != 0
 )
-def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
+def solve_decomposed(
+    dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations, errno
+):
     """
     GPU graph accelerated solver loop with parallel grid-search linesearch and GPU-side iteration via graph.do_while.
 
@@ -1498,6 +1515,7 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
             dyn_info,
             rigid_info,
             rigid_config,
+            errno,
         )
         return
 
@@ -1508,5 +1526,12 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
     if _n_iterations <= 0:
         return
     _kernel_solve_graph(
-        constraint_state.n_iters_left, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+        constraint_state.n_iters_left,
+        dyn_state,
+        island_state,
+        constraint_state,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+        errno,
     )
