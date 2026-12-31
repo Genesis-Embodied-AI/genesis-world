@@ -70,13 +70,17 @@ def load_morph_vmesh(
     meshes = gs.Mesh.from_morph_surface(morph, surface)
     if len(meshes) > 1:
         gs.raise_exception("Mesh file with multiple sub-meshes are not supported.")
-    pos, quat = gu.transform_pos_quat_by_trans_quat(
+    pos, quat = _get_morph_pose(morph)
+    return meshes[0], pos, quat
+
+
+def _get_morph_pose(morph: "gs.morphs.Primitive | gs.morphs.Mesh") -> tuple[np.ndarray, np.ndarray]:
+    return gu.transform_pos_quat_by_trans_quat(
         np.array(morph.offset_pos, dtype=gs.np_float),
         np.array(morph.offset_quat, dtype=gs.np_float),
         np.array(morph.pos, dtype=gs.np_float),
         np.array(morph.quat, dtype=gs.np_float),
     )
-    return meshes[0], pos, quat
 
 
 def assert_active(method):
@@ -122,10 +126,12 @@ class ParticleEntityDescription(EntityDescription):
         mesh_set_group_ids = None
         if isinstance(morph, gs.options.morphs.MeshSet):
             vmeshes = gs.Mesh.from_morph_surface(morph, surface)
+            pos, quat = _get_morph_pose(morph)
             particles_per_mesh = []
             for vmesh_i, pos_i, euler_i in zip(vmeshes, morph.poss, morph.eulers, strict=True):
                 trans_i = np.array(pos_i, dtype=gs.np_float)
                 quat_i = gu.xyz_to_quat(np.array(euler_i, dtype=gs.np_float), rpy=True, degrees=True)
+                trans_i, quat_i = gu.transform_pos_quat_by_trans_quat(trans_i, quat_i, pos, quat)
                 # Sample before posing the mesh, so the lattice and the sampling cache depend on the member shape alone
                 particles_i = vmesh_i.particlize(particle_size, sampler)
                 particles_per_mesh.append(gu.transform_by_trans_quat(particles_i, trans_i, quat_i))
@@ -143,7 +149,7 @@ class ParticleEntityDescription(EntityDescription):
             )
             surface = vmeshes[0].surface
             vmesh = mu.trimesh_to_mesh(combined_tmesh, 1, surface)
-            origin = np.mean(morph.poss, axis=0, dtype=gs.np_float)
+            origin = gu.transform_by_trans_quat(np.mean(morph.poss, axis=0, dtype=gs.np_float), pos, quat)
         elif isinstance(morph, (gs.options.morphs.Primitive, gs.options.morphs.Mesh)):
             vmesh, pos, quat = load_morph_vmesh(morph, surface)
             surface = vmesh.surface
