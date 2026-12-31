@@ -30,16 +30,16 @@ def build_noise_basis(n_knots):
     centers = np.linspace(0.0, 1.0, N_NOISE_KNOTS + 2)[1:-1]
     width = 1.0 / (N_NOISE_KNOTS + 1)
     basis = np.exp(-0.5 * ((t[:, None] - centers[None, :]) / width) ** 2)
-    basis[:2] = 0.0
-    basis[-2:] = 0.0
+    basis[0] = 0.0
+    basis[-1] = 0.0
     scale = basis.sum(axis=1).max()
     return (basis / scale).astype(gs.np_float)
 
 
 @qd.func
 def func_is_knot_clamped(i_w: int, n_knots: int):
-    """Return whether a knot belongs to the clamped start or goal boundary pair."""
-    return i_w <= 1 or i_w >= n_knots - 2
+    """Return whether a knot is a fixed boundary endpoint."""
+    return i_w == 0 or i_w == n_knots - 1
 
 
 @qd.func
@@ -301,15 +301,14 @@ def func_seed_trajectories(
             i_pass = planner_state.pass_idx[None]
             i_s = i_c % n_seeds
             for i_w in range(n_knots):
-                u = qd.cast(i_w - 1, gs.qd_float) / qd.cast(n_knots - 3, gs.qd_float)
-                alpha = u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
+                alpha = qd.cast(i_w, gs.qd_float) / qd.cast(n_knots - 1, gs.qd_float)
                 for i_q in range(n_qs):
                     q_start = planner_info.qpos_start[i_q, i_b]
                     q_goal = planner_info.qpos_goal[i_q, i_b]
                     q = q_start
-                    if i_w >= n_knots - 2:
+                    if i_w == n_knots - 1:
                         q = q_goal
-                    elif i_w > 1:
+                    elif i_w > 0:
                         q = q_start * (1.0 - alpha) + q_goal * alpha
                         if i_s > 0 and not planner_info.dofs_is_locked[i_q, i_b]:
                             delta = gs.qd_float(0.0)
@@ -379,8 +378,6 @@ def func_seed_trajectories_from_rrt(
                         n_path = planner_state.rrt.n_path_nodes[i_tree_sel, i_slot]
                         i_c = i_b_ * n_seeds + i_s
 
-                        # Reserve duplicated boundary knots (0, 1) = start and (n_knots - 2, n_knots - 1) = goal
-                        n_inner = n_knots - 2
                         total = gs.qd_float(0.0)
                         for i_seg in range(n_path - 1):
                             d_sq = gs.qd_float(0.0)
@@ -396,13 +393,11 @@ def func_seed_trajectories_from_rrt(
                             q_start = planner_state.rrt.path[i_q, i_tree_sel, i_slot, 0]
                             q_goal = planner_state.rrt.path[i_q, i_tree_sel, i_slot, n_path - 1]
                             planner_state.traj.qpos[i_q, i_c, 0] = q_start
-                            planner_state.traj.qpos[i_q, i_c, 1] = q_start
-                            planner_state.traj.qpos[i_q, i_c, n_knots - 2] = q_goal
                             planner_state.traj.qpos[i_q, i_c, n_knots - 1] = q_goal
 
-                        if n_path <= n_inner:
-                            n_extra = n_inner - n_path
-                            i_w = 2
+                        if n_path <= n_knots:
+                            n_extra = n_knots - n_path
+                            i_w = 1
                             n_placed = 0
                             acc = gs.qd_float(0.0)
                             for i_seg in range(n_path - 1):
@@ -435,8 +430,8 @@ def func_seed_trajectories_from_rrt(
                             i_seg = 0
                             s_cum = gs.qd_float(0.0)
                             seg_len = gs.qd_float(0.0)
-                            for i_w in range(2, n_knots - 2):
-                                s_tgt = total * qd.cast(i_w - 1, gs.qd_float) / qd.cast(n_inner - 1, gs.qd_float)
+                            for i_w in range(1, n_knots - 1):
+                                s_tgt = total * qd.cast(i_w, gs.qd_float) / qd.cast(n_knots - 1, gs.qd_float)
                                 is_advancing = True
                                 while is_advancing:
                                     seg_len = gs.qd_float(0.0)

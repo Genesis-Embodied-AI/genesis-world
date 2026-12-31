@@ -67,29 +67,44 @@ def retime_trajectory(qpos_knots, vel_limit, acc_limit, dofs_reach, num_waypoint
     acc_ratio = torch.where(acc_limit.isfinite(), direction.abs() / acc_limit, torch.zeros_like(direction))
     a_step = 1.0 / acc_ratio.amax(dim=-1).clamp(min=gs.EPS)
 
-    # Hold one flat cruise speed per environment equal to the velocity-limited harmonic average speed (total arc /
-    # minimum velocity-feasible travel time), so distal low-mass wrist rotations do not throttle whole-arm transport.
-    dt_vel_min = torch.where(is_moving, arc / v_cap.clamp(min=gs.EPS), torch.zeros_like(arc))
-    v_cruise = arc.sum(dim=-1, keepdim=True) / dt_vel_min.sum(dim=-1, keepdim=True).clamp(min=gs.EPS)
-    v_seg_cap = torch.minimum(v_cap, v_cruise)
-
-    v_node = torch.full((B, W), torch.inf, dtype=gs.tc_float, device=gs.device)
-    v_node[:, 0] = 0.0
-    v_node[:, -1] = 0.0
-    v_node[:, 1:] = torch.minimum(v_node[:, 1:], v_seg_cap)
-    v_node[:, :-1] = torch.minimum(v_node[:, :-1], v_seg_cap)
     ddir = (direction[:, 1:] - direction[:, :-1]).abs()
-    r_acc = torch.where(acc_limit.isfinite(), ddir / acc_limit, torch.zeros_like(ddir)).amax(dim=-1)
+    is_both_moving = is_moving[:, :-1] & is_moving[:, 1:]
+    r_acc_raw = torch.where(acc_limit.isfinite(), ddir / acc_limit, torch.zeros_like(ddir)).amax(dim=-1)
+    has_bend = is_both_moving & (r_acc_raw > gs.EPS)
+
+    # Split acceleration budget 50/50 between linear ramps and parabolic corner blends wherever a bend is active so
+    # the summed acceleration |a_lin + a_blend| respects acc_limit.
+    r_acc = 2.0 * r_acc_raw
+    seg_blended = torch.zeros_like(is_moving)
+    seg_blended[:, :-1] = seg_blended[:, :-1] | has_bend
+    seg_blended[:, 1:] = seg_blended[:, 1:] | has_bend
+    a_lin = torch.where(seg_blended, 0.5 * a_step, a_step)
+
     r_dev = (ddir * dofs_reach).sum(dim=-1)
     arc_min = torch.minimum(arc[:, :-1], arc[:, 1:])
     v_curv = (arc_min / r_acc.clamp(min=gs.EPS)).sqrt()
     v_dev = (8.0 * _BLEND_DEV_MAX / (r_acc * r_dev).clamp(min=gs.EPS)).sqrt()
     v_corner = torch.minimum(v_curv, v_dev)
-    is_both_moving = is_moving[:, :-1] & is_moving[:, 1:]
-    v_node[:, 1:-1] = torch.where(is_both_moving, torch.minimum(v_node[:, 1:-1], v_corner), v_node[:, 1:-1])
+
+    # Compute one flat cruise speed per environment equal to the harmonic average of velocity- and corner-feasible
+    # speeds over moving segments so curved sections do not produce a mid-trajectory velocity surge.
+    v_feas = torch.full((B, W), torch.inf, dtype=gs.tc_float, device=gs.device)
+    v_feas[:, 1:] = torch.minimum(v_feas[:, 1:], v_cap)
+    v_feas[:, :-1] = torch.minimum(v_feas[:, :-1], v_cap)
+    v_feas[:, 1:-1] = torch.where(is_both_moving, torch.minimum(v_feas[:, 1:-1], v_corner), v_feas[:, 1:-1])
+    v_seg_feas = torch.minimum(v_feas[:, :-1], v_feas[:, 1:])
+    dt_feas = torch.where(is_moving, arc / v_seg_feas.clamp(min=gs.EPS), torch.zeros_like(arc))
+    v_cruise = arc.sum(dim=-1, keepdim=True) / dt_feas.sum(dim=-1, keepdim=True).clamp(min=gs.EPS)
+
+    v_node = torch.minimum(v_feas, v_cruise)
+    # Guarantee v_node * r_acc <= arc_min / v_cruise <= min(dt_prev, dt_next) at every bent knot
+    v_curv_tight = arc_min / (v_cruise * r_acc).clamp(min=gs.EPS)
+    v_node[:, 1:-1] = torch.where(has_bend, torch.minimum(v_node[:, 1:-1], v_curv_tight), v_node[:, 1:-1])
+    v_node[:, 0] = 0.0
+    v_node[:, -1] = 0.0
 
     # Forward-backward pass enforcing v_next^2 <= v^2 + 2 a s along every segment from rest to rest
-    accel_sq = 2.0 * a_step * arc
+    accel_sq = 2.0 * a_lin * arc
     v_sq = v_node.square()
     for i_seg in range(W - 1):
         v_sq[:, i_seg + 1] = torch.minimum(v_sq[:, i_seg + 1], v_sq[:, i_seg] + accel_sq[:, i_seg])
@@ -103,8 +118,11 @@ def retime_trajectory(qpos_knots, vel_limit, acc_limit, dofs_reach, num_waypoint
     t_knots[:, 1:] = dt_step.cumsum(dim=1)
     duration = t_knots[:, -1]
 
+    # Spread each corner blend across the widest non-overlapping window within _BLEND_DEV_MAX to minimize corner accel.
+    t_seg = torch.minimum(dt_step[:, :-1], dt_step[:, 1:])
+    t_dev = 8.0 * _BLEND_DEV_MAX / (v_node[:, 1:-1] * r_dev).clamp(min=gs.EPS)
     t_blend = torch.zeros(B, W, dtype=gs.tc_float, device=gs.device)
-    t_blend[:, 1:-1] = torch.minimum(v_node[:, 1:-1] * r_acc, torch.minimum(dt_step[:, :-1], dt_step[:, 1:]))
+    t_blend[:, 1:-1] = torch.where(has_bend, torch.minimum(t_seg, t_dev), torch.zeros_like(t_seg))
     dv_node = torch.zeros(B, W, n_qs, dtype=gs.tc_float, device=gs.device)
     dv_node[:, 1:-1] = (direction[:, 1:] - direction[:, :-1]) * v_node[:, 1:-1, None]
 

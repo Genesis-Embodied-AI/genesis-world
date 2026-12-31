@@ -71,8 +71,9 @@ def test_qpos_goal_avoidance(n_envs, batch_dofs_info, show_viewer, max_true_pene
     path_other = franka.plan_path(qpos_goal, seed=12)
     assert path_other.qpos.shape != path.qpos.shape or (path_other.qpos - path.qpos).abs().max() > 1e-4
 
-    # Retiming respects the model velocity limit, and velocities are consistent with the waypoint spacing.
+    # Retiming respects velocity and acceleration limits, and velocities are consistent with the waypoint spacing.
     assert (path.dofs_vel.abs() <= 2.0 + 1e-5).all()
+    assert (path.dofs_acc.abs() <= 13.0 + 1e-4).all()
     dt_bc = path.dt if n_envs == 0 else path.dt[:, None]
     fd_vel = (path.qpos[2:] - path.qpos[:-2]) / (2.0 * dt_bc)
     assert_allclose(fd_vel, path.dofs_vel[1:-1], atol=0.1)
@@ -267,6 +268,19 @@ def test_attached_entity_avoidance(n_envs, show_viewer):
         path_low_free = franka.plan_path(qpos_low, max_retry=0, seed=3)
         assert path_low_free.is_valid.all()
         held.set_pos(held_pos_before)
+
+    # Auto-grasp also detects an elongated domino pinched near its top edge, where center-to-center MPR would align
+    # with the long axis instead of the gripped side faces.
+    end_grasp_pos = torch.tensor([0.0, 0.0, 0.185], dtype=gs.tc_float, device=gs.device).expand_as(hand_pos_0)
+    end_domino_pos, end_domino_quat = gu.transform_pos_quat_by_trans_quat(
+        end_grasp_pos, grasp_quat, hand_pos_0, hand_quat_0
+    )
+    held.set_pos(end_domino_pos)
+    held.set_quat(end_domino_quat)
+    path_end_grasp = franka.plan_path(qpos_low, max_retry=0, seed=3)
+    assert not path_end_grasp.is_valid.any()
+    held.set_pos(held_pos_before)
+    held.set_quat(held_quat_before)
 
     # Auto-grasp off: opening the fingers off the domino succeeds through start-contact exclusions.
     qpos_release = [-0.6, 0.2, 0.0, -1.7, 0.0, 1.8, 0.2, 0.04, 0.04]
