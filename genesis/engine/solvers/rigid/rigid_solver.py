@@ -541,6 +541,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     "Collision detection reported a contact whose position, normal or penetration is not finite. This "
                     "is a solver-internal error, please report it."
                 ),
+                RIGID_ERROR_CODE.INVALID_LINE_SEARCH: lambda: (
+                    "The rigid constraint line search produced a non-finite step, cost or derivative. Check the applied "
+                    "controls and the simulation timestep."
+                ),
                 RIGID_ERROR_CODE.INVALID_FORCE_NAN: lambda: (
                     "Invalid constraint forces causing 'nan'. Please decrease Rigid simulation timestep."
                 ),
@@ -1757,6 +1761,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                         self.rigid_info,
                         self.rigid_config,
                         constraint_solver._n_iterations,
+                        self._errno,
                     )
             if self._handover_stage != RIGID_STAGE.CONSTRAINT_SOLVE:
                 kernel_substep_post(

@@ -29,7 +29,8 @@ from genesis.engine.solvers.rigid.abd.forward_dynamics import (
     func_load_link_inertia_sqrt,
 )
 from genesis.engine.solvers.rigid.abd.misc import func_list_item, func_list_range_start
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, IslandState, RigidInfo
+from genesis.utils.misc import qd_isfinite
 
 from . import solver as constraint_solver
 from .data import ConstraintState
@@ -568,11 +569,13 @@ def func_bracket_third_candidate(pt1: qd.template(), pt2: qd.template()):
 
 @qd.func
 def func_ls_state_advance(
+    i_b: int,
     ls: qd.template(),
     sums_alphas: qd.template(),
     kinks: qd.types.vector(3),
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Advance one island's line search in place by one transition from the accumulated terms of its pending candidates.
 
@@ -598,6 +601,10 @@ def func_ls_state_advance(
             coef_1 = ls.base_1 + sums_alphas.c1[i]
             costs[i] = alpha_i**2 * coef_2 + alpha_i * coef_1 + sums_alphas.c0[i]
             dcosts[i] = 2.0 * alpha_i * coef_2 + coef_1
+    # Check before bracketing or flooring curvature. A comparison can silently discard a non-finite trial, even
+    # when the iterate and its acceleration stay finite. Unused candidates carry zero steps and row terms.
+    is_finite = qd_isfinite(ls.alphas) and qd_isfinite(costs) and qd_isfinite(dcosts) and qd_isfinite(d2costs)
+    for i in qd.static(range(3)):
         if d2costs[i] <= 0.0:
             d2costs[i] = EPS
     ls.n_ls_iters = ls.n_ls_iters + ls.n_alphas
@@ -608,7 +615,10 @@ def func_ls_state_advance(
     is_done = False
     is_walking = False
 
-    if ls.phase == 0:
+    if not is_finite:
+        qd.atomic_or(errno[i_b], RIGID_ERROR_CODE.INVALID_LINE_SEARCH)
+        is_done = True
+    elif ls.phase == 0:
         ls.pt1.alpha = ls.alphas[0]
         ls.pt1.cost = costs[0]
         ls.pt1.dcost = dcosts[0]
@@ -898,6 +908,7 @@ def func_search_island(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_coop: qd.template(),
+    errno: qd.Tensor,
 ):
     """Search the step of one island and apply it.
 
@@ -977,7 +988,7 @@ def func_search_island(
                     for i in qd.static(range(3)):
                         if i < ls.n_alphas:
                             kinks[i] = su.qd_block_min(kinks[i])
-            func_ls_state_advance(ls, sums_alphas, kinks, rigid_info, rigid_config)
+            func_ls_state_advance(i_b, ls, sums_alphas, kinks, rigid_info, rigid_config, errno)
         # A null step converges the island; otherwise its dofs and rows take the step
         if not ls.has_step:
             if tid == 0:
@@ -1130,6 +1141,7 @@ def func_linesearch_islands_serial_per_env(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Line search of every island of one env by a single thread, then the step applied.
 
@@ -1157,6 +1169,7 @@ def func_linesearch_islands_serial_per_env(
             rigid_info,
             rigid_config,
             is_coop=False,
+            errno=errno,
         ):
             is_moved = True
     return is_moved
@@ -1260,6 +1273,7 @@ def func_linesearch_islands_coop_per_env(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """Lockstep line search of every island of one env by the BLOCK_DIM lanes of its block, then the step applied.
 
@@ -1556,7 +1570,7 @@ def func_linesearch_islands_coop_per_env(
                 if qd.static(rigid_config.use_signorini_latch):
                     for i in qd.static(range(3)):
                         kinks[i] = sh_ls.kinks[i, tid]
-                func_ls_state_advance(ls, sums_alphas, kinks, rigid_info, rigid_config)
+                func_ls_state_advance(i_b, ls, sums_alphas, kinks, rigid_info, rigid_config, errno)
             qd.simt.block.sync()
             is_pending = ls.phase >= 0 and ls.phase < 3
             sh_ls.is_pending[tid] = is_pending

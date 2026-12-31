@@ -359,6 +359,7 @@ class ConstraintSolver:
             self._solver.rigid_info,
             self._solver.rigid_config,
             self._n_iterations,
+            self._solver._errno,
         )
         kernel_resolve_post(
             self._solver.dyn_state,
@@ -7493,6 +7494,7 @@ def func_solve_iter_per_env(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     """One Newton / CG iteration of one env, every pass confined to the islands still iterating.
 
@@ -7502,7 +7504,7 @@ def func_solve_iter_per_env(
     island holding its own direction, step and convergence state.
     """
     constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
-        i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+        i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, errno
     )
 
     if constraint_state.is_improved[i_b]:
@@ -7588,7 +7590,9 @@ def _get_config(*args, **kwargs):
     return args[5] if len(args) > 5 else kwargs["rigid_config"]
 
 
-def _get_geometry_hash(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
+def _get_geometry_hash(
+    dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations, errno
+):
     # The dispatcher keeps the key of every geometry it has timed for the lifetime of the process, so the key must hold
     # no reference to the solver data, which would outlive the scene otherwise.
     return hash((constraint_state.jac.shape, rigid_config, _n_iterations))
@@ -7605,7 +7609,9 @@ def kernel_replay_constraint_forces(
     func_initialize_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
 
 
-def solve_body_replay(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
+def solve_body_replay(
+    dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations, errno
+):
     """Replay the recorded acceleration without another iteration, even if the solve reached its iteration limit."""
     kernel_replay_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
 
@@ -7628,6 +7634,7 @@ def solve_body(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     _n_iterations: int,
+    errno: qd.Tensor,
 ) -> None: ...
 
 
@@ -7639,6 +7646,7 @@ def _kernel_solve_monolith(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    errno: qd.Tensor,
 ):
     B = constraint_state.grad.shape[1]
 
@@ -7657,7 +7665,7 @@ def _kernel_solve_monolith(
                 if not constraint_state.is_improved[i_b]:
                     break
                 func_solve_iter_per_env(
-                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, errno
                 )
         else:
             constraint_state.is_improved[i_b] = False
@@ -7667,12 +7675,14 @@ def _kernel_solve_monolith(
     # Runs whenever the decomposed arm is not specifically preferred, see _kernel_solve_monolith
     is_compatible=lambda *args, **kwargs: _get_config(*args, **kwargs).prefer_decomposed_solver != 1
 )
-def solve_body_monolith(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
+def solve_body_monolith(
+    dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations, errno
+):
     # The arm owns its init, which groups the rows by island, factors (persisting L in nt_H for the incremental
     # iterations) and seeds the gradient the packed-env body consumes: the dispatcher may run the other arm on the next
     # step while autotuning.
     kernel_solve_init(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L=True)
-    _kernel_solve_monolith(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    _kernel_solve_monolith(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, errno)
 
 
 # =====================================================================================================================
