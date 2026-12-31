@@ -243,7 +243,7 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     )
     with rigid_spec.select(gs.indices.Link.named("box_baselink")) as box_link:
         box_link.select(gs.indices.Geom.at([0])).set_material("pad").set_rho(1000.0)
-        box_link.select(gs.indices.Geom.at(slice(0, 1))).set_friction_rolling(0.001)
+        box_link.select(gs.indices.Geom.at(slice(0, 1))).set_friction_rolling(0.001).set_visualize_contact(True)
     rigid_spec.select(gs.indices.Geom.named("box*") | gs.indices.Geom.named("*")).set_friction(2.0)
     rigid_spec.select(gs.indices.Link.named("box_baselink")).set_surface(
         gs.surfaces.Default(

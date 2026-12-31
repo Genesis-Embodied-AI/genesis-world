@@ -343,8 +343,20 @@ def test_export_and_load(
     class Elastic(gs.materials.Rigid):
         pass
 
-    scene.set_material_pair(box.material, gs.materials.Rigid, gs.options.RigidContact(friction=0.2))
-    scene.set_material_pair(Elastic, gs.materials.Rigid, gs.options.RigidContact(friction=0.3))
+    scene.set_material_pair(
+        box.material,
+        gs.materials.Rigid,
+        gs.options.RigidContact(
+            friction=0.2,
+        ),
+    )
+    scene.set_material_pair(
+        Elastic,
+        gs.materials.Rigid,
+        gs.options.RigidContact(
+            friction=0.3,
+        ),
+    )
     scene.build(n_envs=n_envs)
 
     # Where the driven entity stands before it is driven anywhere, which is the configuration a file carries.

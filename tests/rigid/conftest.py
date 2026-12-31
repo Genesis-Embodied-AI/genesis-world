@@ -1880,6 +1880,18 @@ def urdf_reordered_sibling_joints():
     return tuple(xmls)
 
 
+@pytest.fixture(scope="session")
+def three_sliding_boxes():
+    """Generate an MJCF model with three free boxes spaced along y."""
+    mjcf = ET.Element("mujoco", model="three_sliding_boxes")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    for i_box in range(3):
+        body = ET.SubElement(worldbody, "body", name=f"box_{i_box}", pos=f"0 {0.4 * i_box} 0.02")
+        ET.SubElement(body, "freejoint")
+        ET.SubElement(body, "geom", type="box", size="0.1 0.1 0.02", friction="0.8 0.005 0.0001")
+    return mjcf
+
+
 @pytest.fixture
 def max_true_penetration():
     """Return a helper measuring the deepest real contact penetration against obstacles over a waypoint sequence.

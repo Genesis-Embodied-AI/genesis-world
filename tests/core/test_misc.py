@@ -222,8 +222,20 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         ),
     )
     linkage.get_link("tip[0]").attach_light(lamp, pos=(0.0, 0.0, 0.1))
-    scene.set_material_pair(gs.materials.Rigid, gs.materials.Rigid, gs.options.RigidContact(friction=0.5))
-    scene.set_material_pair(parent_b.material, gs.materials.Rigid, gs.options.RigidContact(friction=0.1))
+    scene.set_material_pair(
+        gs.materials.Rigid,
+        gs.materials.Rigid,
+        gs.options.RigidContact(
+            friction=0.5,
+        ),
+    )
+    scene.set_material_pair(
+        parent_b.material,
+        gs.materials.Rigid,
+        gs.options.RigidContact(
+            friction=0.1,
+        ),
+    )
     material_pairs = list(scene.desc.material_pairs)
     scene.build()
     assert_allclose(lamp.get_pos(), (0.9, 4.0, 0.6), tol=tol)

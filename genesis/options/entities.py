@@ -368,8 +368,6 @@ class _GeomSetters(_PartSelection[SpecT]):
 
     def set_material(self, material: materials.Rigid | str | None) -> Self:
         """Set the material (or only the material name) of the selected collision geoms (see ``gs.options.Geom``)."""
-        if isinstance(material, str):
-            material = materials.Rigid(name=material)
         return self._set((Geom(material=material),))
 
     def set_rho(self, rho: float | None) -> Self:

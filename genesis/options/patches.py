@@ -1,11 +1,11 @@
 """Patches of options set on selections of parts of an entity, and the settings recording them in an entity spec."""
 
 from collections.abc import Iterable, Sequence
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 import numpy as np
 
-from pydantic import ConfigDict, Field, StrictBool, model_validator
+from pydantic import ConfigDict, Field, StrictBool, field_validator, model_validator
 
 import genesis as gs
 from genesis.engine.materials.base import EntityOnly
@@ -31,12 +31,13 @@ class Geom(_FrozenOptions):
 
     Parameters
     ----------
-    material : gs.materials.Rigid | None, optional
+    material : gs.materials.Rigid | str | None, optional
         The material of the selected collision geoms. When the geom's current material is an instance of the given
         material's class, only the fields set explicitly on the given material are updated on it (a field given as None
-        takes the value of the asset, else the solver default); otherwise the given material replaces it. Entity-level
-        coupling and gravity-compensation fields cannot be set on it. Given as None, the geoms revert to the entity's
-        material.
+        takes the value of the asset, else the solver default); otherwise the given material replaces it. A string
+        stands for ``gs.materials.Rigid(name=...)``, renaming the geom's material without overwriting its fields.
+        Entity-level coupling and gravity-compensation fields cannot be set on it. Given as None, the geoms revert to
+        the entity's material.
     visualize_contact : bool | None, optional
         Whether the force and the normal of the contacts of the geoms are drawn as arrows, markers that the interactive
         viewer and the debug cameras draw, a contact being drawn when either geom of the pair shows it.
@@ -46,6 +47,13 @@ class Geom(_FrozenOptions):
 
     material: Rigid | None = None
     visualize_contact: StrictBool | None = None
+
+    @field_validator("material", mode="before")
+    @classmethod
+    def _coerce_material_name(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return Rigid(name=value)
+        return value
 
     @model_validator(mode="after")
     def _check_material(self) -> Self:
