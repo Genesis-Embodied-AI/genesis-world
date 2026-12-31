@@ -301,7 +301,8 @@ def func_seed_trajectories(
             i_pass = planner_state.pass_idx[None]
             i_s = i_c % n_seeds
             for i_w in range(n_knots):
-                alpha = qd.cast(i_w, gs.qd_float) / qd.cast(n_knots - 1, gs.qd_float)
+                u = qd.cast(i_w - 1, gs.qd_float) / qd.cast(n_knots - 3, gs.qd_float)
+                alpha = u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
                 for i_q in range(n_qs):
                     q_start = planner_info.qpos_start[i_q, i_b]
                     q_goal = planner_info.qpos_goal[i_q, i_b]
@@ -551,6 +552,7 @@ def func_optimize(
 
                     anneal = gs.qd_float(0.0)
                     jitter = gs.qd_float(0.0)
+                    dot_gd = gs.qd_float(0.0)
                     cost_best = cost
                     alpha_best = gs.qd_float(0.0)
                     n_trials = n_particles
@@ -559,55 +561,40 @@ def func_optimize(
                     if i_phase == 0:
                         anneal = planner_info.mppi_anneal[None] ** i_iter
                     else:
-                        # Lane-sharded L-BFGS two-loop recursion: each lane owns its knots i_w
-                        for i_chunk_ in range(n_knot_chunks):
-                            i_w = i_chunk_ * BLOCK_DIM + tid
-                            if i_w < n_knots:
-                                for i_q in range(n_qs):
-                                    planner_state.traj.dir_traj[i_q, i_c, i_w] = planner_state.traj.grad[i_q, i_c, i_w]
+                        if n_hist > 0:
+                            # Lane-sharded L-BFGS two-loop recursion: each lane owns its knots i_w
+                            for i_chunk_ in range(n_knot_chunks):
+                                i_w = i_chunk_ * BLOCK_DIM + tid
+                                if i_w < n_knots:
+                                    for i_q in range(n_qs):
+                                        planner_state.traj.dir_traj[i_q, i_c, i_w] = planner_state.traj.grad[
+                                            i_q, i_c, i_w
+                                        ]
 
-                        for i_h_ in range(n_hist):
-                            i_h = (i_hist_next - 1 - i_h_) % M_HIST
-                            dot_sd = gs.qd_float(0.0)
-                            for i_chunk_ in range(n_knot_chunks):
-                                i_w = i_chunk_ * BLOCK_DIM + tid
-                                if i_w < n_knots:
-                                    for i_q in range(n_qs):
-                                        dot_sd = dot_sd + (
-                                            planner_state.traj.dqpos_hist[i_h, i_q, i_c, i_w]
-                                            * planner_state.traj.dir_traj[i_q, i_c, i_w]
-                                        )
-                            if qd.static(BLOCK_DIM > 1):
-                                dot_sd = su.qd_block_sum(dot_sd, LOG2_BLOCK_DIM)
-                            alpha_h = planner_state.traj.rho_hist[i_h, i_c] * dot_sd
-                            alphas[i_h] = alpha_h
-                            for i_chunk_ in range(n_knot_chunks):
-                                i_w = i_chunk_ * BLOCK_DIM + tid
-                                if i_w < n_knots:
-                                    for i_q in range(n_qs):
-                                        planner_state.traj.dir_traj[i_q, i_c, i_w] = (
-                                            planner_state.traj.dir_traj[i_q, i_c, i_w]
-                                            - alpha_h * planner_state.traj.dgrad_hist[i_h, i_q, i_c, i_w]
-                                        )
+                            for i_h_ in range(n_hist):
+                                i_h = (i_hist_next - 1 - i_h_) % M_HIST
+                                dot_sd = gs.qd_float(0.0)
+                                for i_chunk_ in range(n_knot_chunks):
+                                    i_w = i_chunk_ * BLOCK_DIM + tid
+                                    if i_w < n_knots:
+                                        for i_q in range(n_qs):
+                                            dot_sd = dot_sd + (
+                                                planner_state.traj.dqpos_hist[i_h, i_q, i_c, i_w]
+                                                * planner_state.traj.dir_traj[i_q, i_c, i_w]
+                                            )
+                                if qd.static(BLOCK_DIM > 1):
+                                    dot_sd = su.qd_block_sum(dot_sd, LOG2_BLOCK_DIM)
+                                alpha_h = planner_state.traj.rho_hist[i_h, i_c] * dot_sd
+                                alphas[i_h] = alpha_h
+                                for i_chunk_ in range(n_knot_chunks):
+                                    i_w = i_chunk_ * BLOCK_DIM + tid
+                                    if i_w < n_knots:
+                                        for i_q in range(n_qs):
+                                            planner_state.traj.dir_traj[i_q, i_c, i_w] = (
+                                                planner_state.traj.dir_traj[i_q, i_c, i_w]
+                                                - alpha_h * planner_state.traj.dgrad_hist[i_h, i_q, i_c, i_w]
+                                            )
 
-                        if n_hist == 0:
-                            dir_inf = gs.qd_float(0.0)
-                            for i_chunk_ in range(n_knot_chunks):
-                                i_w = i_chunk_ * BLOCK_DIM + tid
-                                if i_w < n_knots:
-                                    for i_q in range(n_qs):
-                                        dir_inf = qd.max(dir_inf, qd.abs(planner_state.traj.dir_traj[i_q, i_c, i_w]))
-                            if qd.static(BLOCK_DIM > 1):
-                                dir_inf = su.qd_block_max(dir_inf)
-                            scale_sd = 1.0 / qd.max(dir_inf, 1e-9)
-                            for i_chunk_ in range(n_knot_chunks):
-                                i_w = i_chunk_ * BLOCK_DIM + tid
-                                if i_w < n_knots:
-                                    for i_q in range(n_qs):
-                                        planner_state.traj.dir_traj[i_q, i_c, i_w] = (
-                                            planner_state.traj.dir_traj[i_q, i_c, i_w] * scale_sd
-                                        )
-                        else:
                             i_h = (i_hist_next - 1) % M_HIST
                             dot_sy = gs.qd_float(0.0)
                             dot_yy = gs.qd_float(0.0)
@@ -630,27 +617,72 @@ def func_optimize(
                                             planner_state.traj.dir_traj[i_q, i_c, i_w] * gamma
                                         )
 
-                        for i_h_ in range(n_hist):
-                            i_h = (i_hist_next - n_hist + i_h_) % M_HIST
-                            dot_yd = gs.qd_float(0.0)
+                            for i_h_ in range(n_hist):
+                                i_h = (i_hist_next - n_hist + i_h_) % M_HIST
+                                dot_yd = gs.qd_float(0.0)
+                                for i_chunk_ in range(n_knot_chunks):
+                                    i_w = i_chunk_ * BLOCK_DIM + tid
+                                    if i_w < n_knots:
+                                        for i_q in range(n_qs):
+                                            dot_yd = dot_yd + (
+                                                planner_state.traj.dgrad_hist[i_h, i_q, i_c, i_w]
+                                                * planner_state.traj.dir_traj[i_q, i_c, i_w]
+                                            )
+                                if qd.static(BLOCK_DIM > 1):
+                                    dot_yd = su.qd_block_sum(dot_yd, LOG2_BLOCK_DIM)
+                                beta_h = planner_state.traj.rho_hist[i_h, i_c] * dot_yd
+                                for i_chunk_ in range(n_knot_chunks):
+                                    i_w = i_chunk_ * BLOCK_DIM + tid
+                                    if i_w < n_knots:
+                                        for i_q in range(n_qs):
+                                            planner_state.traj.dir_traj[i_q, i_c, i_w] = (
+                                                planner_state.traj.dir_traj[i_q, i_c, i_w]
+                                                + (alphas[i_h] - beta_h)
+                                                * planner_state.traj.dqpos_hist[i_h, i_q, i_c, i_w]
+                                            )
+
                             for i_chunk_ in range(n_knot_chunks):
                                 i_w = i_chunk_ * BLOCK_DIM + tid
                                 if i_w < n_knots:
                                     for i_q in range(n_qs):
-                                        dot_yd = dot_yd + (
-                                            planner_state.traj.dgrad_hist[i_h, i_q, i_c, i_w]
+                                        dot_gd = dot_gd + (
+                                            planner_state.traj.grad[i_q, i_c, i_w]
                                             * planner_state.traj.dir_traj[i_q, i_c, i_w]
                                         )
                             if qd.static(BLOCK_DIM > 1):
-                                dot_yd = su.qd_block_sum(dot_yd, LOG2_BLOCK_DIM)
-                            beta_h = planner_state.traj.rho_hist[i_h, i_c] * dot_yd
+                                dot_gd = su.qd_block_sum(dot_gd, LOG2_BLOCK_DIM)
+                            if dot_gd <= 0.0:
+                                n_hist = 0
+                                i_hist_next = 0
+
+                        if n_hist == 0:
+                            # Diagonal smoothness Hessian preconditioner capped at 0.5 rad max step
+                            h_diag = 2.0 * (
+                                2.0 * planner_info.w_vel[None]
+                                + 6.0 * planner_info.w_acc[None]
+                                + 20.0 * planner_info.w_jerk[None]
+                                + planner_info.w_posture[None]
+                            )
+                            dir_inf = gs.qd_float(0.0)
+                            dot_gg = gs.qd_float(0.0)
+                            for i_chunk_ in range(n_knot_chunks):
+                                i_w = i_chunk_ * BLOCK_DIM + tid
+                                if i_w < n_knots:
+                                    for i_q in range(n_qs):
+                                        g_val = planner_state.traj.grad[i_q, i_c, i_w]
+                                        dir_inf = qd.max(dir_inf, qd.abs(g_val))
+                                        dot_gg = dot_gg + g_val**2
+                            if qd.static(BLOCK_DIM > 1):
+                                dir_inf = su.qd_block_max(dir_inf)
+                                dot_gg = su.qd_block_sum(dot_gg, LOG2_BLOCK_DIM)
+                            scale_sd = 1.0 / qd.max(h_diag, 2.0 * dir_inf)
+                            dot_gd = scale_sd * dot_gg
                             for i_chunk_ in range(n_knot_chunks):
                                 i_w = i_chunk_ * BLOCK_DIM + tid
                                 if i_w < n_knots:
                                     for i_q in range(n_qs):
                                         planner_state.traj.dir_traj[i_q, i_c, i_w] = (
-                                            planner_state.traj.dir_traj[i_q, i_c, i_w]
-                                            + (alphas[i_h] - beta_h) * planner_state.traj.dqpos_hist[i_h, i_q, i_c, i_w]
+                                            planner_state.traj.grad[i_q, i_c, i_w] * scale_sd
                                         )
 
                         jitter = 0.8 + 0.4 * gu.qd_hash01(seed_key, i_c, i_iter, 12345)
@@ -718,9 +750,12 @@ def func_optimize(
                         )
                         if i_phase == 0:
                             costs[i_trial] = cost_trial
-                        elif cost_trial < cost_best:
-                            cost_best = cost_trial
-                            alpha_best = alpha
+                        else:
+                            if cost_trial < cost_best:
+                                cost_best = cost_trial
+                                alpha_best = alpha
+                            if cost_trial <= cost - 1e-4 * alpha * dot_gd:
+                                break
 
                     if i_phase == 0:
                         cost_min = costs[0]

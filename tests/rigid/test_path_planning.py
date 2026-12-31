@@ -89,6 +89,20 @@ def test_qpos_goal_avoidance(n_envs, batch_dofs_info, show_viewer, max_true_pene
     assert path_line.is_valid.all()
     assert_allclose(path_line.qpos[-1], qpos_goal, tol=1e-4)
 
+    # An unobstructed move follows the straight joint-space segment without spurious detours across seeds.
+    qpos_free_start = torch.tensor(
+        [-1.4, 0.1, 0.0, -1.5, 0.0, 1.6, 0.5, 0.02, 0.02], dtype=gs.tc_float, device=gs.device
+    )
+    qpos_free_goal = torch.tensor(
+        [-0.8, 0.3, -0.3, -1.8, 0.1, 1.9, 0.9, 0.02, 0.02], dtype=gs.tc_float, device=gs.device
+    )
+    straight_len = (qpos_free_goal - qpos_free_start).norm()
+    for seed in (1, 2):
+        path_free = franka.plan_path(qpos_free_goal, qpos_start=qpos_free_start, seed=seed)
+        assert path_free.is_valid.all()
+        arc_len = path_free.qpos.diff(dim=0).norm(dim=-1).sum(dim=0)
+        assert_allclose(arc_len, straight_len, tol=1e-3)
+
     # An unreachable goal (below the floor) reports failure instead of raising, and leaves the state untouched.
     qpos_bad = [0.0, 1.2, 0.0, -0.4, 0.0, 3.4, 0.8, 0.02, 0.02]
     path_bad = franka.plan_path(qpos_bad, max_retry=0)
@@ -154,11 +168,12 @@ def test_attached_entity_avoidance(n_envs, show_viewer):
             size=(0.1, 0.1, 1.2),
         ),
     )
-    # A cube held between the open fingers (squeezed by the fingertip pads), and a bystander cube on the floor.
+    # A thin domino held between the fingertip pads, and a bystander cube on the floor.
+    domino_size = (0.088, 0.016, 0.178)
     held = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.088, 0.0, 0.81),
-            size=(0.04, 0.04, 0.04),
+            pos=(0.5, -0.3, 0.335),
+            size=domino_size,
         ),
     )
     bystander = scene.add_entity(
@@ -174,18 +189,25 @@ def test_attached_entity_avoidance(n_envs, show_viewer):
     )
     scene.build(n_envs=n_envs)
 
-    qpos_goal = [0.9, 0.6, 0.0, -1.4, 0.0, 2.0, 0.8, 0.02, 0.02]
+    hand = franka.get_link("hand")
+    qpos_start = [-0.6, 0.2, 0.0, -1.7, 0.0, 1.8, 0.2, 0.0075, 0.0075]
+    qpos_goal = [0.6, 0.2, 0.0, -1.7, 0.0, 1.8, 0.2, 0.0075, 0.0075]
+    franka.set_qpos(qpos_start)
+
+    hand_pos_0 = hand.get_pos()
+    hand_quat_0 = hand.get_quat()
+    grasp_pos = torch.tensor([0.0, 0.0, 0.165], dtype=gs.tc_float, device=gs.device).expand_as(hand_pos_0)
+    grasp_quat = torch.tensor([1.0, 0.0, 0.0, 0.0], dtype=gs.tc_float, device=gs.device).expand_as(hand_quat_0)
+    domino_pos, domino_quat = gu.transform_pos_quat_by_trans_quat(grasp_pos, grasp_quat, hand_pos_0, hand_quat_0)
+    held.set_pos(domino_pos)
+    held.set_quat(domino_quat)
+
     held_pos_before = held.get_pos().clone()
     held_quat_before = held.get_quat().clone()
     bystander_pos_before = bystander.get_pos().clone()
 
-    hand = franka.get_link("hand")
-    hand_pos_0 = hand.get_pos()
-    hand_quat_0 = hand.get_quat()
-    grasp_pos, grasp_quat = gu.inv_transform_pos_quat_by_trans_quat(
-        held_pos_before, held_quat_before, hand_pos_0, hand_quat_0
-    )
-    corners = 0.02 * torch.tensor(
+    half_size = 0.5 * torch.tensor(domino_size, dtype=gs.tc_float, device=gs.device)
+    corners = half_size * torch.tensor(
         [
             [-1.0, -1.0, -1.0],
             [-1.0, -1.0, 1.0],
@@ -200,7 +222,8 @@ def test_attached_entity_avoidance(n_envs, show_viewer):
         device=gs.device,
     )
 
-    # Explicit attachment and auto-grasp both certify the carried cube clear of the pillar without moving it.
+    # Explicit attachment and auto-grasp both certify the carried domino clear of the pillar without moving it or
+    # opening the fingers mid-flight.
     for path in (
         franka.plan_path(qpos_goal, ee_link_name="hand", with_entity=held, seed=3),
         franka.plan_path(qpos_goal, seed=3),
@@ -209,15 +232,16 @@ def test_attached_entity_avoidance(n_envs, show_viewer):
         assert_equal(held.get_pos(), held_pos_before)
         assert_equal(held.get_quat(), held_quat_before)
         assert_equal(bystander.get_pos(), bystander_pos_before)
+        assert_allclose(path.qpos[..., -2:], 0.0075, tol=1e-5)
 
         min_clearance = torch.inf
         for waypoint in path.qpos:
             franka.set_qpos(waypoint, zero_velocity=False)
-            cube_pos, cube_quat = gu.transform_pos_quat_by_trans_quat(
+            obj_pos, obj_quat = gu.transform_pos_quat_by_trans_quat(
                 grasp_pos, grasp_quat, hand.get_pos(), hand.get_quat()
             )
-            corners_world = cube_pos[..., None, :] + gu.transform_by_quat(
-                corners.expand(*cube_pos.shape[:-1], 8, 3), cube_quat[..., None, :].expand(*cube_quat.shape[:-1], 8, 4)
+            corners_world = obj_pos[..., None, :] + gu.transform_by_quat(
+                corners.expand(*obj_pos.shape[:-1], 8, 3), obj_quat[..., None, :].expand(*obj_quat.shape[:-1], 8, 4)
             )
             delta = (
                 corners_world - torch.tensor([0.45, 0.0, 0.6], dtype=gs.tc_float, device=gs.device)
@@ -226,8 +250,27 @@ def test_attached_entity_avoidance(n_envs, show_viewer):
         franka.set_qpos(path.qpos[0], zero_velocity=False)
         assert min_clearance > -1e-3
 
-    # Auto-grasp off: the cube between the fingers stays an obstacle whose start contacts are excluded.
-    path_no_attach = franka.plan_path(qpos_goal, attach_held_entities=False, seed=3)
+    # A low pose whose hand clears the floor while the hanging domino penetrates it fails iff the domino is carried.
+    qpos_low = [-1.1, 0.55, 0.0, -2.0, 0.0, 2.55, 0.2, 0.0075, 0.0075]
+    for kwargs in (dict(ee_link_name="hand", with_entity=held), {}):
+        path_low = franka.plan_path(qpos_low, max_retry=0, seed=3, **kwargs)
+        assert not path_low.is_valid.any()
+
+    if n_envs > 0:
+        # Per-environment auto-grasp: env 0 carries the domino (hits floor at qpos_low) while env 1 does not.
+        held.set_pos([0.5, -0.3, 0.089], envs_idx=[1])
+        path_partial = franka.plan_path(qpos_low, max_retry=0, seed=3)
+        assert_equal(path_partial.is_valid, torch.tensor([False, True], dtype=torch.bool, device=gs.device))
+        held.set_pos(held_pos_before)
+    else:
+        held.set_pos([0.5, -0.3, 0.089])
+        path_low_free = franka.plan_path(qpos_low, max_retry=0, seed=3)
+        assert path_low_free.is_valid.all()
+        held.set_pos(held_pos_before)
+
+    # Auto-grasp off: opening the fingers off the domino succeeds through start-contact exclusions.
+    qpos_release = [-0.6, 0.2, 0.0, -1.7, 0.0, 1.8, 0.2, 0.04, 0.04]
+    path_no_attach = franka.plan_path(qpos_release, attach_held_entities=False, seed=3)
     assert path_no_attach.is_valid.all()
 
     # Planning toward a pre-grasp pose with open fingers straddling the bystander cube certifies through goal allowance

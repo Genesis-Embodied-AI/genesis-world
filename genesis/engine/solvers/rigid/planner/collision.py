@@ -2362,3 +2362,180 @@ def kernel_eval_em_arc(
                             pos_delta.norm_sqr() + planner_info.links_gyration_sq[i_l] * rot_delta.norm_sqr()
                         )
                 seg_arc[i_b_, i_w - 1] = qd.sqrt(energy_sq * inv_mass)
+
+
+@qd.kernel(fastcache=True)
+def kernel_detect_held_contacts(
+    envs_idx: qd.types.ndarray(),
+    held_geoms_idx: qd.types.ndarray(),
+    held_entity_idx: qd.types.ndarray(),
+    contact_tol: float,
+    link_min_sd: qd.types.ndarray(),
+    link_normal: qd.types.ndarray(),
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    planner_state: PlannerState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    gjk_info: GJKInfo,
+    mpr_info: MPRInfo,
+    support_field_info: SupportFieldInfo,
+    planner_info: PlannerEntityInfo,
+    rigid_config: qd.template(),
+    collider_config: qd.template(),
+):
+    """Compute exact minimum signed distance and contact normal between robot links and candidate held geoms."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_b_ in range(envs_idx.shape[0]):
+        i_b = envs_idx[i_b_]
+        i_l_start = planner_info.link_start[None]
+        n_links = planner_info.n_links[None]
+        EPS = rigid_info.EPS[None]
+        col_eps = gjk_info.COLLISION_EPS[None]
+
+        for i_hg in range(held_geoms_idx.shape[0]):
+            i_g_held = held_geoms_idx[i_hg]
+            i_h = held_entity_idx[i_hg]
+            h_pos = dyn_state.geoms.pos[i_g_held, i_b]
+            h_quat = dyn_state.geoms.quat[i_g_held, i_b]
+
+            aabb_min = gu.qd_transform_by_trans_quat(rigid_info.geoms_AABB0[i_g_held, 0], h_pos, h_quat)
+            aabb_max = aabb_min
+            for i_corner in range(1, 8):
+                corner = gu.qd_transform_by_trans_quat(rigid_info.geoms_AABB0[i_g_held, i_corner], h_pos, h_quat)
+                aabb_min = qd.min(aabb_min, corner)
+                aabb_max = qd.max(aabb_max, corner)
+
+            for i_l in range(n_links):
+                i_l_glob = i_l + i_l_start
+                I_l = [i_l_glob, i_b] if qd.static(rigid_config.batch_links_info) else i_l_glob
+                i_gr_start = planner_info.geoms.links_start[i_l]
+                i_gr_end = planner_info.geoms.links_start[i_l + 1]
+                if not dyn_info.links.is_fixed[I_l] and i_gr_start < i_gr_end:
+                    l_pos = dyn_state.links.pos[i_l_glob, i_b]
+                    l_quat = dyn_state.links.quat[i_l_glob, i_b]
+                    center_l = l_pos + gu.qd_transform_by_quat(
+                        planner_info.spheres.links_bound_center_local[i_l], l_quat
+                    )
+                    r_l = planner_info.spheres.links_bound_radius[i_l]
+                    delta_l = qd.max(qd.max(aabb_min - center_l, center_l - aabb_max), 0.0)
+                    if delta_l.norm() - r_l < contact_tol:
+                        for i_gr in range(i_gr_start, i_gr_end):
+                            center_g = l_pos + gu.qd_transform_by_quat(
+                                planner_info.geoms.bound_center_local[i_gr], l_quat
+                            )
+                            r_g = planner_info.geoms.bound_radius[i_gr]
+                            delta_g = qd.max(qd.max(aabb_min - center_g, center_g - aabb_max), 0.0)
+                            if delta_g.norm() - r_g < contact_tol:
+                                i_g_robot = planner_info.geoms.geoms_idx[i_gr]
+                                g_pos = dyn_state.geoms.pos[i_g_robot, i_b]
+                                g_quat = dyn_state.geoms.quat[i_g_robot, i_b]
+
+                                planner_state.gjk_state.support_mesh_prev_vertex_idx[0, i_b_] = -1
+                                planner_state.gjk_state.support_mesh_prev_vertex_idx[1, i_b_] = -1
+                                is_swept_a = func_is_sphere_swept_geom(i_g_robot, dyn_info)
+                                is_swept_b = func_is_sphere_swept_geom(i_g_held, dyn_info)
+                                shrink_sphere = is_swept_a or is_swept_b
+                                dist = func_gjk(
+                                    i_g_robot,
+                                    i_g_held,
+                                    i_b_,
+                                    g_pos,
+                                    g_quat,
+                                    h_pos,
+                                    h_quat,
+                                    collider_state,
+                                    planner_state.gjk_state,
+                                    dyn_info,
+                                    gjk_info,
+                                    support_field_info,
+                                    rigid_config,
+                                    collider_config,
+                                    overlap_only=False,
+                                    compute_distance=True,
+                                    shrink_sphere=shrink_sphere,
+                                )
+                                sd = gs.qd_float(qd.math.inf)
+                                normal = qd.Vector.zero(gs.qd_float, 3)
+                                has_normal = False
+                                if dist > col_eps:
+                                    sd = dist
+                                    if shrink_sphere:
+                                        if is_swept_a:
+                                            sd = sd - dyn_info.geoms.data[i_g_robot][0]
+                                        if is_swept_b:
+                                            sd = sd - dyn_info.geoms.data[i_g_held][0]
+                                    if sd < contact_tol:
+                                        diff = (
+                                            planner_state.gjk_state.witness.point_b[0, i_b_]
+                                            - planner_state.gjk_state.witness.point_a[0, i_b_]
+                                        )
+                                        diff_norm = diff.norm()
+                                        if diff_norm > EPS:
+                                            normal = diff / diff_norm
+                                            has_normal = True
+                                else:
+                                    is_col, mpr_normal, penetration, _ = func_mpr_contact(
+                                        i_g_robot,
+                                        i_g_held,
+                                        i_b_,
+                                        qd.Vector.zero(gs.qd_float, 3),
+                                        g_pos,
+                                        g_quat,
+                                        h_pos,
+                                        h_quat,
+                                        collider_state,
+                                        planner_state.mpr_state,
+                                        dyn_info,
+                                        rigid_info,
+                                        mpr_info,
+                                        support_field_info,
+                                        rigid_config,
+                                        collider_config,
+                                    )
+                                    if is_col:
+                                        sd = -penetration
+                                        n_norm = mpr_normal.norm()
+                                        if n_norm > EPS:
+                                            # MPR normal points from geom B to geom A; negate to point robot -> held
+                                            normal = -mpr_normal / n_norm
+                                            has_normal = True
+                                    else:
+                                        # Exact kissing contact (dist <= col_eps, zero penetration): nudge geom A along
+                                        # (h_pos - g_pos) across the separating hyperplane so MPR recovers the exact
+                                        # surface normal for any convex shape.
+                                        sd = gs.qd_float(0.0)
+                                        diff = h_pos - g_pos
+                                        diff_norm = diff.norm()
+                                        if diff_norm > EPS:
+                                            nudge_pos = g_pos + (1e-4 / diff_norm) * diff
+                                            is_col_nudge, nudge_normal, _, _ = func_mpr_contact(
+                                                i_g_robot,
+                                                i_g_held,
+                                                i_b_,
+                                                qd.Vector.zero(gs.qd_float, 3),
+                                                nudge_pos,
+                                                g_quat,
+                                                h_pos,
+                                                h_quat,
+                                                collider_state,
+                                                planner_state.mpr_state,
+                                                dyn_info,
+                                                rigid_info,
+                                                mpr_info,
+                                                support_field_info,
+                                                rigid_config,
+                                                collider_config,
+                                            )
+                                            if is_col_nudge:
+                                                n_norm = nudge_normal.norm()
+                                                if n_norm > EPS:
+                                                    normal = -nudge_normal / n_norm
+                                                    has_normal = True
+                                            if not has_normal:
+                                                normal = diff / diff_norm
+                                                has_normal = True
+                                if has_normal and sd < contact_tol and sd < link_min_sd[i_b_, i_h, i_l]:
+                                    link_min_sd[i_b_, i_h, i_l] = sd
+                                    for i_d in qd.static(range(3)):
+                                        link_normal[i_b_, i_h, i_l, i_d] = normal[i_d]
