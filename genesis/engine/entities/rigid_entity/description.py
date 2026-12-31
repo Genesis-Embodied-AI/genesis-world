@@ -67,11 +67,6 @@ PRIMITIVE_GEOM_TYPES = (
     GEOM_TYPE.BOX,
 )
 
-# Friction coefficients of a geom whose options and asset both leave them unset
-DEFAULT_FRICTION = 1.0
-DEFAULT_FRICTION_TORSIONAL = 0.005
-DEFAULT_FRICTION_ROLLING = 0.0001
-
 
 @dataclass(kw_only=True)
 class BaseRigidGeomDescription:
@@ -162,8 +157,8 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     the ones the geom is built with, the material's where it states them and the asset's otherwise. What an asset
     states before any of that is resolved travels as parsed info, which is where the post-processing options live.
 
-    'density' is the density of this geometry alone, which the link inertial is resolved against. It is None where
-    neither the asset nor the material states one, leaving the geom to take the density of its entity.
+    'density', 'friction', 'friction_torsional' and 'friction_rolling' are None where neither the asset, the material
+    nor a selection states one, leaving the geom to take the density of its entity or the solver default friction.
 
     'sdf' describes the grid sampling the signed distance field (SDF) of the geometry, resolved from its mesh, its
     type and its material (see 'SignedDistanceFieldDescription.from_geometry').
@@ -176,16 +171,14 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     contype: int
     conaffinity: int
     density: float | None
-    friction: float
-    friction_torsional: float
-    friction_rolling: float
+    friction: float | None
+    friction_torsional: float | None
+    friction_rolling: float | None
     sol_params: np.ndarray
     # What the geoms that post-processing turned into this geom are loaded from (see 'mu.GeomAsset')
     assets: "tuple[mu.GeomAsset, ...]"
     # Whether the contacts of the geom are drawn as markers (see 'gs.options.Geom.visualize_contact')
     visualize_contact: bool = False
-    # The friction coefficients holding the solver default, that neither the asset, the material nor a selection states
-    unset_frictions: tuple[str, ...] = ()
 
 
 @dataclass
@@ -1861,8 +1854,7 @@ class RigidEntityDescription(KinematicEntityDescription):
                         g_info.pop("density", None)
                         g_info["rho"] = geoms_asset_values[i_g]["density"]
                     else:
-                        # The coefficient of the asset, or None for the solver default so '_describe_geoms' marks it
-                        # unset and a class-pair default can still apply to it
+                        # The coefficient of the asset, or None so the solver default and any class-pair default apply
                         asset_value = geoms_asset_values[i_g][name]
                         g_info[name] = asset_value
                         if asset_value is None:
@@ -1907,25 +1899,13 @@ class RigidEntityDescription(KinematicEntityDescription):
     def _describe_geoms(self, cg_infos: list[dict]) -> list[RigidGeomDescription]:
         """Resolve what a parse stated about each collision geom into the description the geom is built from.
 
-        A coefficient comes from the parsed geom (see '_resolve_geoms_values'), else the material, else the default.
+        A coefficient comes from the parsed geom (see '_resolve_geoms_values'), else the material, else None.
         """
         sdf_max_res = self.spec.material.sdf_max_res
         if isinstance(self.spec.morphs[0], gs.morphs.Primitive):
             sdf_max_res = min(sdf_max_res, PRIMITIVE_SDF_MAX_RES)
         cg_descs = []
         for g_info in cg_infos:
-            coefficients, unset_frictions = [], []
-            for name, material_coefficient, default_coefficient in (
-                ("friction", self.spec.material.friction, DEFAULT_FRICTION),
-                ("friction_torsional", self.spec.material.friction_torsional, DEFAULT_FRICTION_TORSIONAL),
-                ("friction_rolling", self.spec.material.friction_rolling, DEFAULT_FRICTION_ROLLING),
-            ):
-                coefficient = g_info.get(name, material_coefficient)
-                if coefficient is None:
-                    coefficient = default_coefficient
-                    unset_frictions.append(name)
-                coefficients.append(coefficient)
-            friction, friction_torsional, friction_rolling = coefficients
             cg_descs.append(
                 RigidGeomDescription(
                     pos=g_info.get("pos", gu.zero_pos()),
@@ -1936,13 +1916,12 @@ class RigidEntityDescription(KinematicEntityDescription):
                     contype=g_info["contype"],
                     conaffinity=g_info["conaffinity"],
                     density=g_info["rho"] if "rho" in g_info else g_info.get("density"),
-                    friction=friction,
-                    friction_torsional=friction_torsional,
-                    friction_rolling=friction_rolling,
+                    friction=g_info.get("friction", self.spec.material.friction),
+                    friction_torsional=g_info.get("friction_torsional", self.spec.material.friction_torsional),
+                    friction_rolling=g_info.get("friction_rolling", self.spec.material.friction_rolling),
                     sol_params=g_info.get("sol_params", gu.default_solver_params()),
                     assets=g_info["assets"],
                     visualize_contact=g_info.get("visualize_contact", self.spec.visualize_contact),
-                    unset_frictions=tuple(unset_frictions),
                     sdf=SignedDistanceFieldDescription.from_geometry(
                         g_info["mesh"],
                         g_info["type"],

@@ -202,6 +202,11 @@ IMP_MAX = 0.9999
 # Minimum ratio between simulation timestep `_substep_dt` and time constant of constraints
 TIME_CONSTANT_SAFETY_FACTOR = 2.0
 
+# Friction coefficients of a geom whose options and asset both leave them unset
+DEFAULT_FRICTION = 1.0
+DEFAULT_FRICTION_TORSIONAL = 0.005
+DEFAULT_FRICTION_ROLLING = 0.0001
+
 # The bits of the substep status a substep combines on the host, as plain integers, cheaper to combine than the members
 # of an IntEnum (see 'RigidSolver.substep').
 FORWARD_UPDATED = int(FORWARD_STATUS.POS_UPDATED | FORWARD_STATUS.VEL_UPDATED)
@@ -1158,10 +1163,22 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                         f"No rigid entity is made of {format_material(side)}, which a material pair sets."
                     )
         geoms = self.geoms
+        geoms_unset_frictions = [
+            tuple(
+                name
+                for name, value in (
+                    ("friction", geom.desc.friction),
+                    ("friction_torsional", geom.desc.friction_torsional),
+                    ("friction_rolling", geom.desc.friction_rolling),
+                )
+                if value is None
+            )
+            for geom in geoms
+        ]
         geoms_contact_group_idx, contact_groups_friction = resolve_material_pairs(
             self._material_pairs,
             [geom.entity.material for geom in geoms],
-            [geom.desc.unset_frictions for geom in geoms],
+            geoms_unset_frictions,
             fields=("friction", "friction_torsional", "friction_rolling"),
         )
         self._n_contact_groups = len(contact_groups_friction)
@@ -1587,6 +1604,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     # Still fallback to mean vertex position if no better option...
                     geoms_center.append(np.mean(geom.mesh.verts, axis=0))
 
+            geoms_friction, geoms_friction_torsional, geoms_friction_rolling = (
+                np.array([default if value is None else value for value in values], dtype=gs.np_float)
+                for values, default in (
+                    ([geom.desc.friction for geom in geoms], DEFAULT_FRICTION),
+                    ([geom.desc.friction_torsional for geom in geoms], DEFAULT_FRICTION_TORSIONAL),
+                    ([geom.desc.friction_rolling for geom in geoms], DEFAULT_FRICTION_ROLLING),
+                )
+            )
             kernel_init_geom_fields(
                 np.array([geom.link.idx for geom in geoms], dtype=gs.np_int),
                 np.array([geom.vert_start for geom in geoms], dtype=gs.np_int),
@@ -1600,9 +1625,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 np.array(geoms_center, dtype=gs.np_float),
                 np.array([geom.init_quat for geom in geoms], dtype=gs.np_float),
                 np.array([geom.type for geom in geoms], dtype=gs.np_int),
-                np.array([geom.desc.friction for geom in geoms], dtype=gs.np_float),
-                np.array([geom.desc.friction_torsional for geom in geoms], dtype=gs.np_float),
-                np.array([geom.desc.friction_rolling for geom in geoms], dtype=gs.np_float),
+                geoms_friction,
+                geoms_friction_torsional,
+                geoms_friction_rolling,
                 geoms_sol_params,
                 np.array([geom.data for geom in geoms], dtype=gs.np_float),
                 np.array([geom.is_convex for geom in geoms], dtype=gs.np_bool),
