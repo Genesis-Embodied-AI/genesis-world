@@ -84,9 +84,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     n_rows: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_equality: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_frictionloss: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. The rows hold the equality,
-    # frictionloss, contact and joint-limit segments in order, ne = n_rows_equality ending the equality rows, nef = ne +
-    # n_rows_frictionloss the first contact row and ncone = nef + n_rows_cone ending the cone rows.
+    # Equality and frictionloss rows come first. Contacts follow, then joint limits, except with
+    # has_trailing_contact_rows, where the limits precede the contacts. Only elliptic contacts count as cone rows.
     n_rows_cone: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # The warm start of the solve, the accelerations it found at the previous step, which a write of the configuration
     # leaves stale (see 'ChangeLog.register_refresh')
@@ -156,7 +155,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     jv: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Stored environment-first for the cooperative kernels and serialized execution (see JACOBIAN). The lanes of the
     # cooperative J^T @ efc_force and Hessian staging then read consecutive dofs of a row, whose support spans a cache
-    # line or two.
+    # line or two. With has_trailing_contact_rows, jac and jac_dofs_idx end after the last possible explicit row.
+    # The support count jac_n_dofs covers every row and stays zero beyond that bound.
     jac: qd.Tensor = field(float, shape=(ROWS, DOFS, ENVS), labels=JACOBIAN)
     # The support of each row: the dofs of the kinematic chains of the two links it couples, or the two dofs of a joint
     # equality
