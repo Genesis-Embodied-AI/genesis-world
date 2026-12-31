@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from pydantic import Field, PrivateAttr, StrictBool, StrictInt, field_validator, model_validator
@@ -7,6 +7,10 @@ import genesis as gs
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, StrEnumType, Vec3FType
 
 from .options import Options
+
+if TYPE_CHECKING:
+    from genesis.engine.couplers import Coupler
+    from genesis.engine.solvers.base_solver import Solver
 
 ############################ Top level: simulator and coupler ############################
 """
@@ -50,9 +54,14 @@ class SimOptions(Options):
     requires_grad: StrictBool = False
 
 
-class BaseCouplerOptions(Options):
+class BaseCouplerOptions[CouplerT: "Coupler"](Options):
     """
     Base class for all coupler options.
+
+    The coupler of an extension derives its options from this class and states them as its generic argument, e.g.
+    ``class MyCoupler(Coupler[MyCouplerOptions]): ...``. Naming the coupler in turn, e.g.
+    ``class MyCouplerOptions(BaseCouplerOptions["MyCoupler"]): ...``, lets Genesis find it in the package of its options
+    without importing it beforehand.
     """
 
     pass
@@ -374,6 +383,18 @@ Parameters in these solver-specific options will override SimOptions if availabl
 """
 
 
+class SolverOptions[SolverT: "Solver"](Options):
+    """
+    Base class for all solver options.
+
+    The scene creates one solver for each of the solver options it holds, of the class registered for them. A solver
+    states the class of its options as its generic argument, e.g. ``class MySolver(RigidSolver, Solver[MyOptions])``,
+    and a scene given ``MyOptions``, a subclass of the options of a built-in solver, is simulated by it instead.
+    Naming the solver in turn, e.g. ``class MyOptions(RigidOptions, SolverOptions["MySolver"])``, lets Genesis find it in
+    the package of its options without importing it beforehand.
+    """
+
+
 class TimeBasedMixin(Options):
     """
     A mixin adding the integration interval `dt` to the options of the solvers that integrate over one.
@@ -471,6 +492,9 @@ class RigidVisOptions(KinematicVisOptions):
     collision_wireframe: StrictBool = False
 
 
+_ReconstructionBackend = Literal["splashsurf", "levelset", "surface_nets"]
+
+
 class ParticleVisOptions(Options):
     """
     Options configuring how the entities of a particle solver (MPM, SPH or PBD) are drawn.
@@ -482,10 +506,11 @@ class ParticleVisOptions(Options):
         debug cameras draw. The box of a large domain clutters the view, and its thin edges render unevenly from one
         renderer to the next. Defaults to False.
     recon_backend : str, optional
-        How the surface of the entities whose material draws one is reconstructed from their particles. 'splashsurf'
-        extracts a smooth and finely tessellated surface from the density of the particles. 'levelset' wraps the union
-        of the spheres of the particles, which is faster at the cost of a coarser and bumpier surface. 'openvdb' is a
-        deprecated alias of 'levelset'. Defaults to 'splashsurf'.
+        How to draw a surface around the particles. Use 'surface_nets' for thin streams and detached drops. It
+        preserves the volume of each isolated drop, at extra cost when many drops rejoin the liquid. 'splashsurf'
+        gives a finer mesh for continuous surfaces but can miss individual drops. For faster previews, 'levelset'
+        gives a coarser and bumpier surface. 'openvdb' is a deprecated alias of 'levelset'. Defaults to
+        'surface_nets' for SPH and 'splashsurf' for MPM and PBD.
     n_support_neighbors : int, optional
         The number of particles whose positions place each vertex of a visual mesh skinned on the particles of an MPM
         or PBD entity. More neighbors deform the mesh more smoothly, at the cost of the memory and of the time of
@@ -494,7 +519,7 @@ class ParticleVisOptions(Options):
     """
 
     boundary: StrictBool = False
-    recon_backend: Literal["splashsurf", "levelset"] = "splashsurf"
+    recon_backend: _ReconstructionBackend = "surface_nets"
     n_support_neighbors: StrictInt = Field(default=12, ge=4)
 
     @field_validator("recon_backend", mode="before")
@@ -524,6 +549,7 @@ class MPMVisOptions(ParticleVisOptions):
         drawn while the scene holds a muscle. Defaults to True.
     """
 
+    recon_backend: _ReconstructionBackend = "splashsurf"
     muscle_groups: StrictBool = True
 
 
@@ -544,10 +570,11 @@ class PBDVisOptions(ParticleVisOptions):
         the debug cameras draw. Their state is read back at each frame drawn. Defaults to False.
     """
 
+    recon_backend: _ReconstructionBackend = "splashsurf"
     constraints: StrictBool = False
 
 
-class KinematicOptions(Options):
+class KinematicOptions(SolverOptions):
     """
     Options configuring the KinematicSolver (visualization-only solver).
 
@@ -575,7 +602,7 @@ class KinematicOptions(Options):
     vis: KinematicVisOptions = Field(default_factory=KinematicVisOptions)
 
 
-class RigidOptions(GravityMixin, TimeBasedMixin):
+class RigidOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the RigidSolver.
 
@@ -835,7 +862,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
             gs.raise_exception("'RigidVisOptions.hibernation' requires 'RigidOptions.use_hibernation'.")
 
 
-class MPMOptions(GravityMixin, TimeBasedMixin):
+class MPMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the MPMSolver.
 
@@ -891,7 +918,7 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
             gs.raise_exception("Invalid pair of upper_bound and lower_bound.")
 
 
-class SPHOptions(GravityMixin, TimeBasedMixin):
+class SPHOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the SPHSolver, which keeps the liquid incompressible with divergence-free smoothed particle
     hydrodynamics (DFSPH).
@@ -979,7 +1006,7 @@ class SPHOptions(GravityMixin, TimeBasedMixin):
             self._hash_grid_res = np.ceil(np.array(self.hash_grid_res) / self.hash_grid_cell_size).astype(int).tolist()
 
 
-class PBDOptions(GravityMixin, TimeBasedMixin):
+class PBDOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the PBDSolver.
 
@@ -1075,7 +1102,7 @@ class FEMVisOptions(Options):
     constraints: StrictBool = False
 
 
-class FEMOptions(GravityMixin, TimeBasedMixin):
+class FEMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     """
     Options configuring the FEMSolver.
 

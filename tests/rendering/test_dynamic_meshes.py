@@ -11,7 +11,6 @@ from genesis.utils.misc import tensor_to_array
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_VIEWER
 from ..utils.assertions import assert_allclose, assert_equal, rgb_array_to_png_bytes
-from ..utils.assets import get_hf_dataset
 from .conftest import RENDERER_TYPE
 
 
@@ -142,12 +141,12 @@ def test_batch_deformable_render(monkeypatch, png_snapshot):
     worm_pos[2, is_worm_upper, 2] += 0.5
     worm.set_particles_pos(worm_pos)
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     scene.visualizer.viewer.update(auto_refresh=True, force=True)
-    rgb_arr, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    rgb_arr, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
 
     assert rgb_array_to_png_bytes(rgb_arr) == png_snapshot
@@ -213,10 +212,9 @@ def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapsh
     )
 
     # Add PBD cloth with checker texture
-    asset_path = get_hf_dataset(pattern="uv_plane.obj")
     scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/uv_plane.obj",
+            file="meshes/uv_plane.obj",
             scale=0.4,
             pos=(-0.2, 0.0, 0.4),
         ),
@@ -589,3 +587,128 @@ def test_set_vverts_sphere_to_box(renderer, show_viewer):
     # Writing vertices takes the batched variant, which these DynamicVertices leave out
     with pytest.raises(gs.GenesisException, match="is_batched=True"):
         deformable.set_vverts(cube_verts)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_emitter_surface_growth(renderer, show_viewer):
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.04,
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+        show_FPS=False,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.25, 0.25, 0.4),
+            pos=(0.0, 0.0, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(),
+        surface=gs.surfaces.Default(
+            color=(0.2, 0.6, 1.0, 1.0),
+        ),
+    )
+    emitter = scene.add_emitter(
+        max_particles=liquid.n_particles,
+        spec=gs.entities.SPH(
+            material=gs.materials.SPH.Liquid(),
+            surface=gs.surfaces.Default(
+                color=(0.2, 0.6, 1.0, 1.0),
+            ),
+        ),
+    )
+    camera = scene.add_camera(
+        res=(320, 320),
+        pos=(1.5, 0.0, 0.2),
+        lookat=(0.0, 0.0, 0.2),
+        fov=30,
+        GUI=show_viewer,
+    )
+    scene.build()
+
+    # The emitted liquid takes the place of the other one, growing from an empty surface until both look the same
+    rgb_ref, *_ = camera.render()
+    render_context = scene.sim.render_context
+    surface_ref, _ = (shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh))
+    particles_pos = liquid.get_particles_pos()
+    liquid.set_particles_active(actives=False)
+    camera.render()
+    for n_particles in (1, liquid.n_particles):
+        particles_idx_local = slice(n_particles)
+        emitter.entity.set_particles_active(actives=True, particles_idx_local=particles_idx_local)
+        emitter.entity.set_particles_pos(particles_pos[particles_idx_local], particles_idx_local=particles_idx_local)
+        rgb, *_ = camera.render()
+    _, surface = (shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh))
+    assert_equal(surface.verts, surface_ref.verts)
+    assert_equal(surface.faces, surface_ref.faces)
+    assert_equal(rgb, rgb_ref)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("render_particle_as", ["sphere", "tet"])
+def test_inactive_particles_shadows(render_particle_as, renderer, show_viewer):
+    RES = (320, 240)
+
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.04,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            render_particle_as=render_particle_as,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.8, 1.6),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, -0.01),
+            size=(1.6, 1.0, 0.02),
+            fixed=True,
+        ),
+    )
+    # The box bounds the scene from above, so that the shadow map covers the same volume whichever particles are shown
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.3, 0.2, 0.3),
+            size=(0.2, 0.2, 0.5),
+            fixed=True,
+        ),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.5, 0.2, 0.2),
+            size=(0.2, 0.2, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(
+            sampler="regular",
+        ),
+    )
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -1.8, 1.6),
+        lookat=(0.0, 0.0, 0.1),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=0)
+
+    frames = [cam.render()[0]]
+    for actives, particles_idx_local in ((False, range(liquid.n_particles // 2)), (False, None), (True, None)):
+        liquid.set_particles_active(actives, particles_idx_local=particles_idx_local)
+        frames.append(cam.render()[0])
+    full, half, empty, restored = frames
+
+    # The left of the image shows the box and its shadow, which hiding particles leaves as they are
+    for frame in (half, empty, restored):
+        assert_equal(frame[:, : RES[0] // 2], full[:, : RES[0] // 2])
+    assert_equal(restored, full)
+    n_pixels_half, n_pixels_empty = ((frame != full).any(axis=-1).sum() for frame in (half, empty))
+    assert 0 < n_pixels_half < n_pixels_empty

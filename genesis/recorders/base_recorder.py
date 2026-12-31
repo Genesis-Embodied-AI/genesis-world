@@ -2,26 +2,32 @@ import queue
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import Any
 
 import genesis as gs
 from genesis.options.recorders import RecorderOptions
 from genesis.utils import data_to_array
 from genesis.utils.misc import BuildableMixin
 
-if TYPE_CHECKING:
-    from .recorder_manager import RecorderManager
+from .recorder_manager import RecorderManager
 
 
-class Recorder[T](BuildableMixin):
+class Recorder[OptionsT: RecorderOptions](BuildableMixin):
     """
     Base class for all recorders.
+
+    A recorder class states the class of the options configuring it as its generic argument, such as
+    ``class MyRecorder(Recorder[MyRecorderOptions])``. Recording with these options or a subclass creates the recorder.
 
     Note that modifying the signature of this class in recorder implementations should be avoided since instantiation is
     done through the RecorderManager.
     """
 
-    def __init__(self, manager: "RecorderManager", options: RecorderOptions, data_func: Callable[[], T]):
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        RecorderManager.RECORDER_TYPES_MAP.record(cls, Recorder)
+
+    def __init__(self, manager: RecorderManager, options: OptionsT, data_func: Callable[[], Any]):
         self._options = options
         self._manager = manager
         self._data_func = data_func

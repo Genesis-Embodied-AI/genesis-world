@@ -35,7 +35,7 @@ from genesis.utils.geom import (
 )
 from genesis.utils.misc import qd_to_torch
 
-from .base_solver import SimulatorState
+from .base_solver import SimulatorInfo, SimulatorState, Solver, func_get_time
 from .particle_solver import ParticlesInfo, ParticlesState, ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
@@ -173,7 +173,7 @@ class PBDConfig(Config):
     n_viscosity_iterations: int
 
 
-class PBDSolver(ParticleSolver):
+class PBDSolver(ParticleSolver, Solver[PBDOptions]):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.PBD
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
@@ -418,10 +418,13 @@ class PBDSolver(ParticleSolver):
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int):
+        super().substep_pre_coupling(i_substep)
         if not self.is_active:
             return
-        kernel_apply_external_force(self._sim.sim_state, self.pbd_state, self.pbd_info, self._force_fields)
+        kernel_apply_external_force(
+            i_substep, self._sim_state, self.pbd_state, self._sim_info, self.pbd_info, self._force_fields
+        )
 
         # The constraints of the topology need no spatial hashing
         if self._n_edges > 0:
@@ -437,7 +440,7 @@ class PBDSolver(ParticleSolver):
         kernel_solve_collision(self.pbd_state, self.pbd_info)
         kernel_compute_velocity(self.pbd_state, self.pbd_info)
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         if self.is_active:
             kernel_copy_from_reordered(self.pbd_state)
             kernel_solve_boundary_collision(self.pbd_state, self.pbd_info)
@@ -574,7 +577,12 @@ def func_apply_dpos(i_p: int, i_b: int, particles: PBDParticles):
 
 @qd.kernel
 def kernel_apply_external_force(
-    sim_state: SimulatorState, pbd_state: PBDState, pbd_info: PBDInfo, force_fields: qd.template()
+    i_substep: int,
+    sim_state: SimulatorState,
+    pbd_state: PBDState,
+    sim_info: SimulatorInfo,
+    pbd_info: PBDInfo,
+    force_fields: qd.template(),
 ):
     """
     Advance the free particles by gravity, the force fields and the air resistance of a cloth, from where they start.
@@ -587,9 +595,8 @@ def kernel_apply_external_force(
         if pbd_state.particles.is_free[i_p, i_b]:
             vel = pbd_state.particles.vel[i_p, i_b] + pbd_info.gravity[i_b] * dt
             pos = pbd_state.particles.pos[i_p, i_b]
-            acc = force_fields.func_add_acc(
-                acc=qd.Vector.zero(gs.qd_float, 3), pos=pos, vel=vel, t=sim_state.t[i_b], i_p=i_p
-            )
+            t = func_get_time(i_b, i_substep, sim_state, sim_info)
+            acc = force_fields.func_add_acc(i_p, pos, vel, acc=qd.Vector.zero(gs.qd_float, 3), t=t)
             vel = vel + acc * dt
             if pbd_info.particles.material_type[i_p] == PBDSolver.MATERIAL.CLOTH:
                 f_air_resistance = pbd_info.particles.air_resistance[i_p] * vel.norm() * vel

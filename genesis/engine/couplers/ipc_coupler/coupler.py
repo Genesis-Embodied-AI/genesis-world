@@ -2,6 +2,8 @@ import logging
 import sys
 import tempfile
 import weakref
+from collections.abc import Mapping
+from enum import IntEnum
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -14,26 +16,28 @@ import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity.inertial import RHO_MUJOCO, RHO_OBJECT, RHO_ROBOT
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.materials.FEM.cloth import Cloth
-from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
+from genesis.engine.solvers.fem_solver import FEM_STAGE, FEMSolver
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import LinksState
+from genesis.engine.solvers.rigid.rigid_solver import RIGID_STAGE, RigidSolver
 from genesis.options.solvers import IPCCouplerOptions, RigidOptions
-from genesis.repr_base import RBC
 from genesis.utils.data import ENVS, Data, DataKind, field
 from genesis.utils.misc import (
-    BatchedMixin,
-    BuildableMixin,
     geometric_mean,
     harmonic_mean,
     qd_to_numpy,
     tensor_to_array,
 )
 
+from ..base_coupler import Coupler
+
 if TYPE_CHECKING:
     from genesis.engine.entities import FEMEntity, RigidEntity
+    from genesis.engine.entities.base_entity import EntityDescription
     from genesis.engine.entities.rigid_entity import RigidJoint, RigidLink
     from genesis.engine.simulator import Simulator
-    from genesis.engine.solvers import FEMSolver, RigidSolver
+    from genesis.engine.solvers.base_solver import Solver
+    from uipc.gui import SceneGUI
 
 # Check if libuipc is available
 try:
@@ -44,7 +48,6 @@ except ImportError:
     UIPC_AVAILABLE = False
 
 if TYPE_CHECKING or UIPC_AVAILABLE:
-    import polyscope as ps
     from uipc.backend import SceneVisitor
     from uipc.constitution import (
         AffineBodyConstitution,
@@ -60,7 +63,6 @@ if TYPE_CHECKING or UIPC_AVAILABLE:
     )
     from uipc.core import Engine, World, Scene, AffineBodyStateAccessorFeature, ContactElement, SubsceneElement
     from uipc.geometry import GeometrySlot, SimplicialComplex, SimplicialComplexSlot
-    from uipc.gui import SceneGUI
 
     from .data import COUPLING_TYPE, ABDLinkEntry, ArticulatedEntityData, IPCCouplingData
     from .utils import (
@@ -130,7 +132,7 @@ class IPCCouplerState(Data, kind=DataKind.STATE):
     errno: qd.Tensor = field(int, shape=(ENVS,))
 
 
-class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
+class IPCCoupler(Coupler[IPCCouplerOptions]):
     """
     Coupler class for handling Incremental Potential Contact (IPC) simulation coupling.
 
@@ -138,8 +140,21 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
     including rigid links (as ABD bodies) and FEM entities in a unified contact framework.
     """
 
-    # Whether the coupler supports a scene with `requires_grad` (see 'Solver.is_differentiable')
-    is_differentiable = False
+    def resolve_handover(self) -> Mapping[type["Solver"], IntEnum]:
+        handover = {FEMSolver: FEM_STAGE.SUBSTEP_START}
+        # Every rigid entity whose material enables coupling is coupled (see '_setup_coupling_config'). The coupler
+        # simulates its links as bodies of its own, the rigid solver integrating its motion once the coupling is done.
+        if any(entity.material.needs_coup for entity in self.sim.rigid_solver.entities):
+            handover[RigidSolver] = RIGID_STAGE.SUBSTEP_START
+        return handover
+
+    def check_entity(self, desc: "EntityDescription") -> None:
+        if (
+            isinstance(desc.spec, gs.entities.Rigid)
+            and desc.spec.material.coup_type == "ipc_only"
+            and any(l_desc.is_robot for l_desc in desc.links)
+        ):
+            gs.raise_exception("`RigidMaterial.coup_type='ipc_only'` only supported by rigid non-articulated objects.")
 
     def __init__(self, simulator: "Simulator", options: IPCCouplerOptions) -> None:
         """
@@ -159,9 +174,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 "`pip install pyuipc`."
             )
 
-        self.sim = simulator
+        super().__init__(simulator, options)
         self.ipc_coupler_state: IPCCouplerState | None = None
-        self.options = options
 
         # Define some proxies for convenience
         self.rigid_solver: "RigidSolver" = self.sim.rigid_solver
@@ -877,6 +891,12 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
     def _init_ipc_gui(self):
         """Initialize polyscope-based IPC GUI viewer."""
+        # Polyscope and imgui-bundle register the same ImGui types in one registry shared by the whole process, which
+        # emits warnings and may break the bindings of whichever is imported last. Polyscope, which 'uipc.gui' imports
+        # too, is therefore only loaded once its viewer is requested.
+        import polyscope as ps
+        from uipc.gui import SceneGUI
+
         try:
             if not ps.is_initialized():
                 # Use EGL on Linux to match Genesis offscreen renderer and avoid context conflicts.
@@ -893,11 +913,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
     # Section 2: Core implementation
     # ============================================================
 
-    def preprocess(self):
-        """Preprocessing step before coupling"""
-        pass
-
-    def couple(self):
+    def couple(self, i_substep: int):
         """
         Execute IPC coupling step with per-entity coupling types.
 
@@ -939,6 +955,9 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
         # Step 6: Update GUI if enabled
         if self._ipc_gui is not None:
+            # See '_init_ipc_gui' for the reason of this local import.
+            import polyscope as ps
+
             ps.frame_tick()
             self._ipc_gui.update()
 

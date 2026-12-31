@@ -7,6 +7,7 @@ import numpy as np
 
 import genesis as gs
 from genesis.options.recorders import (
+    BaseFileWriterOptions,
     CSVFile as CSVFileWriterOptions,
     NPZFile as NPZFileWriterOptions,
     VideoFile as VideoFileWriterOptions,
@@ -14,12 +15,11 @@ from genesis.options.recorders import (
 from genesis.utils.video_encoder import VideoEncoder
 
 from .base_recorder import Recorder
-from .recorder_manager import register_recording
 
 LOGGER = logging.getLogger(__name__)
 
 
-class BaseFileWriter(Recorder):
+class BaseFileWriter[OptionsT: BaseFileWriterOptions](Recorder[OptionsT]):
     """
     Base class for file writers.
 
@@ -39,8 +39,7 @@ class BaseFileWriter(Recorder):
         pass
 
 
-@register_recording(VideoFileWriterOptions)
-class VideoFileWriter(BaseFileWriter):
+class VideoFileWriter(BaseFileWriter[VideoFileWriterOptions]):
     encoder: "VideoEncoder | None"
 
     @gs.assert_unbuilt
@@ -87,8 +86,7 @@ class VideoFileWriter(BaseFileWriter):
         return False
 
 
-@register_recording(CSVFileWriterOptions)
-class CSVFileWriter(BaseFileWriter):
+class CSVFileWriter(BaseFileWriter[CSVFileWriterOptions]):
     def _initialize_writer(self):
         self.wrote_data = False
         self.file_handle = open(self._get_filename(), "w", encoding="utf-8", newline="")
@@ -148,8 +146,7 @@ class CSVFileWriter(BaseFileWriter):
         return True
 
 
-@register_recording(NPZFileWriterOptions)
-class NPZFileWriter(BaseFileWriter):
+class NPZFileWriter(BaseFileWriter[NPZFileWriterOptions]):
     @gs.assert_unbuilt
     def build(self):
         self.all_data: dict[str, list] = defaultdict(list)

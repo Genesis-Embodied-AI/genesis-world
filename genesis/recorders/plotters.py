@@ -26,7 +26,7 @@ from genesis.options.recorders import (
 from genesis.utils import data_to_array, has_display
 
 from .base_recorder import Recorder
-from .recorder_manager import RecorderManager, register_recording
+from .recorder_manager import RecorderManager
 
 IS_PYQTGRAPH_AVAILABLE = False
 try:
@@ -56,8 +56,8 @@ MPL_PLOTTER_WINDOW_REFRESH_PERIOD = 0.1
 COLORS = itertools.cycle(("r", "g", "b", "c", "m", "y"))
 
 
-class BasePlotter[T](Recorder[T]):
-    def __init__(self, manager: "RecorderManager", options: BasePlotterOptions, data_func: Callable[[], T]):
+class BasePlotter[OptionsT: BasePlotterOptions](Recorder[OptionsT]):
+    def __init__(self, manager: "RecorderManager", options: OptionsT, data_func: Callable[[], Any]):
         if options.show_window is None:
             options.show_window = has_display()
 
@@ -228,12 +228,12 @@ class LinePlotHelper:
         return self._subplot_structure
 
 
-class BasePyQtPlotter[T](BasePlotter[T]):
+class BasePyQtPlotter[OptionsT: BasePlotterOptions](BasePlotter[OptionsT]):
     """
     Base class for PyQt based plotters.
     """
 
-    def __init__(self, manager: "RecorderManager", options: BasePlotterOptions, data_func: Callable[[], T]):
+    def __init__(self, manager: "RecorderManager", options: OptionsT, data_func: Callable[[], Any]):
         super().__init__(manager, options, data_func)
         if threading.current_thread() is not threading.main_thread():
             gs.raise_exception("Impossible to run PyQtPlotter in background thread.")
@@ -295,8 +295,7 @@ class BasePyQtPlotter[T](BasePlotter[T]):
         return pg.imageToArray(qimage, copy=True, transpose=True)
 
 
-@register_recording(PyQtLinePlotterOptions)
-class PyQtLinePlotter(BasePyQtPlotter):
+class PyQtLinePlotter(BasePyQtPlotter[PyQtLinePlotterOptions]):
     @gs.assert_unbuilt
     def build(self):
         super().build()
@@ -350,12 +349,12 @@ class PyQtLinePlotter(BasePyQtPlotter):
         self.curves.clear()
 
 
-class BaseMPLPlotter[T](BasePlotter[T]):
+class BaseMPLPlotter[OptionsT: BasePlotterOptions](BasePlotter[OptionsT]):
     """
     Base class for matplotlib based plotters.
     """
 
-    def __init__(self, manager: "RecorderManager", options: BasePlotterOptions, data_func: Callable[[], T]):
+    def __init__(self, manager: "RecorderManager", options: OptionsT, data_func: Callable[[], Any]):
         super().__init__(manager, options, data_func)
         if threading.current_thread() is not threading.main_thread():
             gs.raise_exception("Impossible to run MPLPlotter in background thread.")
@@ -493,8 +492,7 @@ class BaseMPLPlotter[T](BasePlotter[T]):
         return False
 
 
-@register_recording(MPLLinePlotterOptions)
-class MPLLinePlotter(BaseMPLPlotter):
+class MPLLinePlotter(BaseMPLPlotter[MPLLinePlotterOptions]):
     @gs.assert_unbuilt
     def build(self):
         super().build()
@@ -655,8 +653,7 @@ class MPLLinePlotter(BaseMPLPlotter):
         self.x_max_plot = -1
 
 
-@register_recording(MPLImagePlotterOptions)
-class MPLImagePlotter(BaseMPLPlotter):
+class MPLImagePlotter(BaseMPLPlotter[MPLImagePlotterOptions]):
     """
     Live image viewer using matplotlib.
 
@@ -712,8 +709,7 @@ def _project_to_plane(normal: np.ndarray, *arrays: np.ndarray) -> tuple[np.ndarr
     return tuple(data @ uv for data in arrays)
 
 
-@register_recording(MPLVectorFieldPlotterOptions)
-class MPLVectorFieldPlotter(BaseMPLPlotter):
+class MPLVectorFieldPlotter(BaseMPLPlotter[MPLVectorFieldPlotterOptions]):
     """
     Live 3D vector field viewer: projects positions and vectors onto a 2D plane and plots arrows colored by magnitude.
 

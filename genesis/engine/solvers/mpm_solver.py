@@ -58,7 +58,7 @@ from genesis.utils.misc import (
 from genesis.utils.sdf import SDFInfo
 from genesis.utils.simt import requires_deterministic_accumulation
 
-from .base_solver import ERROR_CODE, kernel_set_actu
+from .base_solver import ERROR_CODE, Solver, kernel_set_actu
 from .particle_solver import ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
@@ -383,7 +383,7 @@ class MPMMaterials:
 _MPM_MATERIALS_CACHE = OwnedCache()
 
 
-class MPMSolver(ParticleSolver):
+class MPMSolver(ParticleSolver, Solver[MPMOptions]):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.MPM
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
@@ -553,7 +553,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self) -> None:
+    def substep_pre_coupling(self, i_substep: int) -> None:
+        super().substep_pre_coupling(i_substep)
         if self._requires_grad:
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, compute_svd=False)
             kernel_reset_grid(self.mpm_state)
@@ -574,7 +575,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             is_backward=False,
         )
 
-    def substep_post_coupling(self) -> None:
+    def substep_post_coupling(self, i_substep: int) -> None:
         rigid_solver = self._sim.rigid_solver
         # With gradient, the advection of the particles reads back the velocity they gathered, which the backward pass
         # of the gather reverses alone (see kernel_transfer_grid_to_particles_grad)
@@ -1420,6 +1421,8 @@ def func_gather_grid_velocity(
                     rigid_info=rigid_info,
                 )
                 if is_colliding:
+                    # FIXME: The MPM solver must know nothing of the rigid solver. The collision of the particles with the
+                    # rigid geoms and the force it applies to their links belong in the coupler, in a kernel of its own.
                     func_add_external_wrench(
                         geoms_info.link_idx[i_g_sep],
                         i_b,

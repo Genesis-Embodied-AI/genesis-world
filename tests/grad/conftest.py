@@ -69,23 +69,37 @@ def step_overwrites(backend, monkeypatch):
     replayed_refreshes = None
     refreshes_repeated = set()
 
+    # The arrays a launch uses in its struct arguments, per compiled kernel and struct arguments. The structs are kept
+    # along with them, since a later one may take the identity of a struct released before.
+    structs_arrays_used: dict[tuple, tuple[list, list]] = {}
+
     def iter_arrays_used(kernel, args):
         key = kernel.ensure_compiled(*args)
-        used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+        structs = [arg for arg in args if dataclasses.is_dataclass(arg)]
+        launch_key = (key, *(id(struct) for struct in structs))
+        if launch_key not in structs_arrays_used:
+            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            arrays = []
+            stack = [
+                ((arg_meta.name,), arg)
+                for arg_meta, arg in zip(kernel.arg_metas, args)
+                if dataclasses.is_dataclass(arg)
+            ]
+            while stack:
+                path, struct = stack.pop()
+                for field in dataclasses.fields(struct):
+                    value = getattr(struct, field.name)
+                    if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
+                        array_path = (*path, field.name)
+                        if used_argument_paths is None or array_path in used_argument_paths:
+                            arrays.append((array_path, value))
+                    elif dataclasses.is_dataclass(value):
+                        stack.append(((*path, field.name), value))
+            structs_arrays_used[launch_key] = (structs, arrays)
+        _, arrays = structs_arrays_used[launch_key]
+        yield from arrays
         for arg_meta, arg in zip(kernel.arg_metas, args):
-            if dataclasses.is_dataclass(arg):
-                stack = [((arg_meta.name,), arg)]
-                while stack:
-                    path, struct = stack.pop()
-                    for field in dataclasses.fields(struct):
-                        value = getattr(struct, field.name)
-                        if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
-                            array_path = (*path, field.name)
-                            if used_argument_paths is None or array_path in used_argument_paths:
-                                yield array_path, value
-                        elif dataclasses.is_dataclass(value):
-                            stack.append(((*path, field.name), value))
-            elif isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
+            if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
                 yield (arg_meta.name,), arg
 
     def close_entry(recorder):
@@ -263,10 +277,9 @@ def _check_adjoint(
         for key, item in arrays_checked.items():
             value = values_start[key]
             direction = torch.randn(value.shape, dtype=value.dtype, generator=generator).to(value.device)
-            # Keep finite-difference perturbations on the valid manifold of structured solver arrays: unit quaternions
-            # (excluding crb_quat, which sums child quaternions), sparse symmetric mass matrices, and non-empty MPM
-            # grid cells.
-            if item.name.endswith((".quat", ".quat_bw", ".cinr_quat", ".inertial_quat")):
+            # Keep finite-difference perturbations on the valid manifold of structured solver arrays: unit quaternions,
+            # sparse symmetric mass matrices, and non-empty MPM grid cells.
+            if item.name.endswith((".quat", ".quat_bw", ".inertial_quat")):
                 direction = direction - (direction * value).sum(dim=-1, keepdim=True) * value
             elif item.name.endswith(".mass_mat"):
                 direction = 0.5 * (direction + direction.transpose(0, 1)) * (value.abs() > gs.EPS)
@@ -524,9 +537,17 @@ def grad_spherical():
     mjcf = ET.Element("mujoco", model="spherical")
     worldbody = ET.SubElement(mjcf, "worldbody")
     body = ET.SubElement(worldbody, "body", name="ball", pos="0 0 0")
-    ET.SubElement(body, "joint", type="ball")
+    ET.SubElement(body, "joint", type="ball", stiffness="2.0")
     ET.SubElement(body, "inertial", mass="0.5", pos="0.1 0 0", diaginertia="0.01 0.01 0.01")
     ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02", contype="0", conaffinity="0")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
+@pytest.fixture(scope="session")
+def grad_slide_ball(grad_spherical):
+    mjcf = ET.fromstring(grad_spherical)
+    body = mjcf.find("worldbody/body")
+    body.insert(0, ET.Element("joint", type="slide", axis="0 0 1"))
     return ET.tostring(mjcf, encoding="unicode")
 
 
@@ -563,7 +584,7 @@ def grad_free_with_hinge_ball_slide():
         arm = ET.SubElement(chassis, "body", name=name, pos=pos)
         ET.SubElement(arm, "joint", **joint_kwargs)
         ET.SubElement(arm, "inertial", mass="0.5", pos="0.1 0 0", diaginertia="0.01 0.01 0.01")
-        ET.SubElement(arm, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02", contype="0", conaffinity="0")
+        ET.SubElement(arm, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02")
     return ET.tostring(mjcf, encoding="unicode")
 
 

@@ -20,7 +20,9 @@ from enum import Enum
 from importlib.util import find_spec, resolve_name
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
+import freetype
 import psutil
 import pyglet
 import pytest
@@ -262,7 +264,7 @@ with lazy_imports():
     import genesis as gs
 
     from .utils.assets import (
-        get_hf_dataset,
+        get_hf_snapshots,
         get_snapshots_digest,
         get_snapshots_revision,
         mark_snapshots_pending,
@@ -1085,6 +1087,30 @@ def use_deterministic_algorithms(request):
     return use_deterministic_algorithms
 
 
+class MonochromeFace(freetype.Face):
+    """A font face loading each glyph without shades of gray nor hinting, which vary with the version of FreeType."""
+
+    def load_char(self, char):
+        super().load_char(
+            char,
+            freetype.FT_LOAD_RENDER
+            | freetype.FT_LOAD_MONOCHROME
+            | freetype.FT_LOAD_NO_HINTING
+            | freetype.FT_LOAD_NO_AUTOHINT,
+        )
+
+    @property
+    def glyph(self):
+        # Unpack the bitmap from 1 bit per pixel to the 8 bits per pixel of the default rendering mode
+        glyph = super().glyph
+        bitmap = glyph.bitmap
+        rows = np.unpackbits(np.array(bitmap.buffer, dtype=np.uint8)).reshape((bitmap.rows, 8 * bitmap.pitch))
+        bitmap_gray = SimpleNamespace(buffer=255 * rows[:, : bitmap.width], rows=bitmap.rows, width=bitmap.width)
+        return SimpleNamespace(
+            bitmap=bitmap_gray, bitmap_left=glyph.bitmap_left, bitmap_top=glyph.bitmap_top, advance=glyph.advance
+        )
+
+
 @pytest.fixture(scope="function", autouse=True)
 def initialize_genesis(
     request, monkeypatch, tmp_path, backend, precision, performance_mode, debug, cache, use_deterministic_algorithms
@@ -1125,6 +1151,12 @@ def initialize_genesis(
     monkeypatch.setattr(
         "genesis.utils.video_encoder.H264_CODEC_CANDIDATES", ("libx264", *[c for c in codecs if c != "libx264"])
     )
+
+    # Draw the same image on every platform. Each driver picks its own sample positions within a pixel, so multisampling
+    # makes the pixels on edges differ, and Apple's software renderer rescales a multisampled window differently.
+    monkeypatch.setattr("genesis.vis.rasterizer.renderer.MAX_CAMERA_SAMPLES", 0)
+    monkeypatch.setattr("genesis.vis.rasterizer.viewer.VIEWER_SAMPLES", (0,))
+    monkeypatch.setattr("genesis.vis.rasterizer.font.freetype.Face", MonochromeFace)
 
     try:
         # Skip if requested backend is not available
@@ -1316,7 +1348,7 @@ def record_snapshots_digest(request, pattern):
     """
     tests_dir = Path(__file__).parent
     if any(fnmatch.fnmatchcase(path, pattern) for path in get_snapshots_revision()):
-        get_hf_dataset(pattern=pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=pattern, local_dir=tests_dir)
         pattern_digest = get_snapshots_digest(pattern)
     else:
         pattern_digest = {}
@@ -1345,7 +1377,7 @@ def png_snapshot(request, snapshot):
             assert path.is_file()
             path.unlink()
     else:
-        get_hf_dataset(pattern=snapshot_lock_pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=snapshot_lock_pattern, local_dir=tests_dir)
         # The image goes into a directory of its own per test, inside the one given by '--failure-artifacts-dir'. Its
         # name is shortened to keep the path within the length limit of Windows, and the digest of the full test id
         # keeps the tests sharing that prefix apart.
@@ -1380,7 +1412,7 @@ def load_trajectory_snapshot(request):
     if must_update_snapshot:
         record_snapshots_digest(request, snapshot_lock_pattern)
     else:
-        get_hf_dataset(pattern=snapshot_lock_pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=snapshot_lock_pattern, local_dir=tests_dir)
 
     def load(scene, n_envs, n_steps, show_viewer):
         if must_update_snapshot:
@@ -1393,3 +1425,32 @@ def load_trajectory_snapshot(request):
         return gs.Scene.load_trajectory(path, show_viewer=show_viewer)
 
     return load
+
+
+@pytest.fixture
+def plugin_registries():
+    """Restore every plugin registry after a test declaring custom plugins, so they stay its own."""
+    from genesis.engine.couplers.base_coupler import COUPLERS_MAP
+    from genesis.engine.render_context import SCOPED_RENDER_CONTEXTS_MAP
+    from genesis.engine.sensors.sensor_manager import SensorManager
+    from genesis.engine.solvers.base_solver import SOLVERS_MAP
+    from genesis.options.entities import ENTITY_SPECS_MAP
+    from genesis.recorders.recorder_manager import RecorderManager
+    from genesis.vis.base_renderer import RENDERERS_MAP
+    from genesis.vis.viewer_plugins import VIEWER_PLUGINS_MAP
+
+    registries = (
+        SOLVERS_MAP,
+        COUPLERS_MAP,
+        ENTITY_SPECS_MAP,
+        RENDERERS_MAP,
+        VIEWER_PLUGINS_MAP,
+        RecorderManager.RECORDER_TYPES_MAP,
+        SCOPED_RENDER_CONTEXTS_MAP,
+        SensorManager.SENSOR_TYPES_MAP,
+    )
+    snapshots = [dict(registry) for registry in registries]
+    yield
+    for registry, snapshot in zip(registries, snapshots):
+        registry.clear()
+        registry.update(snapshot)

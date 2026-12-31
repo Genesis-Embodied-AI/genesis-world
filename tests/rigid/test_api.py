@@ -1509,7 +1509,9 @@ def test_axis_aligned_bounding_boxes(n_envs, coupler_options, enable_collision, 
     else:
         assert all_aabbs.ndim == 3
     assert all_aabbs.shape[-3:] == (len(aabbs), 2, 3)
-    assert_allclose(aabbs[:4], all_aabbs.swapaxes(-3, 0)[:4], atol=gs.EPS)
+    # The box of the plane spans the whole plane along its tangent directions, beyond what is drawn
+    assert_allclose(aabbs[0][..., 2], all_aabbs.swapaxes(-3, 0)[0, ..., 2], atol=gs.EPS)
+    assert_allclose(aabbs[1:4], all_aabbs.swapaxes(-3, 0)[1:4], atol=gs.EPS)
     with pytest.raises(AssertionError):
         assert_allclose(aabbs[4:], all_aabbs.swapaxes(-3, 0)[4:], atol=gs.EPS)
 
@@ -1532,8 +1534,10 @@ def test_axis_aligned_bounding_boxes(n_envs, coupler_options, enable_collision, 
     assert_allclose(sphere_aabb_min, (-0.55, -0.05, 0.0), atol=1e-3)
     assert_allclose(sphere_aabb_max, (-0.45, 0.05, 0.1), atol=1e-3)
 
+    robot_vverts = robot.get_vverts()
     robot_vaabb = robot.get_vAABB()
-    assert_allclose(robot_vaabb, robot_aabb, atol=1e-3)
+    assert_allclose(robot_vaabb[..., 0, :], robot_vverts.min(dim=-2).values, atol=1e-3)
+    assert_allclose(robot_vaabb[..., 1, :], robot_vverts.max(dim=-2).values, atol=1e-3)
 
     # The boxes of the solver follow the geoms of a falling body after a step, whatever the coupler and the collisions
     scene.step()

@@ -9,7 +9,6 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required("sparse")
@@ -72,10 +71,11 @@ def test_frictionloss_advanced(show_viewer, tol):
         show_FPS=False,
     )
     scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="SO101/*")
     robot = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/SO101/so101_new_calib.xml",
+            file="urdf/SO101/so101_new_calib.xml",
+            # The spot where the box lands depends on which of the equally accurate simplifications decimation picks
+            decimate=False,
         ),
     )
     box = scene.add_entity(
@@ -123,9 +123,9 @@ def test_frictionloss_advanced(show_viewer, tol):
         (gs.cpu, "elliptic", 0.25, 2, gs.constraint_solver.Newton, 1.0, False),
         pytest.param(gs.cpu, "elliptic", 0.25, 3, gs.constraint_solver.CG, 1.0, False, marks=pytest.mark.required),
         # Three floating boxes: the longer friction chain that both mechanisms must hold. At 18 DOF the chain turns
-        # contact islands on and, past the 16 DOF cooperative threshold on GPU, engages the decomposed solver arm; the
-        # elliptic configurations without islands are covered by test_elliptic_cone_coulomb_isotropy. CG takes the
-        # lightly loaded configurations, and the mesh configurations at small scale cover scale and mesh contacts.
+        # contact islands on; the elliptic configurations without islands are covered by
+        # test_elliptic_cone_coulomb_isotropy. CG takes the lightly loaded configurations, and the mesh configurations
+        # at small scale cover scale and mesh contacts.
         pytest.param(gs.cpu, "elliptic", 2.0, 3, gs.constraint_solver.Newton, 1.0, False, marks=pytest.mark.required),
         (gs.cpu, "elliptic", 0.5, 3, gs.constraint_solver.Newton, 0.04, True),
         (gs.gpu, "elliptic", 2.0, 3, gs.constraint_solver.Newton, 1.0, False),
@@ -211,13 +211,12 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
     contacts_link_a = torch.arange(n_boxes, device=gs.device).repeat_interleave(4)
     scene.build()
 
-    # On GPU the cooperative decomposed arm engages from 16 DOFs (3 boxes) in performance mode, at any size otherwise.
+    # On GPU the cooperative decomposed arm engages from two boxes on, as long as the envs do not saturate the GPU.
     # prefer_decomposed_solver is pinned by the test infra (1 on GPU, 0 on CPU).
     rigid_solver = scene.rigid_solver
     if gs.backend != gs.cpu:
-        is_cooperative = gs.use_ndarray or 6 * n_boxes >= 16
-        assert rigid_solver.rigid_config.enable_cooperative_constraint_kernels == is_cooperative
-        assert rigid_solver.rigid_config.prefer_decomposed_solver == is_cooperative
+        assert rigid_solver.rigid_config.enable_cooperative_constraint_kernels
+        assert rigid_solver.rigid_config.prefer_decomposed_solver == 1
 
     # Force needed to hold the floating boxes static without slipping
     # Native floats: the equilibrium below solves for the rest penetrations with scipy, which needs its residual to
@@ -884,8 +883,10 @@ def test_elliptic_cone_push_isotropy(is_box_mesh, scale, precision, show_viewer,
     # solve does with it, and holding roll and pitch would keep the stance flat however the contacts load it, which is
     # what the manifold below is there to check.
     pusher.control_dofs_position(push_end[:, :2], dofs_idx_local=[0, 1])
-    # The pillar is held at its env's own yaw, so every env simulates one rigidly rotated copy of the same scene.
-    pusher.control_dofs_position(yaw_euler[:, 2:], dofs_idx_local=[5])
+    # The pillar is held at its env's own yaw, so every env simulates one rigidly rotated copy of the same scene. Roll
+    # and pitch have no gain: their targets only complete the orientation, which Euler angles do not split alike in
+    # every env once the pillar tilts.
+    pusher.control_dofs_position(yaw_euler, dofs_idx_local=[3, 4, 5])
     # Every quantity is compared at every step rather than only the settled pose: a difference that appears once is
     # amplified by the steps that follow, so the end state cannot say which quantity broke first.
     box_quat_inv = gu.inv_quat(box_quat)

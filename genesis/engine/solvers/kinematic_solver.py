@@ -161,7 +161,7 @@ def _fill_base_link_geom_offsets(offset_pos, offset_quat, entity, geoms, ranges)
         )
 
 
-class KinematicSolver(Solver):
+class KinematicSolver(Solver[KinematicOptions]):
     """
     Base solver for articulated kinematic entities (FK, rendering, state get/set).
 
@@ -238,8 +238,8 @@ class KinematicSolver(Solver):
                     break
             else:
                 gs.raise_exception(f"{type(self).__name__} simulates no entity described by {type(desc).__name__}.")
-        self._has_heterogeneous_entities |= bool(desc.variants)
         entity = entity_cls(self._sim.scene, self, idx, desc)
+        self._has_heterogeneous_entities |= bool(desc.variants)
         self._entities.append(entity)
         self._links.extend(entity.links)
         self._joints.extend(entity.joints)
@@ -419,7 +419,7 @@ class KinematicSolver(Solver):
         else:
             kinematics_fn, velocity_fn = kernel_forward_kinematics, kernel_forward_velocity
         kinematics_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
-        velocity_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+        velocity_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
     def _build_config(self):
         # Static config with all physics disabled
@@ -652,6 +652,7 @@ class KinematicSolver(Solver):
             joints_sol_params = self._sanitize_joint_sol_params(joints_sol_params)
 
             kernel_init_joint_fields(
+                np.array([joint.link.idx for joint in joints], dtype=gs.np_int),
                 np.array([joint.q_start for joint in joints], dtype=gs.np_int),
                 np.array([joint.dof_start for joint in joints], dtype=gs.np_int),
                 np.array([joint.dof_end for joint in joints], dtype=gs.np_int),
@@ -803,10 +804,10 @@ class KinematicSolver(Solver):
     # -------------------------------- simulation no-ops ----------------------------------
     # ------------------------------------------------------------------------------------
 
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int):
         pass
 
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         self.changelog.refresh(self.dyn_state.links.pos)
 
     @property
@@ -1005,11 +1006,11 @@ class KinematicSolver(Solver):
         return quat[0] if self.n_envs == 0 else quat
 
     def get_joints_anchor_pos(self, joints_idx=None, envs_idx=None, *, copy: bool | None = True):
-        xanchor = qd_to_torch(self.dyn_state.joints.xanchor, envs_idx, joints_idx, transpose=True, copy=copy)
+        xanchor = self._read_data(self.dyn_state.joints.xanchor, envs_idx, joints_idx, copy=copy)
         return xanchor[0] if self.n_envs == 0 else xanchor
 
     def get_joints_anchor_axis(self, joints_idx=None, envs_idx=None, *, copy: bool | None = True):
-        xaxis = qd_to_torch(self.dyn_state.joints.xaxis, envs_idx, joints_idx, transpose=True, copy=copy)
+        xaxis = self._read_data(self.dyn_state.joints.xaxis, envs_idx, joints_idx, copy=copy)
         return xaxis[0] if self.n_envs == 0 else xaxis
 
     def get_vgeoms_pos(self, vgeoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):

@@ -1,6 +1,8 @@
 import os
+import threading
 import xml.etree.ElementTree as ET
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +21,14 @@ from genesis.ext import urdfpy
 from . import geom as gu
 from . import mesh as mu
 from . import urdf as uu
-from .misc import get_assets_dir, redirect_libc_stderr, unique_rows
+from .assets import get_asset_path, resolve_asset_path
+from .misc import redirect_libc_stderr, unique_rows
 
 
 MIN_TIMECONST = np.finfo(np.double).eps
+
+# Stack of the thread loading a model in MuJoCo, in bytes
+MUJOCO_STACK_SIZE = 64 * 1024**2
 
 
 def get_model_name(file_path):
@@ -56,7 +62,7 @@ def get_model_name(file_path):
         # Inline XML content parses directly; a file path does not and falls back to reading from disk.
         root = ET.fromstring(file_path)
     except ET.ParseError:
-        root = ET.parse(os.path.join(get_assets_dir(), file_path)).getroot()
+        root = ET.parse(get_asset_path(file_path)).getroot()
     if root.tag == "mujoco":
         return root.attrib.get("model")
     return None
@@ -79,10 +85,10 @@ def build_model(
             mjcf = ET.SubElement(root, "mujoco")
         else:
             # Make sure that it is pointing to a valid XML content (either file path or string)
-            path = os.path.join(get_assets_dir(), xml)
+            path = resolve_asset_path(xml)
             is_valid_path = False
             try:
-                if os.path.exists(path):
+                if path is not None:
                     xml = ET.parse(path)
                     is_valid_path = True
                 else:
@@ -203,7 +209,15 @@ def build_model(
         with open(os.devnull, "w") as stderr, redirect_libc_stderr(stderr):
             # Parse updated URDF file as a string
             data = ET.tostring(root, encoding="utf8")
-            mj = mujoco.MjModel.from_xml_string(data)
+
+            # MuJoCo recurses once per level of nested bodies, which overflows the default stack of the main thread on
+            # Windows and kills the process. A thread of its own gets a stack holding the deepest XML MuJoCo accepts.
+            default_stack_size = threading.stack_size(MUJOCO_STACK_SIZE)
+            try:
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    mj = executor.submit(mujoco.MjModel.from_xml_string, data).result()
+            finally:
+                threading.stack_size(default_stack_size)
 
             # Special treatment for URDF
             if is_urdf_file:
@@ -477,7 +491,11 @@ def parse_link(mj, i_l, scale):
                 gainprm = mj.actuator_gainprm[i_a]
                 biasprm = mj.actuator_biasprm[i_a]
                 j_info["dofs_act_gain"] = np.full((n_dofs,), float(gear * gainprm[0] * scale**3), dtype=gs.np_float)
-                j_info["dofs_act_bias"] = np.tile(gear * biasprm[:3] * scale**3, (n_dofs, 1)).astype(gs.np_float)
+                bias = gear * biasprm[:3]
+                if mj.actuator_trntype[i_a] == mujoco.mjtTrn.mjTRN_JOINT:
+                    # The actuator sees the joint position and velocity multiplied by the gear
+                    bias[1:] *= gear
+                j_info["dofs_act_bias"] = np.tile(bias * scale**3, (n_dofs, 1)).astype(gs.np_float)
 
             if mj.actuator_ctrllimited[i_a] and biastype == mujoco.mjtBias.mjBIAS_NONE:
                 # A negative gear swaps the bounds.

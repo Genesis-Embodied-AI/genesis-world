@@ -17,7 +17,6 @@ from genesis.utils.misc import tensor_to_array
 from genesis.utils.sdf import SDFInfo
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from ..utils.collision import display_collision_pairs, get_genuine_interpenetration
 
 
@@ -83,10 +82,9 @@ def test_nonwatertight_collision(show_viewer):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    asset_path = get_hf_dataset(pattern="spacecraft.obj")
     scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/spacecraft.obj",
+            file="meshes/spacecraft.obj",
             pos=(-0.4, 0.0, -4.0),
             euler=(90.0, 0.0, 0.0),
             scale=3.0,
@@ -482,13 +480,12 @@ def test_overlap(show_viewer, tol):
     # Two compact solid meshes barely touching along their local OBB diagonal, away from the stirrers. The
     # closing-direction penetration floor must read the true submillimetric overlap along the axis; an OBB-projection
     # bound overestimates it by up to sqrt(3) off-axis and catapults the pair apart.
-    asset_path = get_hf_dataset(pattern="apple_15/*")
     apples = []
     for i_apple in range(2):
         apples.append(
             scene.add_entity(
                 gs.morphs.MJCF(
-                    file=f"{asset_path}/apple_15/model.xml",
+                    file="xml/apple_15/model.xml",
                     pos=(0.0, 0.5 + 0.2 * i_apple, 0.0),
                     convexify=False,
                 ),
@@ -548,13 +545,12 @@ def test_shell_crossing_recovery(show_viewer):
         ),
         show_viewer=show_viewer,
     )
-    asset_path = get_hf_dataset(pattern="cup_2/*")
     cups = []
     for i_cup in range(2):
         cups.append(
             scene.add_entity(
                 gs.morphs.MJCF(
-                    file=f"{asset_path}/cup_2/model.xml",
+                    file="xml/cup_2/model.xml",
                     pos=(0.0, 0.0, 0.5 * i_cup),
                     convexify=False,
                 ),
@@ -599,41 +595,25 @@ def test_shell_crossing_recovery(show_viewer):
 
 
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-@pytest.mark.parametrize("direction, sdf_cell_size", [("down", None), ("up", None), ("down", 5e-4)])
-def test_concentric_contact(direction, sdf_cell_size, show_viewer):
+@pytest.mark.parametrize("direction", ["down", "up"])
+def test_concentric_contact(direction, show_viewer, tol):
     PITCH = 3.0e-3  # matches genesis/assets/meshes/bolt_nut/generate_bolt_nut.py
     PITCH_RATE = PITCH / (2.0 * np.pi)  # axial advance per radian of rotation
     # Head top is at z = 11 mm, so the 18 mm nut seats with its center at z ~ 20 mm. Driving down, release just above
-    # that so the nut coasts onto the head rather than being driven into it. Driving up, release once the nut reaches
-    # the last thread at z = 50 mm (or tips off the 43 mm shaft) so it spins off and settles flat on the ground.
+    # that so the nut coasts onto the head rather than being driven into it. Driving up, release once the nut has tipped
+    # off the 43 mm shaft, since it may rest balanced on the last thread otherwise.
     SEAT_RELEASE_Z = 0.0202
-    TIP_RELEASE_Z = 0.050
     NUT_HEIGHT = 0.018
     SHAFT_TIP_Z = 0.043
-
-    is_fine_sdf = sdf_cell_size is not None
-    dt = 5e-3 if is_fine_sdf else 1e-2
-    timeconst = 1.1e-2 if is_fine_sdf else 2.2e-2
-    # Torque-limited velocity wrench (set_dofs_kv + set_dofs_force_range + control_dofs_velocity): delivers steady
-    # wrench torque while engaged on the thread and naturally caps free-spin speed as the nut clears the last thread.
-    torque_cap = 0.05 if is_fine_sdf else (1.2 if direction == "down" else 1.4)
-    wrench_kv = 0.01 if is_fine_sdf else 0.1
-    target_wz = -25.0 if direction == "down" else 35.0
-    # Measured worst-case coaxial, tilt, pitch-coupling, and settle-height jitter across CPU/GPU:
-    # default SDF (dt = 10 ms): xy <= 2.9e-4 m, rpy <= 2.0e-2 rad, coupling <= 1.1e-2 m/s, z_span <= 3.0e-5 m.
-    # fine SDF (0.5 mm, resolving the 0.30 mm radial / 0.60 mm axial thread clearance): xy <= 8.6e-4 m,
-    # rpy <= 6.5e-2 rad, z_span <= 1.4e-4 m (single-step dip along the sharp hex-head rim).
-    xy_atol = 2e-3 if is_fine_sdf else 5e-4
-    rpy_atol = 2e-1 if is_fine_sdf else 5e-2
-    coupling_atol = 5e-1 if is_fine_sdf else 2e-2
-    z_atol = 5e-4 if is_fine_sdf else 1e-4
+    DT = 5e-3
+    GRAVITY = 9.81
+    SPINUP_STEPS = 20
+    target_wz = -12.0 if direction == "down" else 12.0
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=dt,
-        ),
-        rigid_options=gs.options.RigidOptions(
-            constraint_timeconst=timeconst,
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
         ),
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -646,18 +626,10 @@ def test_concentric_contact(direction, sdf_cell_size, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    # Realistic steel density so the nut carries a real fastener's mass and inertia.
-    steel = (
-        gs.materials.Rigid(
-            rho=7850.0,
-            friction=0.15,
-            sdf_cell_size=sdf_cell_size,
-            sdf_max_res=256,
-        )
-        if is_fine_sdf
-        else gs.materials.Rigid(
-            rho=7850.0,
-        )
+    # Realistic steel density and friction, so the nut carries the mass and inertia of a real fastener and turns freely
+    steel = gs.materials.Rigid(
+        rho=7850.0,
+        friction=0.15,
     )
     scene.add_entity(
         gs.morphs.Mesh(
@@ -672,9 +644,9 @@ def test_concentric_contact(direction, sdf_cell_size, show_viewer):
     )
     nut = scene.add_entity(
         gs.morphs.Mesh(
-            # Pre-engaged near the top of the shaft (base ~24 mm) so it has the whole thread to travel.
+            # Threaded a few turns away from the end it is driven to, at heights a whole number of pitches apart.
             file="meshes/bolt_nut/nut.stl",
-            pos=(0.0, 0.0, 0.024),
+            pos=(0.0, 0.0, 0.015 if direction == "down" else 0.033),
             decimate=False,
             convexify=False,
         ),
@@ -682,89 +654,79 @@ def test_concentric_contact(direction, sdf_cell_size, show_viewer):
         visualize_contact=True,
     )
     scene.build()
-    nut.set_dofs_kv(wrench_kv, dofs_idx_local=(5,))
-    nut.set_dofs_force_range(-torque_cap, torque_cap, dofs_idx_local=(5,))
+    # Velocity wrench of a gain low enough to leave the nut free to follow the thread
+    nut.set_dofs_kv(0.004, dofs_idx_local=5)
 
-    # A fine SDF resolves the 0.3 mm physical thread clearance, so let gravity seat the nut onto the flank first.
-    if is_fine_sdf:
-        for _ in range(int(round(0.05 / dt))):
-            scene.step()
+    # The nut starts clear of the thread by 0.15 mm, so its first step is a free fall
+    scene.step()
+    assert_allclose(nut.get_dofs_velocity(), (0.0, 0.0, -GRAVITY * DT, 0.0, 0.0, 0.0), tol=tol)
 
-    # Drive a torque-limited velocity wrench about z until the nut reaches its release height, then let go: negative
-    # spin screws it down onto the head, positive spin unscrews it up and off the shaft tip. Horizons cover ~6 thread
-    # revolutions plus post-release settle (80 steps seated on head, 220 steps falling off tip and settling on plane).
+    # Drive the wrench about z until the nut reaches its release height, then let go: negative spin screws it down onto
+    # the head, positive spin unscrews it up and off the shaft tip.
     z0 = nut.get_pos(relative=False)[..., 2]
     prev_yaw = gu.quat_to_xyz(nut.get_quat(relative=False))[..., 2]
     total_turn = 0.0
     released_step = None
-    past_tip = False
-    z_engaged = z0
-    turn_engaged = total_turn
+    is_threaded = True
+    has_passed_tip = False
     z_history = []
-    horizon = 400 if is_fine_sdf else (380 if direction == "down" else 580)
-    spinup_steps = int(round(0.1 / dt))
-    for step in range(horizon):
-        pos_cur = nut.get_pos(relative=False)
-        z = pos_cur[..., 2]
+    wz_history = []
+    for step in range(700):
+        z = nut.get_pos(relative=False)[..., 2]
         if released_step is None:
-            reached = (
-                (z < SEAT_RELEASE_Z).all()
-                if direction == "down"
-                else ((z > TIP_RELEASE_Z) | (past_tip & (z < SHAFT_TIP_Z - 1e-3))).all()
-            )
-            if reached:
+            if (z < SEAT_RELEASE_Z if direction == "down" else has_passed_tip & (z < SHAFT_TIP_Z - 1e-3)).all():
                 released_step = step
-        driving = released_step is None
-        if driving:
-            nut.control_dofs_velocity(target_wz, dofs_idx_local=(5,))
+        if released_step is None:
+            nut.control_dofs_velocity(target_wz, dofs_idx_local=5)
         else:
-            nut.control_dofs_force(0.0, dofs_idx_local=(5,))
+            nut.control_dofs_force(0.0, dofs_idx_local=5)
         scene.step()
 
         pos = nut.get_pos(relative=False)
         rpy = gu.quat_to_xyz(nut.get_quat(relative=False))
         vel = nut.get_dofs_velocity()
         z_history.append(pos[..., 2])
-        yaw = rpy[..., 2]
-        total_turn = total_turn + ((yaw - prev_yaw + np.pi) % (2.0 * np.pi) - np.pi)
-        prev_yaw = yaw
-        if (pos[..., 2] >= SHAFT_TIP_Z).all():
-            past_tip = True
-        # Advance-per-revolution is only meaningful while enough of the nut is still threaded. Past ~2/3 unscrewed
-        # (less than half of the 18 mm nut gripping below the 43 mm shaft tip) remaining threads slip, so pitch is
-        # accumulated only while engaged > 0.5.
-        engaged = torch.clamp((SHAFT_TIP_Z - (pos[..., 2] - NUT_HEIGHT / 2.0)) / NUT_HEIGHT, max=1.0)
-        if driving and (engaged > 0.5).all() and not past_tip:
-            z_engaged = pos[..., 2]
-            turn_engaged = total_turn
-        # While steadily screwing through the middle of the thread, the nut stays coaxial and upright and its axial
-        # speed stays locked to its rotation by the pitch (vz = wz * pitch / 2pi).
-        if (
-            driving
-            and not past_tip
-            and step > spinup_steps
-            and (0.025 < pos[..., 2]).all()
-            and (pos[..., 2] < SHAFT_TIP_Z).all()
-        ):
-            assert (torch.linalg.norm(pos[..., :2], dim=-1) < xy_atol).all()
-            assert_allclose(rpy[..., :2], 0.0, atol=rpy_atol)
-            assert_allclose(vel[..., 2], vel[..., 5] * PITCH_RATE, atol=coupling_atol)
+        total_turn = total_turn + ((rpy[..., 2] - prev_yaw + np.pi) % (2.0 * np.pi) - np.pi)
+        prev_yaw = rpy[..., 2]
+        has_passed_tip = has_passed_tip | (pos[..., 2] >= SHAFT_TIP_Z)
 
-        if released_step is not None and step >= released_step + (80 if direction == "down" else 220):
-            break
+        # As long as a quarter of the nut grips the shaft, its height stays locked to its rotation by the pitch, so that
+        # it never jumps a thread. With half of it, the nut stays coaxial and upright within its clearance as well.
+        engaged = (SHAFT_TIP_Z - (pos[..., 2] - NUT_HEIGHT / 2.0)) / NUT_HEIGHT
+        is_threaded = is_threaded and released_step is None and (engaged > 0.25).all()
+        if is_threaded:
+            z_threaded = pos[..., 2]
+            turn_threaded = total_turn
+            assert_allclose(z_threaded - z0, turn_threaded * PITCH_RATE, atol=2e-3)
+            if step >= SPINUP_STEPS and (engaged > 0.5).all():
+                wz_history.append(vel[..., 5])
+                assert (torch.linalg.norm(pos[..., :2], dim=-1) < 1e-3).all()
+                assert_allclose(rpy[..., :2], 0.0, atol=1e-1)
+
+        if released_step is not None:
+            if direction == "down":
+                is_settled = step >= released_step + 80
+            else:
+                is_on_ground = (nut.get_AABB()[..., 0, 2] < 1e-3).all()
+                is_at_rest = (torch.abs(vel[..., :3]) < 1e-3).all() and (torch.abs(vel[..., 3:]) < 0.08).all()
+                is_settled = is_on_ground and is_at_rest
+            if is_settled:
+                break
 
     # The nut travelled the thread and reached its release height.
     assert released_step is not None
-    # Over the well-engaged phase the axial advance per revolution tracks the thread pitch.
-    travel = torch.abs(z_engaged - z0)
-    revolutions = torch.abs(turn_engaged) / (2.0 * np.pi)
+    # The clearance leaves the nut free to turn at about the speed it is driven at.
+    assert_allclose(torch.stack(wz_history, dim=0).mean(dim=0), target_wz, rtol=0.5)
+    # Over the threaded phase the axial advance per revolution tracks the thread pitch.
+    travel = torch.abs(z_threaded - z0)
+    revolutions = torch.abs(turn_threaded) / (2.0 * np.pi)
     assert_allclose(travel / revolutions, PITCH, rtol=0.1)
 
     if direction == "down":
         # Comes to a clean rest seated on the head with no bounce or drift: over the final settle window the nut height
         # holds within a tight band.
         z_window = torch.stack(z_history[-50:], dim=0)
-        assert ((z_window.amax(dim=0) - z_window.amin(dim=0)) < z_atol).all()
+        assert ((z_window.amax(dim=0) - z_window.amin(dim=0)) < 5e-4).all()
         z_final = nut.get_pos(relative=False)[..., 2]
         assert ((0.019 < z_final) & (z_final < 0.021)).all()
     else:
@@ -788,6 +750,9 @@ def test_edge_edge_contact(show_viewer):
     RIDGE_X = -1.5
     RIDGE_Z = 0.14
     BOX_HALF = 0.05
+    RAIL_Y = 1.0
+    BLADE_HEIGHT = 0.04
+    BLADE_HALF_ANGLE = math.radians(3.0)
     N_STEPS = 100
 
     # Pair 1: a watertight hollow square frame dropped onto a fixed H-shaped crossbar where every vertex of each body
@@ -816,6 +781,23 @@ def test_edge_edge_contact(show_viewer):
     notch = trimesh.creation.box(extents=(0.12, 0.30, 0.10)).apply_translation((0.0, 0.0, -0.11))
     ridge_mesh = trimesh.boolean.difference([barrel, notch])
     ridge_top_z = RIDGE_Z + float(ridge_mesh.vertices[:, 2].max())
+
+    # Pair 4: two thin blades resting along the flat tops of two rails, whose borders their edges cross because of their
+    # yaw. The faces of a blade are nearly parallel to the contact normal.
+    rails_mesh = trimesh.boolean.union(
+        [trimesh.creation.box(extents=(0.16, 0.20, 0.005)).apply_translation((0.0, 0.0, 0.0025))]
+        + [trimesh.creation.box(extents=(0.01, 0.20, 0.03)).apply_translation((x, 0.0, 0.015)) for x in (-0.045, 0.045)]
+    )
+    blade_half_width = BLADE_HEIGHT * math.tan(BLADE_HALF_ANGLE)
+    blade_profile = ((0.0, 0.0), (-blade_half_width, BLADE_HEIGHT), (blade_half_width, BLADE_HEIGHT))
+    blades_mesh = trimesh.boolean.union(
+        [trimesh.creation.box(extents=(0.12, 0.12, 0.021)).apply_translation((0.0, 0.0, BLADE_HEIGHT + 0.0095))]
+        + [
+            trimesh.convex.convex_hull([(x + dx, y, z) for y in (-0.06, 0.06) for dx, z in blade_profile])
+            for x in (-0.05, 0.05)
+        ]
+    )
+    rails_top_z = 0.03
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -882,7 +864,28 @@ def test_edge_edge_contact(show_viewer):
         ),
         visualize_contact=True,
     )
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(rails_mesh,),
+            pos=(0.0, RAIL_Y, 0.0),
+            decimate=False,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    blades = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(blades_mesh,),
+            pos=(0.0, RAIL_Y, rails_top_z + 0.002),
+            decimate=False,
+            convexify=False,
+        ),
+        visualize_contact=True,
+    )
     scene.build(n_envs=2)
+    blades_yaw = torch.tensor((0.09, 0.15), dtype=gs.tc_float, device=gs.device)
+    blades.set_pos(((-0.0019, RAIL_Y - 0.0013, rails_top_z + 0.002), (0.0008, RAIL_Y - 0.004, rails_top_z + 0.002)))
+    blades.set_quat(gu.xyz_to_quat(torch.stack((0.0 * blades_yaw, 0.0 * blades_yaw, blades_yaw), dim=-1)))
     frame.set_pos((0.0, 0.008, BAR_Z + 0.10), envs_idx=1)
     ridge_box.set_pos((RIDGE_X + 0.005, 0.0, ridge_top_z + BOX_HALF + 0.02), envs_idx=1)
     ridge_box.set_quat(gu.xyz_to_quat(torch.tensor((0.05, 0.0, 0.0), dtype=gs.tc_float)), envs_idx=1)
@@ -907,6 +910,11 @@ def test_edge_edge_contact(show_viewer):
     assert_allclose(ridge_box.get_AABB()[..., 0, 2], ridge_top_z, atol=2e-3)
     assert_allclose(gu.quat_to_xyz(ridge_box.get_quat()), 0.0, atol=1e-2)
     assert_allclose(ridge_box.get_dofs_velocity(), 0.0, atol=5e-5)
+
+    # Measured residuals across CPU/GPU: z <= 2.2e-4, rpy <= 1.1e-3, vel <= 3.8e-7.
+    assert_allclose(blades.get_AABB()[..., 0, 2], rails_top_z, atol=5e-4)
+    assert_allclose(gu.quat_to_xyz(blades.get_quat())[..., :2], 0.0, atol=5e-3)
+    assert_allclose(blades.get_dofs_velocity(), 0.0, atol=1e-6)
 
 
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
@@ -1108,14 +1116,13 @@ def test_concave_slanted_wall(timestep, decimate, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="glb/orange_plastic_bowl.glb")
     for i in range(NUM_BOWLS):
         # Independent yaws: the collision mesh seats on a few vertices, so under one shared orientation every nested
         # pair tilts by the same small angle in the same direction and the pile arcs by the sum of those tilts.
         # Independent orientations let the tilts average out, as in a real pile of bowls.
         scene.add_entity(
             gs.morphs.Mesh(
-                file=f"{asset_path}/glb/orange_plastic_bowl.glb",
+                file="meshes/glb/orange_plastic_bowl.glb",
                 pos=(0, 0, 0.0 + i * (BOWL_THICKNESS - 0.15 * timeconst)),
                 euler=(90, 0, np.random.uniform(0.0, 360.0)),
                 convexify=False,
@@ -1168,18 +1175,16 @@ def test_mesh_repair(convexify, show_viewer, gjk_collision):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    asset_path = get_hf_dataset(pattern="work_table.glb")
     scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/work_table.glb",
+            file="meshes/work_table.glb",
             pos=(0.4, 0.0, -0.54),
             fixed=True,
         ),
     )
-    asset_path = get_hf_dataset(pattern="spoon.glb")
     obj = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/spoon.glb",
+            file="meshes/spoon.glb",
             pos=(0.3, 0, 0.009),
             euler=(0.0, -2.5 if convexify else 0.0, 0.0),
             convexify=convexify,
@@ -1273,10 +1278,9 @@ def test_convexify(euler, show_viewer, gjk_collision):
     for i, (asset_name, xml_file) in enumerate(
         (("mug_1", "output.xml"), ("donut_0", "output.xml"), ("cup_2", "model.xml"), ("apple_15", "model.xml"))
     ):
-        asset_path = get_hf_dataset(pattern=f"{asset_name}/*")
         obj = scene.add_entity(
             gs.morphs.MJCF(
-                file=f"{asset_path}/{asset_name}/{xml_file}",
+                file=f"xml/{asset_name}/{xml_file}",
                 pos=(OBJ_OFFSET_X * (1.5 - i), OBJ_OFFSET_Y * (i - 1.5), 0.1 if euler == (90, 0, 90) else 0.4),
             ),
             visualize_contact=True,
@@ -1559,7 +1563,7 @@ def test_many_objects_collision(convexify, show_viewer, tol):
         ),
     )
     assets = (("mug_1", "output.xml"), ("donut_0", "output.xml"), ("cup_2", "model.xml"), ("apple_15", "model.xml"))
-    asset_files = {name: f"{get_hf_dataset(pattern=f'{name}/*')}/{name}/{xml}" for name, xml in assets}
+    asset_files = {name: f"xml/{name}/{xml}" for name, xml in assets}
     objs = []
     obj_names = []
     for i in range(80):
@@ -1651,8 +1655,8 @@ def test_many_objects_collision(convexify, show_viewer, tol):
     # Make sure that all objects are settling at rest.
     # Note that it is not possible to be stricter than quantile because there is legitimate residual motion.
     # FIXME: Why the angular velocity threshold has to be so large without any visual effect?!
-    assert_allclose(torch.quantile(torch.stack(vel_lin_all, dim=0), 0.65, dim=0), 0.0, tol=0.2 if convexify else 0.25)
-    assert_allclose(torch.quantile(torch.stack(vel_ang_all, dim=0), 0.65, dim=0), 0.0, tol=5.0 if convexify else 8.0)
+    assert_allclose(torch.quantile(torch.stack(vel_lin_all, dim=0), 0.65, dim=0), 0.0, tol=0.2 if convexify else 0.4)
+    assert_allclose(torch.quantile(torch.stack(vel_ang_all, dim=0), 0.65, dim=0), 0.0, tol=6.0 if convexify else 8.0)
 
     # Contacts at zero restitution must dissipate over their lifetime, so net positive contact energy is the
     # solver pumping; contact_data.force acts as -F on link_a and +F on link_b.

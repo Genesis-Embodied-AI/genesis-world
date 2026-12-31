@@ -3,10 +3,10 @@ import pytest
 import torch
 
 import genesis as gs
-from genesis.utils.misc import qd_to_torch, tensor_to_array
+import genesis.utils.geom as gu
+from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required
@@ -66,6 +66,7 @@ def test_position_control(show_viewer):
 
     robot.set_dofs_kp(MOTORS_KP, envs_idx=0)
     robot.set_dofs_kv(MOTORS_KD, envs_idx=0)
+    robot.set_dofs_force_range(float("-inf"), float("+inf"))
     robot.control_dofs_position(MOTORS_POS_TARGET, envs_idx=0)
     robot.control_dofs_position_velocity(MOTORS_POS_TARGET, MOTORS_VEL_TARGET, envs_idx=0)
 
@@ -79,12 +80,10 @@ def test_position_control(show_viewer):
     dofs_armature[:, 1] += tensor_to_array(MOTORS_KD * scene.sim.substep_dt)
     scene.rigid_solver.dyn_info.dofs.armature.from_numpy(dofs_armature)
 
-    force_range = qd_to_torch(scene.rigid_solver.dyn_info.dofs.force_range)
     for i in range(200):
         dofs_pos = robot.get_qpos(envs_idx=1)
         dofs_vel = robot.get_dofs_velocity(envs_idx=1)
         dofs_torque = MOTORS_KP * (MOTORS_POS_TARGET - dofs_pos) + MOTORS_KD * (MOTORS_VEL_TARGET - dofs_vel)
-        dofs_torque.clamp_(force_range[:, 1, 0], force_range[:, 1, 1])
         robot.control_dofs_force(dofs_torque, envs_idx=1)
         scene.step()
         control_force = robot.get_dofs_control_force()
@@ -96,9 +95,6 @@ def test_position_control(show_viewer):
     scene.reset()
     robot.set_dofs_kp(MOTORS_KP, envs_idx=1)
     robot.set_dofs_kv(MOTORS_KD, envs_idx=1)
-    force_range[:, 1, 0] = float("-inf")
-    force_range[:, 1, 1] = float("+inf")
-    scene.rigid_solver.dyn_info.dofs.force_range.from_numpy(tensor_to_array(force_range))
     for i in range(1000):
         # The clock of the environment being tracked, which is the one the targets are sent to.
         t = scene.get_time(envs_idx=1)
@@ -107,6 +103,113 @@ def test_position_control(show_viewer):
         robot.control_dofs_position_velocity(pos_target, vel_target, envs_idx=1)
         scene.step()
         assert_allclose(pos_target, robot.get_dofs_position(envs_idx=1), tol=1e-2)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("model_name", ["slide_and_ball_joints"])
+def test_position_control_ball_joint(xml_path, show_viewer, tol):
+    KP = 50.0
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.5, -2.5, 1.5),
+            camera_lookat=(0.5, 0.0, 1.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    robot = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    robot.set_dofs_kp(KP)
+    robot.set_dofs_kv(5.0)
+
+    # From rest, the drive of a ball joint pulls along the rotation to its target, expressed in the frame of the link,
+    # and that of the slide joint moving the same link along its own axis. A dof under force control receives its force,
+    # and leaves its angle out of the rotation the others pull along.
+    pos, target = 2.0 * torch.rand((2, 2, robot.n_dofs), dtype=gs.tc_float, device=gs.device) - 1.0
+    balls = [joint for joint in robot.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
+    robot.control_dofs_position(target)
+    for forced_dofs_idx in ([], [joint.dofs_idx_local[1] for joint in balls]):
+        target[:, forced_dofs_idx] = pos[:, forced_dofs_idx]
+        force = KP * (target - pos)
+        for joint in balls:
+            quat, quat_target = [gu.xyz_to_quat(xyz[:, joint.dofs_idx_local]) for xyz in (pos, target)]
+            quat_error = gu.transform_quat_by_quat(quat_target, gu.inv_quat(quat))
+            force[:, joint.dofs_idx_local] = KP * gu.quat_to_rotvec(quat_error)
+        if forced_dofs_idx:
+            force[:, forced_dofs_idx] = 3.0
+            robot.control_dofs_force(3.0, dofs_idx_local=forced_dofs_idx)
+        robot.set_dofs_position(pos)
+        scene.step()
+        assert_allclose(robot.get_dofs_control_force(), force, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("integrator", [gs.integrator.approximate_implicitfast, gs.integrator.implicitfast])
+@pytest.mark.parametrize("model_name", ["pendulum"])
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_drive_force_saturation(integrator, xml_path, show_viewer, tol):
+    DT = 0.01
+    ACC_MAX = 10.0
+    VEL_INIT = 1.03
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            integrator=integrator,
+            batch_dofs_info=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(3.5, -2.5, 1.5),
+            camera_lookat=(0.5, 0.0, 0.3),
+        ),
+        show_viewer=show_viewer,
+    )
+    pendulum = scene.add_entity(
+        gs.morphs.URDF(
+            file=xml_path,
+            fixed=True,
+        ),
+    )
+    # The inertia of a rod about its axis is far below the one about the other axes, so its rotation is the hardest one
+    # to stop without overshooting.
+    rod = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 1.0),
+            pos=(1.0, 0.0, 0.0),
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # The gains and the force limits are proportional to the inertia of each dof. The first environment pushes some dofs
+    # toward a target too far to leave the limit. The second one brakes every dof with a velocity gain 10 times too high
+    # for an explicit integration, from a speed requiring the maximum force over several steps.
+    for entity, pos_target in ((pendulum, [2.0]), (rod, [2.0, 0.0, 0.0, 0.0, 0.0, 2.0])):
+        inertia = entity.get_mass_mat().diagonal(dim1=-2, dim2=-1)
+        entity.set_dofs_kp(1000.0 * inertia)
+        entity.set_dofs_kv(torch.tensor([[1.0], [10.0]], dtype=gs.tc_float, device=gs.device) * inertia / DT)
+        entity.set_dofs_force_range(-ACC_MAX * inertia, ACC_MAX * inertia)
+        entity.control_dofs_position(pos_target, envs_idx=0)
+        entity.set_dofs_velocity(VEL_INIT, envs_idx=1)
+        entity.control_dofs_velocity(0.0, envs_idx=1)
+
+    pushed_dofs_idx = [pendulum.dof_start, rod.dof_start, rod.dof_start + 5]
+    for i in range(22):
+        scene.step()
+        dofs_vel = scene.rigid_solver.get_dofs_velocity()
+        assert_allclose(dofs_vel[0, pushed_dofs_idx], ACC_MAX * (i + 1) * DT, tol=tol)
+        assert (dofs_vel[1] > -tol).all()
+    assert_allclose(dofs_vel[1], 0.0, tol=tol)
+    dofs_force = scene.rigid_solver.get_dofs_control_force()
+    _, dofs_force_max = scene.rigid_solver.get_dofs_force_range()
+    assert_allclose(dofs_force[0, pushed_dofs_idx], dofs_force_max[0, pushed_dofs_idx], tol=tol)
 
 
 @pytest.mark.required
@@ -272,12 +375,11 @@ def test_drone_advanced(show_viewer):
         show_FPS=False,
     )
     plane = scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="drone_sus/*")
     drones = []
     for offset, merge_fixed_links in ((-0.3, False), (0.3, True)):
         drone = scene.add_entity(
             morph=gs.morphs.Drone(
-                file=f"{asset_path}/drone_sus/drone_sus.urdf",
+                file="urdf/drone_sus/drone_sus.urdf",
                 pos=(0.0, offset, 1.5),
                 merge_fixed_links=merge_fixed_links,
             ),

@@ -237,10 +237,10 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
     for _ in range(5):
         scene.step()
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
-    rgb_arr, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
+    rgb_arr, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
 
     assert rgb_array_to_png_bytes(rgb_arr) == png_snapshot
@@ -260,21 +260,21 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
     pink_pixel_counts = []
     for hidden in (True, False):
         contact_sensor.render_context.set_hidden(contact_sphere, hidden)
-        rgb_shown, *_ = pyrender_viewer.render_offscreen(
-            pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+        rgb_shown, *_ = viewer_window.render_offscreen(
+            viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
         )
         pink_pixel_counts.append(((PINK_LOWER <= rgb_shown) & (rgb_shown <= PINK_UPPER)).all(axis=-1).sum())
     assert pink_pixel_counts[0] < pink_pixel_counts[1]
     assert_equal(rgb_shown, rgb_arr)
     kinematic_box.set_quat((0.0, 0.0, 0.0, 1.0))
-    rgb_arr_kept, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    rgb_arr_kept, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
     assert_equal(rgb_arr_kept, rgb_arr)
     ground_box.set_pos((-0.25, 0.0, 0.3))
     for _ in range(2):
-        rgb_arr, *_ = pyrender_viewer.render_offscreen(
-            pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+        rgb_arr, *_ = viewer_window.render_offscreen(
+            viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
         )
         assert not ((PINK_LOWER <= rgb_arr) & (rgb_arr <= PINK_UPPER)).all(axis=-1).any()
         scene.step()
@@ -431,12 +431,12 @@ def test_draw_debug_frustum_and_trajectory(n_envs, renderer_type, renderer, png_
     positions = np.column_stack([0.8 * np.cos(t), 0.8 * np.sin(t), np.full_like(t, 0.5)])
     scene.draw_debug_trajectory(positions, radius=0.02, color=(1.0, 0.5, 0.0, 1.0))
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     scene.visualizer.viewer.update(auto_refresh=True, force=True)
-    rgb_arr, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    rgb_arr, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
 
     assert rgb_array_to_png_bytes(rgb_arr) == png_snapshot
@@ -829,6 +829,67 @@ def test_islands_colors_single_tree(renderer, show_viewer):
     assert qd_to_torch(scene.rigid_solver.dyn_state.links.is_hibernated)[1:].all()
     chroma_asleep = get_box_chroma()
     assert (np.abs(chroma_asleep - 1.0 / 3.0).max(axis=-1) < np.abs(chroma_awake - 1.0 / 3.0).max(axis=-1)).all()
+
+
+@pytest.mark.required
+def test_debug_particle_tracking(renderer):
+    RES = (160, 120)
+
+    if "GS_DISABLE_OFFSCREEN_MARKERS" in os.environ:
+        pytest.skip("Offscreen rendering of markers is forcibly disabled. Skipping...")
+
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.04,
+        ),
+        vis_options=gs.options.VisOptions(
+            ambient_light=(1.0, 1.0, 1.0),
+            lights=[],
+            debug=True,
+            split_envs=True,
+        ),
+        renderer=renderer,
+        show_viewer=False,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.12, 0.12, 0.12),
+            pos=(0.0, 0.0, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(
+            sampler="regular",
+        ),
+    )
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -0.8, 0.2),
+        lookat=(0.0, 0.0, 0.2),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=2)
+
+    # Both markers start on the left. In the second environment one particle moves right and the other disappears.
+    liquid.set_particles_pos(poss=[(-0.15, -0.2, 0.15), (-0.15, -0.2, 0.25)], particles_idx_local=[1, 5])
+    marker = scene.draw_debug_particles(liquid, particles_idx_local=[1, 5], radius=0.04, color=(0.0, 1.0, 0.0, 1.0))
+    before, *_ = cam.render()
+    liquid.set_particles_pos(poss=(0.15, -0.2, 0.15), particles_idx_local=1, envs_idx=1)
+    liquid.set_particles_active(actives=False, particles_idx_local=5, envs_idx=1)
+    after, *_ = cam.render()
+
+    for rgb, right in ((before, False), (after, True)):
+        green = np.isclose(rgb, (0, 255, 0), atol=3.0).all(axis=-1)
+        halves = green.reshape(2, RES[1], 2, RES[0] // 2).any(axis=(1, 3))
+        assert_equal(halves, [[True, False], [not right, right]])
+
+    scene.clear_debug_object(marker)
+    cleared, *_ = cam.render()
+    assert not np.isclose(cleared, (0, 255, 0), atol=3.0).all(axis=-1).any()
+
+    with pytest.raises(gs.GenesisException):
+        scene.draw_debug_particles(liquid, particles_idx_local=[0], radius=0.0)
+    with pytest.raises(gs.GenesisException):
+        scene.draw_debug_particles(liquid, particles_idx_local=[liquid.n_particles])
 
 
 @pytest.mark.required

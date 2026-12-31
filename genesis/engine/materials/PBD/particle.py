@@ -12,21 +12,19 @@ if TYPE_CHECKING:
 
 class Particle(Base["PBDFreeParticleEntity"]):
     """
-    Particle-based entities with no inter-particle interaction.
+    Particles that move independently of one another in the position-based dynamics (PBD) solver.
 
-    Note
-    ----
-    This creates particle-based entities that have no inter-particle interaction at all; i.e. they are only affected
-    by external forces. This is useful for creating particle-based animations. Hosted under the PBD system.
+    These particles are useful for animations. They respond to external forces and collide with the solver boundary.
 
     Parameters
     ----------
     rho : float, optional
         The rest density. Default is 1000.0.
     sampler : str, optional
-        Particle sampler. Defaults to 'pbs', which relaxes the particles to a uniform density inside the shape, at the
-        cost of a slower first sampling of each shape, cached afterwards. 'regular' places them on a grid, which leaves
-        the surface stair-stepped. 'random' draws them uniformly, which leaves local density fluctuations.
+        The default 'pbs' relaxes particles to uniform density inside the shape and caches the result after the slower
+        first sampling. 'regular' fits a grid to the bounds, which can leave stair steps on the surface.
+        'regular-min-volume' removes layers if needed to keep each cell at least one particle volume within the mesh
+        tolerance. 'random' draws points uniformly, which can cause local density fluctuations.
     """
 
     structure: ClassVar[STRUCTURE] = STRUCTURE.AMORPHOUS

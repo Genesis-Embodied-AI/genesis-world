@@ -487,11 +487,13 @@ def func_world_bsphere_lower_bound(
     radius: float,
     margin: float,
     planner_world: PlannerWorldState,
+    dyn_info: DynInfo,
 ):
     """Compute an exact 1-Lipschitz lower bound on clearance between a bounding sphere and a snapshot obstacle."""
     sd_lb = gs.qd_float(0.0)
     if planner_world.geoms_is_plane[i_gw]:
-        normal = gu.qd_transform_by_quat(gs.qd_vec3(0.0, 0.0, 1.0), planner_world.geoms_quat[i_gw, i_b])
+        i_g = planner_world.geoms_idx[i_gw]
+        normal = gu.qd_transform_by_quat(dyn_info.geoms.data[i_g][:3], planner_world.geoms_quat[i_gw, i_b])
         sd_lb = (center - planner_world.geoms_pos[i_gw, i_b]).dot(normal) - radius - margin
     else:
         lo = planner_world.geoms_aabb_min[i_gw, i_b]
@@ -609,7 +611,7 @@ def func_exact_clearance(
                 if planner_world.geoms_is_active[i_gw, i_b] and (need_depth or min_sd >= 0.0):
                     cap_l = min_sd if need_depth else min_dt * travel_l
                     lb_acc_l = qd.max(min_step, 0.25 * cap_l)
-                    sd_l_lb = func_world_bsphere_lower_bound(i_gw, i_b, center_l, r_l, margin, planner_world)
+                    sd_l_lb = func_world_bsphere_lower_bound(i_gw, i_b, center_l, r_l, margin, planner_world, dyn_info)
                     if sd_l_lb < cap_l:
                         if not need_depth and sd_l_lb >= lb_acc_l and travel_l > 1e-12:
                             min_dt = qd.min(min_dt, sd_l_lb / travel_l)
@@ -628,7 +630,7 @@ def func_exact_clearance(
                                         )
                                         r_g = planner_info.geoms.bound_radius[i_gr]
                                         sd_g_lb = func_world_bsphere_lower_bound(
-                                            i_gw, i_b, center_g, r_g, margin, planner_world
+                                            i_gw, i_b, center_g, r_g, margin, planner_world, dyn_info
                                         )
                                     if sd_g_lb < cap_g:
                                         if not need_depth and sd_g_lb >= lb_acc_g and travel_l > 1e-12:

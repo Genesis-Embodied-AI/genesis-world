@@ -23,6 +23,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
+from genesis.utils.assets import get_asset_path
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
@@ -32,7 +33,6 @@ from genesis.utils.watertighten import watertighten_mesh
 
 from ..conftest import TOL_DOUBLE
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from ..utils.collision import display_collision_pairs, get_genuine_interpenetration
 
 
@@ -137,6 +137,7 @@ def test_geom_quadrants_vs_tensor_consistency(batch_shape):
         (gu.qd_xyz_to_quat, gu.xyz_to_quat, [[3]], [[4]]),
         (gu.qd_quat_to_R, gu.quat_to_R, [[4]], [[3, 3]], gs.EPS),
         (gu.qd_quat_to_xyz, gu.quat_to_xyz, [[4]], [[3]], gs.EPS),
+        (gu.qd_quat_to_rotvec, gu.quat_to_rotvec, [[4]], [[3]]),
         (gu.qd_trans_quat_to_T, gu.trans_quat_to_T, [[3], [4]], [[4, 4]], gs.EPS),
         (gu.qd_transform_quat_by_quat, gu.transform_quat_by_quat, [[4], [4]], [[4]]),
         (gu.qd_transform_by_quat, gu.transform_by_quat, [[3], [4]], [[3]]),
@@ -191,6 +192,7 @@ def test_geom_numpy_vs_torch_consistency(batch_shape, tol):
         (gu.quat_to_R, [[4]], [[3, 3]]),
         (gu.quat_to_xyz, [[4]], [[3]]),
         (partial(gu.quat_to_xyz, rpy=True), [[4]], [[3]]),
+        (gu.quat_to_rotvec, [[4]], [[3]]),
         (partial(gu.xyz_to_quat, rpy=True), [[3]], [[4]]),
         (gu.transform_by_quat, [[3], [4]], [[3]]),
         (gu.transform_quat_by_quat, [[4], [4]], [[4]]),
@@ -666,6 +668,21 @@ def test_mesh_inertial_properties():
     sphere_far = sphere.copy()
     sphere_far.apply_translation((1000.0, 1000.0, 1000.0))
     assert_allclose(gs.Mesh.from_trimesh(sphere_far).volume, gs.Mesh.from_trimesh(sphere).volume, tol=TOL)
+
+
+@pytest.mark.required
+def test_mesh_convexify_nearly_coplanar():
+    mesh_path = get_asset_path("urdf/unitree_g1/assets/left_hand_thumb_1_link.STL")
+    mesh = gs.Mesh.from_trimesh(trimesh.load_mesh(mesh_path))
+    verts = mesh.verts
+    mesh.convexify()
+    hull = mesh.trimesh
+    assert hull.is_watertight
+
+    # Every point of the mesh lies on the inner side of every face of its convex hull
+    corners = hull.triangles[:, 0]
+    dist = verts @ hull.face_normals.T - np.sum(corners * hull.face_normals, axis=-1)
+    assert_allclose(dist.max(axis=0), 0.0, atol=5e-12, rtol=0.0)
 
 
 @pytest.mark.required
@@ -1183,7 +1200,7 @@ def test_genuine_interpenetration(show_viewer):
         convexify: [
             scene.add_entity(
                 gs.morphs.MJCF(
-                    file=f"{get_hf_dataset(pattern=f'{name}/*')}/{name}/{xml}",
+                    file=f"xml/{name}/{xml}",
                     convexify=convexify,
                 ),
             )

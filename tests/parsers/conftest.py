@@ -13,25 +13,22 @@ from ..conftest import lazy_imports
 # Imported on first use (see pytest_sessionstart in tests/conftest.py)
 with lazy_imports():
     import numpy as np
+
+    import collada
     import trimesh
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, UsdUtils
 
     import genesis as gs
     import genesis.utils.geom as gu
-    from genesis.utils.misc import get_assets_dir
+    from genesis.utils.assets import get_asset_path
     from genesis.utils.usd import UsdContext
 
     from ..utils.assertions import assert_allclose, assert_equal
-    from ..utils.assets import get_hf_dataset
 
 
 @pytest.fixture
 def mesh_path(mesh_file):
-    path = os.path.join(get_assets_dir(), mesh_file)
-    if not os.path.exists(path):
-        # Fetch the files sharing the name of the mesh, such as the material library of an OBJ
-        path = os.path.join(get_hf_dataset(pattern=f"{os.path.splitext(mesh_file)[0]}.*"), mesh_file)
-    return path
+    return get_asset_path(mesh_file)
 
 
 @pytest.fixture
@@ -773,6 +770,100 @@ def two_tori_mjcfs(asset_tmp_path):
             ET.ElementTree(mjcf).write(mjcf_path)
             mjcfs.append(str(mjcf_path))
     return tuple(mjcfs)
+
+
+@pytest.fixture(scope="session")
+def non_meter_dae_assets(asset_tmp_path):
+    """COLLADA box assets authored in non-meter units and URDF models referencing them."""
+    dae_dir = asset_tmp_path / "non_meter_dae"
+    dae_dir.mkdir(exist_ok=True)
+    # Non-geometric unit normal so recomputing face-derived normals on unit scaling is caught.
+    authored_normal = np.array([0.6, 0.0, 0.8], dtype=np.float32)
+
+    dae_paths = {}
+    # Mismatched unit name ("centimeter" with meter=0.0254) verifies the numeric factor takes precedence over the label.
+    for name, unit_name, unit_meter, is_nested in (
+        ("inch", "centimeter", 0.0254, False),
+        ("nested_cm", "centimeter", 0.01, True),
+    ):
+        doc = collada.Collada()
+        doc.assetInfo.unitname = unit_name
+        doc.assetInfo.unitmeter = unit_meter
+        doc.assetInfo.upaxis = collada.asset.UP_AXIS.Z_UP
+
+        box = trimesh.creation.box(extents=np.full(3, 0.2 / unit_meter))
+        pos_src = collada.source.FloatSource("pos", box.vertices.astype(np.float32).ravel(), ("X", "Y", "Z"))
+        norm_src = collada.source.FloatSource("norm", authored_normal, ("X", "Y", "Z"))
+        geom = collada.geometry.Geometry(doc, "box", "box", [pos_src, norm_src])
+        inputs = collada.source.InputList()
+        inputs.addInput(0, "VERTEX", "#pos")
+        inputs.addInput(1, "NORMAL", "#norm")
+        tri_indices = np.stack((box.faces.ravel(), np.zeros(box.faces.size, dtype=np.int32)), axis=-1).ravel()
+        geom.primitives.append(geom.createTriangleSet(tri_indices, inputs, ""))
+        doc.geometries.append(geom)
+
+        if is_nested:
+            leaf = collada.scene.Node(
+                "leaf_b",
+                children=[collada.scene.GeometryNode(geom)],
+                transforms=[
+                    collada.scene.TranslateTransform(0.0, 0.0, 20.0),
+                    collada.scene.RotateTransform(0.0, 0.0, 1.0, 90.0),
+                ],
+            )
+            nodes = [
+                collada.scene.Node(
+                    "branch_a",
+                    children=[collada.scene.GeometryNode(geom)],
+                    transforms=[collada.scene.TranslateTransform(30.0, 0.0, 0.0)],
+                ),
+                collada.scene.Node(
+                    "branch_b",
+                    children=[leaf],
+                    transforms=[collada.scene.TranslateTransform(0.0, 40.0, 0.0)],
+                ),
+            ]
+        else:
+            nodes = [collada.scene.Node("root", children=[collada.scene.GeometryNode(geom)])]
+
+        visual_scene = collada.scene.Scene("scene", nodes)
+        doc.scenes.append(visual_scene)
+        doc.scene = visual_scene
+
+        dae_path = dae_dir / f"{name}.dae"
+        doc.write(str(dae_path))
+        dae_paths[name] = str(dae_path)
+
+    robot = ET.Element("robot", name="inch_arm")
+    base = ET.SubElement(robot, "link", name="base")
+    inertial = ET.SubElement(base, "inertial")
+    ET.SubElement(inertial, "mass", value="1.0")
+    ET.SubElement(inertial, "inertia", ixx="0.01", ixy="0", ixz="0", iyy="0.01", iyz="0", izz="0.01")
+    ET.SubElement(ET.SubElement(ET.SubElement(base, "visual"), "geometry"), "mesh", filename=dae_paths["inch"])
+    ET.SubElement(ET.SubElement(ET.SubElement(base, "collision"), "geometry"), "box", size="0.2 0.2 0.2")
+    arm = ET.SubElement(robot, "link", name="arm")
+    ET.SubElement(
+        ET.SubElement(ET.SubElement(arm, "visual"), "geometry"), "mesh", filename=dae_paths["inch"], scale="1 2 1"
+    )
+    joint = ET.SubElement(robot, "joint", name="j_arm", type="revolute")
+    ET.SubElement(joint, "parent", link="base")
+    ET.SubElement(joint, "child", link="arm")
+    ET.SubElement(joint, "axis", xyz="0 0 1")
+    ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="1")
+
+    nested_robot = ET.Element("robot", name="nested_cm")
+    nested_link = ET.SubElement(nested_robot, "link", name="base")
+    for tag in ("visual", "collision"):
+        ET.SubElement(
+            ET.SubElement(ET.SubElement(nested_link, tag), "geometry"), "mesh", filename=dae_paths["nested_cm"]
+        )
+
+    return (
+        ET.tostring(robot, encoding="unicode"),
+        ET.tostring(nested_robot, encoding="unicode"),
+        dae_paths["inch"],
+        dae_paths["nested_cm"],
+    )
 
 
 @pytest.fixture
@@ -1814,6 +1905,28 @@ def oriented_capsule_usd(asset_tmp_path):
     capsule.GetHeightAttr().Set(0.4)
     capsule.GetAxisAttr().Set("X")
     UsdPhysics.CollisionAPI.Apply(capsule.GetPrim())
+
+    stage.Save()
+    return usd_file
+
+
+@pytest.fixture(scope="session")
+def oriented_planes_usd(asset_tmp_path):
+    """Generate a USD stage of two planes facing the X and Y axes, both passing through the origin."""
+    usd_file = str(asset_tmp_path / "oriented_planes.usda")
+    stage = Usd.Stage.CreateNew(usd_file)
+    UsdGeom.SetStageUpAxis(stage, "Z")
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    root_prim = stage.DefinePrim("/root", "Xform")
+    stage.SetDefaultPrim(root_prim)
+
+    for axis in ("X", "Y"):
+        plane = UsdGeom.Plane.Define(stage, f"/root/plane_{axis}")
+        plane.GetAxisAttr().Set(axis)
+        plane.GetWidthAttr().Set(2.0)
+        plane.GetLengthAttr().Set(2.0)
+        UsdPhysics.CollisionAPI.Apply(plane.GetPrim())
 
     stage.Save()
     return usd_file

@@ -1444,6 +1444,10 @@ def func_contact_mpr_terrain(
                 i_c_start = func_reserve_contacts(
                     i_b, n_raw_contacts, collider_state, collider_info, use_atomic=True, errno=errno
                 )
+                # The backward pass recomputes each contact from the witness points its detection saves, which this one
+                # does not
+                if qd.static(rigid_config.requires_grad):
+                    errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.UNSUPPORTED_COLLISION_PAIR
             if qd.static(block_dim > 1):
                 i_c_start = su.qd_block_shuffle(i_c_start, 0)
         for i_chunk_ in range(raw_contacts.n):
@@ -1569,6 +1573,10 @@ def func_recompute_perturbed_contact(
         depth = normal_0.dot(witness_b - contact_pos_0) + 0.5 * penetration_0
         contact_pos = witness_b - 0.5 * depth * normal_0
         has_depth_estimate = True
+    elif qd.static(not allow_mpr and not allow_gjk):
+        # An analytic detection leaves no support points. Their use below is pruned rather than skipped at runtime, since
+        # it would dominate the compile time of the reverse of kernel_narrowphase_diff_convex_vs_convex.
+        pass
     elif not has_no_portal:
         # Support points of the detection: the Minkowski portal refinement (MPR) portal (indices 0-2), or the face of
         # the expanding polytope algorithm (EPA) of Gilbert-Johnson-Keerthi (GJK) nearest to the origin. The analytic
@@ -3069,9 +3077,9 @@ def func_convex_convex_contact(
                     collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c0
                     collider_state.diff_contact_input.detection_idx[i_c_added, i_b] = i_det
                     collider_state.diff_contact_input.is_valid[i_c_added, i_b] = 1
-                # A plane contact stores the pose-independent support core of geom B (sphere center, capsule endpoint or
-                # mesh vertex) in its local frame. A contact moved towards contact 0 keeps the core of the point of
-                # geom B it moved from and contact 0 as its reference so the reverse moves it again.
+                # A plane contact stores the support core of geom B (sphere center, capsule endpoint, mesh vertex or
+                # surface point) in its local frame. A contact moved towards contact 0 keeps the core of the point of
+                # geom B it moved from, so that the reverse moves it again. Contact 0 is the reference of every contact.
                 if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE and i_c_added >= 0:
                     normal_plane, radius = diff_gjk.func_plane_contact_frame(i_b, i_ga, i_gb, dyn_state, dyn_info)
                     core_world = surface_b - radius * normal_plane
@@ -3084,7 +3092,8 @@ def func_convex_convex_contact(
                     collider_state.diff_contact_input.has_zero_penetration[i_c_added, i_b] = (
                         penetration_added <= 0.0 and not is_moved
                     )
-                    collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c0 if is_moved else i_c_added
+                    collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c0
+                    collider_state.diff_contact_input.detection_idx[i_c_added, i_b] = i_det
                     collider_state.diff_contact_input.is_valid[i_c_added, i_b] = 1
             if is_manifold_done:
                 break
@@ -4385,7 +4394,16 @@ def kernel_narrowphase_diff_convex_vs_convex(
                     # applies next leaves it unchanged (see func_apply_smooth_refinement).
                     if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
                         contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_plane_contact(
-                            i_ga, i_gb, i_b, i_c, dyn_state, diff_contact_input, dyn_info
+                            i_ga,
+                            i_gb,
+                            i_b,
+                            i_c,
+                            gu.qd_identity_quat(),
+                            dyn_state,
+                            diff_contact_input,
+                            dyn_info,
+                            rigid_info,
+                            is_perturbed=False,
                         )
                     else:
                         is_analytic, _, contact_normal, contact_pos, penetration = func_analytic_contact(
@@ -4421,12 +4439,18 @@ def kernel_narrowphase_diff_convex_vs_convex(
                         errno,
                     )
 
-    # Compute other contacts
+    # The reverse of a perturbed contact runs before the reference it depends on. Skip a leading reference in
+    # each lane so that a lane with only that contact needs no autodiff stack for the perturbed detection.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_b, i_lane in qd.ndrange(collider_state.active_links_idx.shape[1], N_LANES):
-        for i_chunk_ in range((collider_state.n_contacts[i_b] + N_LANES - 1) // N_LANES):
+        n_contacts = collider_state.n_contacts[i_b]
+        n_chunks = (n_contacts + N_LANES - 1) // N_LANES
+        i_chunk_start = n_chunks
+        if i_lane < n_contacts:
+            i_chunk_start = 1 if collider_state.diff_contact_input.ref_idx[i_lane, i_b] == i_lane else 0
+        for i_chunk_ in range(i_chunk_start, n_chunks):
             i_c = i_chunk_ * N_LANES + i_lane
-            if i_c < collider_state.n_contacts[i_b]:
+            if i_c < n_contacts:
                 i_c0 = collider_state.diff_contact_input.ref_idx[i_c, i_b]
                 is_ref = i_c == i_c0
                 i_ga = collider_state.diff_contact_input.geom_a_idx[i_c, i_b]
@@ -4437,24 +4461,30 @@ def kernel_narrowphase_diff_convex_vs_convex(
                     contact_normal = gs.qd_vec3(0.0, 0.0, 0.0)
                     penetration = gs.qd_float(0.0)
                     weight = gs.qd_float(0.0)
-                    if (
+                    is_capsule_pair = (
                         dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.CAPSULE
                         and dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.CAPSULE
-                    ):
-                        # The perturbed detection of func_convex_convex_contact that found the contact runs again on
-                        # the current geom poses. Contact 0 of the pair is read back from the contact data that the
-                        # reference loop above writes, so that the gradient also reaches the poses through it. The
-                        # overlap axes of a capsule are the default ones (see func_contact_overlap_axes), and MuJoCo
-                        # compatibility disables multi-contact between capsules (see func_convex_convex_contact).
-                        pos_a = dyn_state.geoms.pos[i_ga, i_b]
-                        quat_a = dyn_state.geoms.quat[i_ga, i_b]
-                        pos_b = dyn_state.geoms.pos[i_gb, i_b]
-                        quat_b = dyn_state.geoms.quat[i_gb, i_b]
-                        normal_0 = collider_state.contact_data.normal[i_c0, i_b]
-                        contact_pos_0 = collider_state.contact_data.pos[i_c0, i_b]
-                        penetration_0 = collider_state.contact_data.penetration[i_c0, i_b]
-                        i_det = collider_state.diff_contact_input.detection_idx[i_c, i_b]
+                    )
+                    is_plane = dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE
+                    pos_a = dyn_state.geoms.pos[i_ga, i_b]
+                    quat_a = dyn_state.geoms.quat[i_ga, i_b]
+                    pos_b = dyn_state.geoms.pos[i_gb, i_b]
+                    quat_b = dyn_state.geoms.quat[i_gb, i_b]
+                    # Contact 0 of the pair is read back from the contact data that the reference loop above writes, so
+                    # that the gradient also reaches the poses through it
+                    normal_0 = collider_state.contact_data.normal[i_c0, i_b]
+                    contact_pos_0 = collider_state.contact_data.pos[i_c0, i_b]
+                    penetration_0 = collider_state.contact_data.penetration[i_c0, i_b]
 
+                    # The perturbation of func_convex_convex_contact that found the contact applies again to the current
+                    # geom poses. The overlap axes of a capsule and against a plane are the default ones (see
+                    # func_contact_overlap_axes), and MuJoCo compatibility disables multi-contact between capsules (see
+                    # func_convex_convex_contact).
+                    quat_rot = gu.qd_identity_quat()
+                    pos_a_perturbed, quat_a_perturbed = pos_a, quat_a
+                    pos_b_perturbed, quat_b_perturbed = pos_b, quat_b
+                    if is_capsule_pair or is_plane:
+                        i_det = collider_state.diff_contact_input.detection_idx[i_c, i_b]
                         axis_1, axis_2 = func_contact_orthogonals(
                             i_ga, i_gb, i_b, normal_0, dyn_state, dyn_info, rigid_info, rigid_config
                         )
@@ -4474,6 +4504,8 @@ def kernel_narrowphase_diff_convex_vs_convex(
                                 rigid_config,
                             )
                         )
+
+                    if is_capsule_pair:
                         _, normal_perturbed, contact_pos_perturbed, penetration_perturbed = (
                             capsule_contact.func_capsule_capsule_contact(
                                 i_ga,
@@ -4512,25 +4544,31 @@ def kernel_narrowphase_diff_convex_vs_convex(
                                 gjk_info,
                                 rigid_config,
                                 geom_pair_scale,
-                                allow_mpr=True,
+                                allow_mpr=False,
                                 allow_gjk=False,
                                 is_gjk_used=False,
                                 is_gjk_used_0=False,
                             )
                         )
                         weight = 1.0
-                    elif dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
-                        # Only a plane contact moved towards contact 0 has ref_idx != i_c (unmoved plane contacts are
-                        # handled in the reference loop above). It moves from the point of geom B where its depth is
-                        # measured towards contact 0, to where the interpolated depth vanishes, as
-                        # func_recompute_perturbed_contact does. Contact 0 is read back from contact_data written above.
+                    elif is_plane:
                         contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_plane_contact(
-                            i_ga, i_gb, i_b, i_c, dyn_state, diff_contact_input, dyn_info
+                            i_ga,
+                            i_gb,
+                            i_b,
+                            i_c,
+                            quat_rot,
+                            dyn_state,
+                            diff_contact_input,
+                            dyn_info,
+                            rigid_info,
+                            is_perturbed=True,
                         )
-                        contact_pos_0 = collider_state.contact_data.pos[i_c0, i_b]
-                        penetration_0 = collider_state.contact_data.penetration[i_c0, i_b]
-                        contact_pos += penetration / (penetration - penetration_0) * (contact_pos_0 - contact_pos)
-                        penetration = 0.0
+                        # A contact of negative depth moves from the point of geom B where its depth is measured towards
+                        # contact 0, to where the interpolated depth vanishes, as func_recompute_perturbed_contact does
+                        if penetration < 0.0:
+                            contact_pos += penetration / (penetration - penetration_0) * (contact_pos_0 - contact_pos)
+                            penetration = 0.0
                     else:
                         penetration_ref = collider_state.diff_contact_input.penetration_ref[i_c0, i_b]
                         contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_contact(

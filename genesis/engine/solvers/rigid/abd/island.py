@@ -412,7 +412,7 @@ def func_build_single_island_per_env(
     dof in order.
 
     The lists are the identity and the island's inertia the trace of the mass matrix. Reserved for scenes off the CPU
-    skyline path, which alone reads the tree labels the full build resolves (see func_build_islands). The link labels,
+    skyline path, which needs the full build (see func_build_islands). The link labels,
     and under hibernation the link list of the awake island, are written once at build (see 'RigidSolver.build'). An
     env holding a sleeper takes the full build.
     """
@@ -421,6 +421,8 @@ def func_build_single_island_per_env(
     n_dofs = island_state.dofs_idx.shape[0]
     if tid == 0:
         island_state.n_islands[i_b] = 1
+        if qd.static(rigid_config.enable_tree_hessian):
+            island_state.trees_island_idx[0, i_b] = 0
         island_state.dof_slices.start[0, i_b] = 0
         island_state.dof_slices.n_items[0, i_b] = n_dofs
         island_state.dof_slices.next_idx[0, i_b] = n_dofs
@@ -454,6 +456,34 @@ def func_contact_trees(i_c: int, i_b: int, collider_state: ColliderState, rigid_
 
 
 @qd.func
+def func_list_island_trees_per_env(i_b: int, island_state: IslandState, rigid_config: qd.template()):
+    """Group each island's trees once for the tree sweeps and the CPU skyline reorder."""
+    n_trees = island_state.trees_island_idx.shape[0]
+    n_islands = island_state.n_islands[i_b]
+    # The trees of each island in ascending order, the slots of an island following those of the earlier ones
+    for i_island in range(n_islands):
+        island_state.tree_slices.n_items[i_island, i_b] = 0
+    for i_t in range(n_trees):
+        if qd.static(rigid_config.sparse_solve):
+            island_state.rcm_trees_degree[i_t, i_b] = 0
+            island_state.rcm_trees_is_ordered[i_t, i_b] = False
+        i_island = island_state.trees_island_idx[i_t, i_b]
+        if i_island >= 0:
+            island_state.tree_slices.n_items[i_island, i_b] = island_state.tree_slices.n_items[i_island, i_b] + 1
+    i_t_start = 0
+    for i_island in range(n_islands):
+        island_state.tree_slices.start[i_island, i_b] = i_t_start
+        island_state.tree_slices.next_idx[i_island, i_b] = i_t_start
+        i_t_start = i_t_start + island_state.tree_slices.n_items[i_island, i_b]
+    for i_t in range(n_trees):
+        i_island = island_state.trees_island_idx[i_t, i_b]
+        if i_island >= 0:
+            i_t_next = island_state.tree_slices.next_idx[i_island, i_b]
+            island_state.trees_idx[i_t_next, i_b] = i_t
+            island_state.tree_slices.next_idx[i_island, i_b] = i_t_next + 1
+
+
+@qd.func
 def func_reorder_island_dofs_per_env(
     i_b: int, island_state: IslandState, collider_state: ColliderState, rigid_info: RigidInfo
 ):
@@ -470,27 +500,6 @@ def func_reorder_island_dofs_per_env(
     n_islands = island_state.n_islands[i_b]
     i_c_live_start = collider_state.n_contacts_hibernated[i_b]
     n_contacts_live = collider_state.n_contacts[i_b] - i_c_live_start
-
-    # The trees of each island in ascending order, the slots of an island following those of the earlier ones
-    for i_island in range(n_islands):
-        island_state.tree_slices.n_items[i_island, i_b] = 0
-    for i_t in range(n_trees):
-        island_state.rcm_trees_degree[i_t, i_b] = 0
-        island_state.rcm_trees_is_ordered[i_t, i_b] = False
-        i_island = island_state.trees_island_idx[i_t, i_b]
-        if i_island >= 0:
-            island_state.tree_slices.n_items[i_island, i_b] = island_state.tree_slices.n_items[i_island, i_b] + 1
-    i_t_start = 0
-    for i_island in range(n_islands):
-        island_state.tree_slices.start[i_island, i_b] = i_t_start
-        island_state.tree_slices.next_idx[i_island, i_b] = i_t_start
-        i_t_start = i_t_start + island_state.tree_slices.n_items[i_island, i_b]
-    for i_t in range(n_trees):
-        i_island = island_state.trees_island_idx[i_t, i_b]
-        if i_island >= 0:
-            i_t_next = island_state.tree_slices.next_idx[i_island, i_b]
-            island_state.trees_idx[i_t_next, i_b] = i_t
-            island_state.tree_slices.next_idx[i_island, i_b] = i_t_next + 1
 
     # The neighbors of each tree, in the order of the live contacts. Both trees of a contact join one island, the
     # contact being an edge of the partition. A duplicate contact inflates the degrees, which only biases the
@@ -569,6 +578,7 @@ def func_reorder_island_dofs_per_env(
             i_d_next = i_d_island_start
             for i_t_ in range(n_trees_island):
                 i_t = island_state.rcm_trees_sort_idx[i_t_start + n_trees_island - 1 - i_t_, i_b]
+                island_state.trees_idx[i_t_start + i_t_, i_b] = i_t
                 i_d_tree_start = rigid_info.trees_dof_start[i_t]
                 for i_d_ in range(rigid_info.trees_n_dofs[i_t]):
                     i_d = rigid_info.dofs_postorder_idx[i_d_tree_start + i_d_]
@@ -617,6 +627,11 @@ def func_build_islands(
             func_build_islands_per_env(
                 i_b, tid, dyn_state, island_state, collider_state, dyn_info, rigid_info, rigid_config
             )
+        if qd.static(rigid_config.sparse_solve or rigid_config.enable_tree_hessian):
+            if qd.static(N_LANES > 1):
+                qd.simt.block.sync()
+            if tid == 0:
+                func_list_island_trees_per_env(i_b, island_state, rigid_config)
         if qd.static(rigid_config.sparse_solve):
             func_reorder_island_dofs_per_env(i_b, island_state, collider_state, rigid_info)
 

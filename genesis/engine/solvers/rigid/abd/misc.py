@@ -162,6 +162,9 @@ class MASS_MAT_ASSEMBLY(IntEnum):
     NONE = 2
     """Neither, the mass matrix and its factor being updated."""
 
+    DIAGONAL = 3
+    """Assemble only the diagonal needed by island convergence, keeping the factor in tree form."""
+
 
 # The status bits are combined on the host at every substep, where the plain integer arithmetic of an IntEnum is
 # cheaper than that of an IntFlag.
@@ -641,6 +644,7 @@ def kernel_update_heterogeneous_link_info(
 
 @qd.kernel(fastcache=True)
 def kernel_init_joint_fields(
+    joints_link_idx: qd.types.ndarray(),
     joints_q_start: qd.types.ndarray(),
     joints_dof_start: qd.types.ndarray(),
     joints_dof_end: qd.types.ndarray(),
@@ -661,6 +665,7 @@ def kernel_init_joint_fields(
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
 
         dyn_info.joints.type[I_j] = joints_type[i_j]
+        dyn_info.joints.link_idx[I_j] = joints_link_idx[i_j]
         dyn_info.joints.q_start[I_j] = joints_q_start[i_j]
         dyn_info.joints.dof_start[I_j] = joints_dof_start[i_j]
         dyn_info.joints.dof_end[I_j] = joints_dof_end[i_j]
@@ -810,6 +815,16 @@ def kernel_init_geom_fields(
             for i_v in range(geoms_vert_start[i_g], geoms_vert_end[i_g]):
                 aabb_min = qd.min(aabb_min, dyn_info.verts.init_pos[i_v])
                 aabb_max = qd.max(aabb_max, dyn_info.verts.init_pos[i_v])
+            if geom_type == gs.GEOM_TYPE.PLANE:
+                # A plane collides over its whole extent, whatever the size of its mesh, so its box spans every axis
+                # its tangent plane spans. The span 1 / EPS stands for infinity: arithmetic on inf is undefined under
+                # fast math, while the squares of this span stay finite in the precision of the simulation.
+                # The span along each axis comes from the other two components of the normal, since 1 - normal ** 2
+                # rounds to zero for a slightly tilted plane.
+                normal = geom_data[:3].normalized()
+                half_span = gs.qd_vec3(normal.yz.norm(), normal.zx.norm(), normal.xy.norm()) / rigid_info.EPS[None]
+                aabb_min = qd.min(aabb_min, -half_span)
+                aabb_max = qd.max(aabb_max, half_span)
 
         # Overlap estimation relies on lexicographic corner order, with z varying fastest.
         bounds = qd.Matrix.rows([aabb_min, aabb_max])
@@ -962,10 +977,10 @@ def func_add_external_wrench(
     """
     Apply a force at a point of a rigid link and a couple, their reaction on another solver.
 
-    With `is_exact`, the force and its torque add to the exact sums of the link, whatever the order of the terms, which
-    kernel_flush_external_wrenches adds to the link at the end of the substep (see LinksState). Otherwise, they
-    add to the external wrench of the link directly, which the variant of a kernel that autodiff reverses requires, since
-    the reversal reads the adjoint of the external wrench of the link and not that of its sums.
+    With `is_exact`, the force and its torque add to the exact sums of the link, whatever the order of the terms. The
+    caller then adds these sums to the link within the same substep (see 'kernel_flush_external_wrenches').
+    Otherwise, they add to the external wrench of the link directly, which the variant of a kernel that autodiff
+    reverses requires, since the reversal reads the adjoint of the external wrench of the link and not that of its sums.
     """
     moment = torque + (pos - links_state.root_COM[i_l, i_b]).cross(force)
     if qd.static(is_exact):
@@ -984,10 +999,11 @@ def func_add_external_wrench(
 
 @no_grad
 @qd.kernel(fastcache=True)
-def kernel_flush_external_wrenches(links_state: LinksState):
+def kernel_flush_external_wrenches(i_b_start: int, n_envs: int, links_state: LinksState):
     """Add the exact sums of the external wrenches of the links to them, and empty the sums for the next substep."""
     # Each slot owns one component. Read its bins in order, in parallel with the other five components of the link
-    for i_s, i_b in qd.ndrange(*links_state.cfrc_external_sums.slots_nonfinite.shape):
+    for i_s, i_b_ in qd.ndrange(links_state.cfrc_external_sums.slots_nonfinite.shape[0], n_envs):
+        i_b = i_b_start + i_b_
         i_l, i = i_s // 6, i_s % 6
         term = func_exact_sum_take(i_s, i_b, links_state.cfrc_external_sums)
         if i < 3:

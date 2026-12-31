@@ -2,11 +2,10 @@ import argparse
 import os
 
 import numpy as np
-from huggingface_hub import snapshot_download
 
 import genesis as gs
-from genesis.utils.misc import tensor_to_array
 import genesis.utils.geom as gu
+from genesis.utils.misc import tensor_to_array
 
 
 class JointAnimator:
@@ -61,20 +60,12 @@ def main():
         show_FPS=False,
     )
 
-    asset_path = snapshot_download(
-        repo_type="dataset",
-        repo_id="Genesis-Intelligence/assets",
-        revision="c50bfe3e354e105b221ef4eb9a79504650709dd2",
-        allow_patterns="usd/Refrigerator055/*",
-        max_workers=1,
-    )
-
     plane = scene.add_entity(
         gs.morphs.Plane(),
     )
     entities = scene.add_stage(
         morph=gs.morphs.USD(
-            file=f"{asset_path}/usd/Refrigerator055/Refrigerator055.usd",
+            file="usd/Refrigerator055/Refrigerator055.usd",
             pos=(0, 0, 0.9),
             euler=(0, 0, 180),
         ),

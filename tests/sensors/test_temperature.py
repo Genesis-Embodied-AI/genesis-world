@@ -13,7 +13,9 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
     PLATFORM_SIZE = 0.2
     FAR_POS = (PLATFORM_SIZE * 1.5, PLATFORM_SIZE * 1.5, PLATFORM_SIZE * 1.5)
     GRID_SIZE = (3, 3, 1)
-    GRID_CENTER = (GRID_SIZE[0] // 2, GRID_SIZE[1] // 2, GRID_SIZE[2] // 2)
+    # The contact position is above the center of the contact cell, given that the platform is rotated by 90 degrees
+    CONTACT_CELL = (2, 1, 0)
+    CONTACT_POS = (0.0, PLATFORM_SIZE / 3, PLATFORM_SIZE + BOX_SIZE / 2)
     BASE_TEMP = 22.0
     DIFF_TEMP = 0.5
 
@@ -23,6 +25,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
         gs.morphs.Box(
             size=(PLATFORM_SIZE, PLATFORM_SIZE, PLATFORM_SIZE),
             pos=(0.0, 0.0, PLATFORM_SIZE / 2),
+            euler=(0.0, 0.0, 90.0),
             fixed=True,
         ),
         name="platform",
@@ -30,7 +33,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
     hot_box = scene.add_entity(
         gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
-            pos=(0.0, 0.0, PLATFORM_SIZE + BOX_SIZE / 2),
+            pos=CONTACT_POS,
         ),
         name="hot_box",
     )
@@ -44,7 +47,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
     sensor = platform.add_sensor(
         gs.sensors.TemperatureGrid(
             ambient_temperature=BASE_TEMP,
-            convection_coefficient=0.0,
+            convection_coefficient=200.0,
             simulate_all_link_temperatures=False,
             draw_debug=True,
             grid_size=GRID_SIZE,
@@ -82,35 +85,31 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
     assert_allclose(sensor.read_ground_truth(), BASE_TEMP, tol=tol)
     assert_allclose(sensor.read(), BASE_TEMP, tol=tol)
 
-    # Hot box on center
-    hot_box.set_pos((0.0, 0.0, PLATFORM_SIZE + BOX_SIZE / 2))
+    # Hot box on the contact cell
+    hot_box.set_pos(CONTACT_POS)
     for _ in range(50):
         scene.step()
     data = sensor.read()
     assert (data > BASE_TEMP + DIFF_TEMP).all(), f"Hot box should have heated the grid by at least {DIFF_TEMP} C"
-    assert (data[..., GRID_CENTER[0], GRID_CENTER[1], GRID_CENTER[2]] > data[0, 0, 0]).all(), (
-        "Center cell should be hotter than corner"
-    )
+    contact_cell_idx = (CONTACT_CELL[0] * GRID_SIZE[1] + CONTACT_CELL[1]) * GRID_SIZE[2] + CONTACT_CELL[2]
+    assert_equal(data.flatten(start_dim=-3).argmax(dim=-1), contact_cell_idx)
     # The marker of the grid draws the top face of every cell, the hotter cells redder
     (cells_marker,) = (shape for shape in scene.sim.render_context.get_markers() if isinstance(shape, DynamicMesh))
-    center_cell_idx = (GRID_CENTER[0] * GRID_SIZE[1] + GRID_CENTER[1]) * GRID_SIZE[2] + GRID_CENTER[2]
-    assert (cells_marker.colors[:, 4 * center_cell_idx, 0] > cells_marker.colors[:, 0, 0]).all()
+    assert (cells_marker.colors[:, 4 * contact_cell_idx, 0] > cells_marker.colors[:, 0, 0]).all()
 
     # Reset: exactly base temperature everywhere
     scene.reset()
     assert_allclose(sensor.read_ground_truth(), BASE_TEMP, tol=tol)
     assert_allclose(sensor.read(), BASE_TEMP, tol=tol)
 
-    # Cold box on center
+    # Cold box on the contact cell
     hot_box.set_pos(FAR_POS)
-    cold_box.set_pos((0.0, 0.0, PLATFORM_SIZE + BOX_SIZE / 2))
+    cold_box.set_pos(CONTACT_POS)
     for _ in range(50):
         scene.step()
     data = sensor.read()
     assert (data < BASE_TEMP - DIFF_TEMP).all(), f"Cold box should have cooled the grid by at least {DIFF_TEMP} C"
-    assert (data[..., GRID_CENTER[0], GRID_CENTER[1], GRID_CENTER[2]] < data[0, 0, 0]).all(), (
-        "Center cell should be colder than corner"
-    )
+    assert_equal(data.flatten(start_dim=-3).argmin(dim=-1), contact_cell_idx)
 
     # Move both away; step until grid returns near base
     hot_box.set_pos(FAR_POS)
@@ -277,3 +276,76 @@ def test_insulated_heat_diffusion(show_viewer, tol):
     # The thin grid samples the first cosine mode along y at three cell centers, with no variation along x.
     amplitude_y = 1.0 + 1.0 / (1.0 + DT * alpha * ky_sq)
     assert_allclose(thin.read_ground_truth()[..., 0], (2.0 + amplitude_y, 2.0, 2.0 - amplitude_y), tol=tol)
+
+
+@pytest.mark.required
+def test_surface_cooling(show_viewer, tol):
+    DT = 0.01
+    SIZE = (0.04, 0.02, 0.01)
+    VARIANTS_SIZE = ((0.02, 0.02, 0.02), (0.04, 0.03, 0.02))
+    GRID_SIZE = (3, 3, 3)
+    AMBIENT_TEMP = 21.0
+    CONVECTION_COEFF = 10.0
+    STEFAN_BOLTZMANN = 5.670374419e-8
+    KELVIN_OFFSET = 273.15
+    MATERIAL = gs.sensors.TemperatureProperties(
+        base_temperature=80.0,
+        conductivity=200.0,
+        density=1000.0,
+        specific_heat=1.0,
+        emissivity=0.9,
+    )
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.05, -0.2, 0.12),
+            camera_lookat=(0.05, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=SIZE,
+            euler=(35.0, -25.0, 90.0),
+            fixed=True,
+        ),
+    )
+    variants = scene.add_entity(
+        morph=[
+            gs.morphs.Box(
+                size=size,
+                pos=(0.1, 0.0, 0.0),
+            )
+            for size in VARIANTS_SIZE
+        ],
+    )
+    sensor = box.add_sensor(
+        gs.sensors.TemperatureGrid(
+            default_properties=MATERIAL,
+            ambient_temperature=AMBIENT_TEMP,
+            convection_coefficient=CONVECTION_COEFF,
+            simulate_all_link_temperatures=True,
+            grid_size=GRID_SIZE,
+        )
+    )
+    scene.build(n_envs=2)
+    scene.step()
+
+    # Over the first step, the temperature is uniform and each volume cools in proportion to its exposed area
+    T_base, T_ambient = (temp + KELVIN_OFFSET for temp in (MATERIAL.base_temperature, AMBIENT_TEMP))
+    flux = MATERIAL.emissivity * STEFAN_BOLTZMANN * (T_base**4 - T_ambient**4) + CONVECTION_COEFF * (T_base - T_ambient)
+    cooling = DT * flux / (MATERIAL.density * MATERIAL.specific_heat)
+    n_faces = torch.tensor((1.0, 0.0, 1.0), dtype=gs.tc_float, device=gs.device)
+    x, y, z = (n_faces * n_cells / length for n_cells, length in zip(GRID_SIZE, SIZE))
+    voxels_area_per_volume = x[:, None, None] + y[:, None] + z
+    assert_allclose(sensor.read_ground_truth(), MATERIAL.base_temperature - cooling * voxels_area_per_volume, tol=tol)
+    for entity, envs_size in ((box, (SIZE, SIZE)), (variants, VARIANTS_SIZE)):
+        links_area_per_volume = 2.0 * (1.0 / torch.tensor(envs_size, dtype=gs.tc_float, device=gs.device)).sum(dim=-1)
+        assert_allclose(
+            sensor.link_temperatures[:, entity.base_link_idx],
+            MATERIAL.base_temperature - cooling * links_area_per_volume,
+            tol=tol,
+        )

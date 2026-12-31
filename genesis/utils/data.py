@@ -851,8 +851,7 @@ CHECKPOINT_KINDS = frozenset((DataKind.INFO, DataKind.STATE, DataKind.WARM_START
 class ArrayItem(NamedTuple):
     """An array of a solver or of the simulator, under the dotted name of the slot and fields reaching it.
 
-    It is a quadrants array, or a torch tensor such as the step counts of the simulator, which a restore fills in place
-    (see 'fill_data').
+    It is a quadrants array, or a torch tensor such as the sensor buffers, filled in place by 'fill_data' on restore.
     """
 
     name: str

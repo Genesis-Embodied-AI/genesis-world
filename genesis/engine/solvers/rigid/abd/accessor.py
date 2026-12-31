@@ -679,28 +679,26 @@ def kernel_set_dofs_position(
     rigid_config: qd.template(),
 ):
     """
-    Write the configuration of the joint of each link from the positions of its dofs, when one of them is set.
+    Write the configuration of each joint from the positions of its dofs, when one of them is set.
 
     `position` holds the position of every dof in each of the environments, the current one for a dof not set, since
     the three rotation dofs of a free or spherical joint make one quaternion. The positions of the dofs themselves are
     derived from the configuration by forward kinematics.
     """
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_l, i_b_ in qd.ndrange(
-        dyn_info.links.dof_start.shape[0], envs_idx.shape[0], axes=qd.static(eoa(rigid_info.qpos))
+    for i_j, i_b_ in qd.ndrange(
+        dyn_info.joints.dof_start.shape[0], envs_idx.shape[0], axes=qd.static(eoa(rigid_info.qpos))
     ):
         i_b = envs_idx[i_b_]
-        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        i_d_start = dyn_info.links.dof_start[I_l]
-        i_d_end = dyn_info.links.dof_end[I_l]
+        I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+        i_d_start = dyn_info.joints.dof_start[I_j]
+        i_d_end = dyn_info.joints.dof_end[I_j]
         has_dof_set = False
         for i_d in range(i_d_start, i_d_end):
             if set_dofs_mask[i_d]:
                 has_dof_set = True
         if has_dof_set:
-            i_q_start = dyn_info.links.q_start[I_l]
-            i_j = dyn_info.links.joint_start[I_l]
-            I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+            i_q_start = dyn_info.joints.q_start[I_j]
             joint_type = dyn_info.joints.type[I_j]
             if joint_type == gs.JOINT_TYPE.FREE:
                 xyz = qd.Vector(
@@ -725,10 +723,8 @@ def kernel_set_dofs_position(
                 for i in qd.static(range(4)):
                     rigid_info.qpos[i_q_start + i, i_b] = quat[i]
             else:
-                # (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC)
-                for i_d_ in range(i_d_end - i_d_start):
-                    i_q = i_q_start + i_d_
-                    rigid_info.qpos[i_q, i_b] = rigid_info.qpos0[i_q, i_b] + position[i_b_, i_d_start + i_d_]
+                # A revolute or prismatic joint holds one coordinate, offset from its neutral value by its one dof
+                rigid_info.qpos[i_q_start, i_b] = rigid_info.qpos0[i_q_start, i_b] + position[i_b_, i_d_start]
 
 
 @qd.kernel(fastcache=True)

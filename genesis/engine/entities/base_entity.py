@@ -56,6 +56,8 @@ class Entity(BuildableMixin, RBC):
         # A description read from a file can carry any class whose fields match
         if type(desc) is not self._description_cls:
             gs.raise_exception(f"{type(self).__name__} cannot be described by {type(desc).__name__}.")
+        if solver is not None:
+            solver.check_entity(desc)
         spec = desc.spec
         self._desc = desc
         # A hybrid entity holds no solver of its own and creates its parts through the scene, which lists every entity

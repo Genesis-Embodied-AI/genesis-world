@@ -79,6 +79,29 @@ def qd_vec_to_skew(vec):
 
 
 @qd.func
+def qd_append_rows_to_triangular(tri, rows):
+    """Update an upper triangular factor R with nonnegative diagonal to factor R^T R + rows^T rows.
+
+    Column i already vanishes below the diagonal of R. A Householder reflection of its diagonal entry and the appended
+    column zeros the latter. Flip the resulting row of R to keep a positive pivot. A zero column requires no reflection.
+    """
+    DIM = qd.static(tri.n)
+    result, rest = tri, rows
+    for i in qd.static(range(DIM)):
+        a = result[i, i]
+        column = rest[:, i]
+        norm = qd.sqrt(a**2 + column.norm_sqr())
+        if not norm <= 0.0:
+            result[i, i] = norm
+            for j in qd.static(range(i + 1, DIM)):
+                entry = result[i, j]
+                top = (a * entry + column.dot(rest[:, j])) / norm
+                rest[:, j] = rest[:, j] - column * ((top + entry) / (norm + a))
+                result[i, j] = top
+    return result
+
+
+@qd.func
 def qd_transform_by_quat_fast(v, quat):
     """
     Rotate a vector by a quaternion that is already normalized.
@@ -637,6 +660,23 @@ def qd_transform_pos_quat_by_trans_quat(pos, quat, t_trans, t_quat):
 
 
 @qd.func
+def qd_transform_pos_quat_by_trans_quat_grad_t_quat(
+    pos: qd.types.vector(3),
+    quat: qd.types.vector(4),
+    t_quat: qd.types.vector(4),
+    pos_grad: qd.types.vector(3),
+    quat_grad: qd.types.vector(4),
+    eps: float,
+):
+    """Gradient of qd_transform_pos_quat_by_trans_quat with respect to the parent rotation t_quat.
+
+    Both the rotated offset and the normalized quaternion product depend on the parent rotation.
+    """
+    raw_grad = qd_normalize_grad(qd_quat_mul(t_quat, quat), quat_grad, eps)
+    return qd_transform_by_quat_grad_quat(pos, t_quat, pos_grad) + qd_quat_mul_grad_lhs(t_quat, quat, raw_grad)
+
+
+@qd.func
 def qd_transform_inertia_by_trans_quat(inertia, mass, trans, quat, eps):
     x, y, z = trans.x, trans.y, trans.z
     xx, xy, xz, yy, yz, zz = x**2, x * y, x * z, y**2, y * z, z**2
@@ -652,7 +692,7 @@ def qd_transform_inertia_by_trans_quat(inertia, mass, trans, quat, eps):
     inertia_transformed = R @ inertia @ R.transpose() + hhT * mass
     mass_trans = trans * mass
 
-    return inertia_transformed, mass_trans, quat, mass
+    return inertia_transformed, mass_trans, mass
 
 
 @qd.func
@@ -760,10 +800,48 @@ def inertial_mul(pos, inertia, mass, vel, ang):
 
 
 @qd.func
+def inertial_mul_grad(
+    pos: qd.types.vector(3),
+    inertia: qd.types.matrix(3, 3),
+    mass: float,
+    vel: qd.types.vector(3),
+    ang: qd.types.vector(3),
+    f_ang_grad: qd.types.vector(3),
+    f_vel_grad: qd.types.vector(3),
+):
+    """Compute the adjoint of inertial_mul with respect to all five inputs."""
+    return (
+        vel.cross(f_ang_grad) + f_vel_grad.cross(ang),
+        f_ang_grad.outer_product(ang),
+        f_vel_grad.dot(vel),
+        mass * f_vel_grad + f_ang_grad.cross(pos),
+        inertia.transpose() @ f_ang_grad + pos.cross(f_vel_grad),
+    )
+
+
+@qd.func
 def motion_cross_force(m_ang, m_vel, f_ang, f_vel):
     vel = m_ang.cross(f_vel)
     ang = m_ang.cross(f_ang) + m_vel.cross(f_vel)
     return ang, vel
+
+
+@qd.func
+def motion_cross_force_grad(
+    m_ang: qd.types.vector(3),
+    m_vel: qd.types.vector(3),
+    f_ang: qd.types.vector(3),
+    f_vel: qd.types.vector(3),
+    ang_grad: qd.types.vector(3),
+    vel_grad: qd.types.vector(3),
+):
+    """Compute the adjoint of motion_cross_force with respect to the motion and force vectors."""
+    return (
+        f_vel.cross(vel_grad) + f_ang.cross(ang_grad),
+        f_vel.cross(ang_grad),
+        ang_grad.cross(m_ang),
+        vel_grad.cross(m_ang) + ang_grad.cross(m_vel),
+    )
 
 
 @qd.func
@@ -2158,13 +2236,7 @@ def euler_to_R(euler_xyz):
 
 
 @nb.jit(nopython=True, cache=True)
-def quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
-    """Compute the angle-axis representation of a single or a batch of quaternions (qw, qx, qy, qz).
-
-    :param quat: N-dimensional array whose last dimension gathers the 4 quaternion coordinates (qw, qx, qy, qz).
-    :param out: Pre-allocated array into which to store the result. If not provided, a new array is freshly-allocated
-                and returned, which is slower.
-    """
+def _np_quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
     assert quat.ndim >= 1
     B = quat.shape[:-1]
     if out is None:
@@ -2195,6 +2267,49 @@ def quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarra
     if out is None:
         return out_
     return None
+
+
+def _tc_quat_to_rotvec(quat: torch.Tensor) -> torch.Tensor:
+    # Same evaluation as '_np_quat_to_rotvec'
+    q_w, q_vec = quat[..., :1], quat[..., 1:]
+    s_sq = q_vec.square().sum(dim=-1, keepdim=True)
+    w_sq = q_w.square()
+    is_series = s_sq < 1e-2 * w_sq
+    ratio_sq = torch.where(is_series, s_sq, 0.0) / torch.where(is_series, w_sq, 1.0)
+    inv_sinc_series = torch.zeros_like(ratio_sq)
+    for coef in [(-1) ** n / (2 * n + 1) for n in range(7, -1, -1)]:
+        inv_sinc_series = inv_sinc_series * ratio_sq + coef
+    w_abs = q_w.abs()
+    s = torch.sqrt(torch.where(is_series, 1.0, s_sq))
+    inv_sinc = torch.where(
+        is_series, 2.0 / torch.where(is_series, w_abs, 1.0) * inv_sinc_series, 2.0 * torch.atan2(s, w_abs) / s
+    )
+    return torch.where(q_w < 0.0, -1.0, 1.0) * inv_sinc * q_vec
+
+
+def quat_to_rotvec(quat, out=None):
+    """Compute the angle-axis representation of a single or a batch of quaternions (qw, qx, qy, qz).
+
+    The rotation vector has an angle of at most pi.
+
+    Parameters
+    ----------
+    quat : torch.Tensor | np.ndarray
+        N-dimensional array whose last dimension gathers the 4 quaternion coordinates (qw, qx, qy, qz).
+    out : np.ndarray, optional
+        Pre-allocated array into which to store the result of a numpy input, then returning None. Defaults to None,
+        which allocates the returned array.
+
+    Returns
+    -------
+    rotvec : torch.Tensor | np.ndarray | None
+        The rotation vectors, whose last dimension gathers their 3 coordinates.
+    """
+    if isinstance(quat, torch.Tensor):
+        return _tc_quat_to_rotvec(quat)
+    if isinstance(quat, np.ndarray):
+        return _np_quat_to_rotvec(quat, out)
+    gs.raise_exception(f"the input must be either torch.Tensor or np.ndarray. got: {type(quat)=}")
 
 
 @nb.jit(nopython=True, cache=True)
@@ -2290,7 +2405,7 @@ def R_to_rotvec(R: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
     # The quaternion path (Shepperd + arctan2) is preferred over direct Rodrigues formula theta from arccos of trace)
     # because the latter is catastrophically imprecise for near-identity rotations in float32 (the trace is ~3.0 and
     # arccos amplifies rounding).
-    return quat_to_rotvec(_np_R_to_quat(R), out=out)
+    return _np_quat_to_rotvec(_np_R_to_quat(R), out=out)
 
 
 @nb.jit(nopython=True, cache=True)

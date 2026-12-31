@@ -14,6 +14,7 @@ from genesis.utils.misc import tensor_to_array
 
 from ..conftest import SKIP_NO_LUISA, SKIP_NO_MADRONA
 from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
+from ..utils.misc import is_software_rendering
 
 # LuisaRenderPy is found through the path that genesis appends as it is imported
 ENABLE_RAYTRACER = find_spec("LuisaRenderPy") is not None
@@ -77,6 +78,11 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         ),
     )
 
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=5.0,
+        ),
+    )
     raster_cam0 = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(512, 512),
@@ -86,13 +92,6 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             fov=60.0,
             near=0.1,
             far=100.0,
-            lights=[
-                {
-                    "pos": (2.0, 2.0, 5.0),
-                    "color": (1.0, 1.0, 1.0),
-                    "intensity": 5.0,
-                }
-            ],
         )
     )
     raster_cam1 = scene.add_sensor(
@@ -278,6 +277,15 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
             color=(1.0, 0.5, 0.5),
         ),
     )
+    ghost = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=0.1,
+        ),
+        material=gs.materials.Kinematic(),
+        surface=gs.surfaces.Smooth(
+            color=(0.5, 0.5, 1.0),
+        ),
+    )
     camera = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=CAM_RES,
@@ -289,7 +297,10 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
     )
     scene.build(n_envs=2)
 
-    sphere.set_pos([[0.0, 0.0, 2.0], [1.0, 0.5, 0.3]])
+    # The kinematic sphere starts hidden inside the rigid one
+    spheres_pos = [[0.0, 0.0, 2.0], [1.0, 0.5, 0.3]]
+    sphere.set_pos(spheres_pos)
+    ghost.set_pos(spheres_pos)
     scene.step()
 
     data = camera.read()
@@ -306,6 +317,14 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
 
     for i in range(scene.n_envs):
         assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
+
+    # Taking the kinematic sphere out in one environment shows it in the image of that environment alone
+    ghost.set_pos((1.0, -0.8, 0.8), envs_idx=1)
+    scene.step()
+    rgb = camera.read().rgb
+    ghost_px = ((rgb[..., 2] > rgb[..., 0]) & (rgb[..., 2] - rgb[..., 0] > 100)).sum(dim=(-2, -1))
+    assert ghost_px[0] == 0
+    assert ghost_px[1] > 20
 
 
 @pytest.mark.slow  # ~200s
@@ -357,7 +376,7 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
     try:
         assert (data.rgb[0] != data.rgb[1]).any(), "We should have different frames"
     except AssertionError:
-        if sys.platform == "darwin" and scene.visualizer.is_software:
+        if sys.platform == "darwin" and is_software_rendering(scene):
             pytest.xfail("Flaky on MacOS with Apple Software Renderer.")
         raise
 
@@ -380,7 +399,7 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
         try:
             assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
         except AssertionError:
-            if sys.platform == "darwin" and scene.visualizer.is_software:
+            if sys.platform == "darwin" and is_software_rendering(scene):
                 pytest.xfail("Flaky on MacOS with Apple Software Renderer. Nothing but the background was rendered.")
             raise
 
@@ -439,20 +458,20 @@ def test_batch_renderer(n_envs, png_snapshot):
         ),
     )
 
+    scene.add_light(
+        gs.lights.SpotLight(
+            pos=(2.0, 2.0, 5.0),
+            color=(1.0, 0.5, 0.25),
+            intensity=1.0,
+            outer_angle=45.0,
+        )
+    )
     camera_common_options = dict(
         res=CAM_RES,
         pos=(-2.0, 0.0, 1.5),
         lookat=(0.0, 0.0, 1.0),
         up=(0.0, 0.0, 1.5),
         fov=70.0,
-        lights=[
-            dict(
-                pos=(2.0, 2.0, 5.0),
-                color=(1.0, 0.5, 0.25),
-                intensity=1.0,
-                directional=False,
-            )
-        ],
         use_rasterizer=True,
     )
     camera_1 = scene.add_sensor(
@@ -564,6 +583,14 @@ def test_raytracer(n_envs, png_snapshot, tol):
         ),
     )
 
+    scene.add_mesh_light(
+        morph=gs.morphs.Sphere(
+            pos=(2.0, 2.0, 5.0),
+            radius=0.5,
+        ),
+        color=(10.0, 10.0, 10.0, 1.0),
+        intensity=1.0,
+    )
     camera_common_options = dict(
         res=(128, 256),
         pos=(-2.0, 0.0, 1.5),
@@ -573,13 +600,6 @@ def test_raytracer(n_envs, png_snapshot, tol):
         model="pinhole",
         spp=64,
         denoise=False,
-        lights=[
-            dict(
-                pos=(2.0, 2.0, 5.0),
-                color=(10.0, 10.0, 10.0),
-                intensity=1.0,
-            )
-        ],
     )
     camera_1 = scene.add_sensor(
         gs.sensors.RaytracerCameraOptions(
@@ -674,13 +694,14 @@ def test_raytracer_thin_lens(show_viewer):
             color=(1.0, 0.5, 0.2),
         ),
     )
-    lights = [
-        dict(
+    scene.add_mesh_light(
+        morph=gs.morphs.Sphere(
             pos=(2.0, 2.0, 5.0),
-            color=(10.0, 10.0, 10.0),
-            intensity=1.0,
-        )
-    ]
+            radius=0.5,
+        ),
+        color=(10.0, 10.0, 10.0, 1.0),
+        intensity=1.0,
+    )
     sensors = []
     for model, focal_len in (("pinhole", 0.05), ("thinlens", 0.05), ("thinlens", 0.3)):
         sensor = scene.add_sensor(
@@ -689,7 +710,6 @@ def test_raytracer_thin_lens(show_viewer):
                 pos=CAMERA_POS,
                 lookat=CAMERA_LOOKAT,
                 fov=40.0,
-                lights=lights,
                 model=model,
                 spp=64,
                 denoise=False,

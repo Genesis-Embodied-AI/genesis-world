@@ -15,10 +15,9 @@ from uipc import builtin
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.utils.misc import tensor_to_array, geometric_mean, harmonic_mean
+from genesis.utils.misc import geometric_mean, harmonic_mean, tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 from .utils import (
     find_ipc_geometries,
     get_ipc_merged_geometry,
@@ -64,10 +63,9 @@ def test_objects_freefall(n_envs, n_substeps, show_viewer):
         show_viewer=show_viewer,
     )
 
-    asset_path = get_hf_dataset(pattern="IPC/grid20x20.obj")
     cloth = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=1.5,
             pos=(0.0, 0.0, 1.5),
             euler=(0, 0, 0),
@@ -460,10 +458,9 @@ def test_objects_colliding(n_envs, show_viewer):
         ),
     )
 
-    asset_path = get_hf_dataset(pattern="IPC/grid20x20.obj")
     cloth = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=1.5,
             pos=(0.0, 0.0, 0.2),
             euler=(90, 0, 0),

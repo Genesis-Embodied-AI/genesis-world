@@ -12,7 +12,8 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 import genesis.utils.terrain as tu
-from genesis.utils.misc import get_assets_dir, tensor_to_array
+from genesis.utils.assets import get_asset_path
+from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.collision import get_terrain_contacts_quality
@@ -311,7 +312,7 @@ def test_subterrain_parameters(show_viewer):
 
 def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     horizontal_scale = 2.0
-    path_terrain = os.path.join(get_assets_dir(), "meshes", "terrain_45.obj")
+    path_terrain = get_asset_path("meshes/terrain_45.obj")
 
     hf_terrain, xs, ys = tu.mesh_to_heightfield(path_terrain, spacing=horizontal_scale, oversample=1)
 

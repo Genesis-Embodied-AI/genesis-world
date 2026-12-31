@@ -28,7 +28,8 @@ class ElastoPlastic(Base):
     use_von_mises : bool, optional
         Whether to use von Mises yield criterion. Default is True.
     von_mises_yield_stress : float, optional
-        Yield stress for von Mises criterion. Default is 10000.
+        Stress (Pa) at which the material starts to flow under uniaxial tension or compression, as listed in material
+        data sheets (ignored if not using von Mises). Default is 10000.
     """
 
     yield_lower: NonNegativeFloat = 2.5e-2
@@ -45,7 +46,8 @@ class ElastoPlastic(Base):
             epsilon = qd.Vector([qd.log(S_proj[0, 0]), qd.log(S_proj[1, 1]), qd.log(S_proj[2, 2])])
             epsilon_hat = epsilon - (epsilon.sum() / 3)
             epsilon_hat_norm = epsilon_hat.norm(eps)
-            delta_gamma = epsilon_hat_norm - self.von_mises_yield_stress / (2 * self.mu)
+            # The yield stress is the one of a uniaxial test, whose deviatoric stress has a norm sqrt(2 / 3) as large
+            delta_gamma = epsilon_hat_norm - qd.sqrt(2.0 / 3.0) * self.von_mises_yield_stress / (2 * self.mu)
 
             if delta_gamma > 0:  # Yields
                 epsilon -= (delta_gamma / epsilon_hat_norm) * epsilon_hat

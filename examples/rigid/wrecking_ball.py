@@ -166,12 +166,6 @@ def main():
             max_collision_pairs=20 * args.pile_width * args.pile_depth * args.pile_height + 500,
             use_hibernation=args.hibernation,
         ),
-        vis_options=gs.options.VisOptions(
-            # The camera looks along +x and +y, so the light shines the same way to lift the faces it sees.
-            lights=[
-                {"type": "directional", "dir": (1.0, 1.0, -1.5), "color": (1.0, 1.0, 1.0), "intensity": 5.0},
-            ],
-        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=camera_pos,
             camera_lookat=camera_lookat,
@@ -180,6 +174,13 @@ def main():
             show_FPS=False,
         ),
         show_viewer=args.vis,
+    )
+    # The camera looks along +x and +y, so the light shines the same way to lift the faces it sees
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=5.0,
+            dir=(1.0, 1.0, -1.5),
+        ),
     )
 
     scene.add_entity(

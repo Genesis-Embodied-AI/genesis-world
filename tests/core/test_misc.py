@@ -4,6 +4,7 @@ import functools
 import gc
 import itertools
 import weakref
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import numpy as np
@@ -118,8 +119,9 @@ def test_rebuild_cache_persistence():
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["chain_with_tip"])
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild(show_viewer, tol):
+def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -130,8 +132,17 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=20.0,
+            color=(1.0, 0.0, 0.0),
+        ),
+    )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        morph=gs.morphs.Plane(
+            pos=(0.0, 1.0, 0.0),
+            plane_size=(3.0, 3.0),
+        ),
         name="plane",
     )
     parent_a = scene.add_entity(
@@ -172,6 +183,14 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         name="child_b",
     )
     child_b.attach(parent_b, parent_b.base_link.name)
+    parent_b.base_link.attach_light(
+        scene.add_light(
+            gs.lights.PointLight(
+                dimmer=0.0,
+                pos=(0.0, 0.0, 0.2),
+            ),
+        )
+    )
     parent_c = scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
@@ -187,15 +206,50 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         name="child_c",
     )
     child_c.attach(parent_c, parent_c.base_link.name)
+    linkage = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=xml_path,
+            pos=(0.0, 4.0, 0.5),
+        ),
+        name="linkage",
+    )
+    lamp = scene.add_light(
+        gs.lights.PointLight(
+            dimmer=0.0,
+        ),
+    )
+    linkage.get_link("tip[0]").attach_light(lamp, pos=(0.0, 0.0, 0.1))
     scene.build()
+    assert_allclose(lamp.get_pos(), (0.9, 4.0, 0.6), tol=tol)
     interactive_scene = InteractiveScene(scene)
     scene.step()
+    # Changes made since the scene was built, which a rebuild leaves out
+    scene.lights[0].set_color((0.0, 1.0, 0.0))
+    lamp.detach()
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
 
-    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and materialized kernels
-    interactive_scene.rebuild()
-    scene.step()
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, lights, and materialized kernels
+    interactive_scene.rebuild(
+        sensors_kwargs=[
+            gs.sensors.RasterizerCameraOptions(
+                res=(128, 128),
+                pos=(2.0, 1.0, 3.5),
+                lookat=(0.0, 1.0, 0.0),
+            ),
+        ],
+    )
+    with caplog.at_level("WARNING"):
+        scene.step()
+    assert any("2 light(s) changed" in record.getMessage() for record in caplog.records)
+    assert_allclose(
+        scene.read_lights().pos[0, 1],
+        scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
+        tol=tol,
+    )
+    assert_allclose(scene.read_lights().pos[0, 2], (0.9, 4.0, 0.6), tol=tol)
+    rgb = scene.sensors[0].read().rgb
+    assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
@@ -208,6 +262,7 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         "child_b",
         "parent_c",
         "child_c",
+        "linkage",
     ]
 
     # Stepping with lateral velocity on parent_a carries attached children along at a constant relative offset
@@ -226,6 +281,8 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
     # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
+    mjcf = ET.parse(xml_path).getroot()
+    mjcf.find("worldbody/body/geom").set("size", "0.04 0.04 0.04")
     interactive_scene.rebuild(
         entities_kwargs={
             "plane": {"spec": scene.get_entity("plane").spec},
@@ -237,6 +294,12 @@ def test_interactive_scene_rebuild(show_viewer, tol):
                 "morph": gs.morphs.Box(
                     size=(0.2, 0.2, 0.2),
                     pos=(1.0, 0.0, 0.5),
+                ),
+            },
+            "linkage": {
+                "morph": gs.morphs.MJCF(
+                    file=ET.tostring(mjcf, encoding="unicode"),
+                    pos=(0.0, 4.0, 0.5),
                 ),
             },
         }
@@ -252,7 +315,10 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         "child_b",
         "parent_c",
         "parent_copy",
+        "linkage",
     ]
+    # The light of the removed parent_b stands where its options place it, and that of the edited linkage follows its tip
+    assert_allclose(scene.read_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6)), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")
@@ -501,6 +567,7 @@ def test_morph_orientation_offset_resolution():
         (range(-2, 1), (2, 3, 0)),
         (slice(-2, None), (2, 3)),
         (slice(-1, None, -1), (3, 2, 1, 0)),
+        ([False, True, False, True], (1, 3)),
         (np.array((False, True, False, True)), (1, 3)),
         (torch.tensor((False, True, False, True)), (1, 3)),
     ),
@@ -516,6 +583,7 @@ def test_sanitize_index(index, expected):
         {0, 1},
         [[0, 1]],
         ["a"],
+        [True],
         np.array((True,), dtype=bool),
         torch.tensor((True,), dtype=torch.bool),
     ),
@@ -650,6 +718,21 @@ def test_tensor_read_write_mixed_selection():
         with pytest.raises(gs.GenesisException):
             indices_to_mask(fancy_selection, allow_fancy=False)
 
+    # Uploading numpy arrays casts, handles non-contiguous / negative-stride / 0-D inputs, avoids synchronizing CUDA,
+    # and on GPU decouples the uploaded tensor from later caller mutations.
+    for src, dtype, shape in (
+        (np.arange(12, dtype=np.float64).reshape((3, 4)), gs.tc_float, (3, 4)),
+        (np.arange(24, dtype=np.float64).reshape((6, 4))[::2], gs.tc_float, (3, 4)),
+        (np.arange(12, dtype=np.int64).reshape((3, 4))[::-1, ::-1], gs.tc_int, (3, 4)),
+        (np.array(3.5, dtype=np.float64), gs.tc_float, (3, 4)),
+    ):
+        expected = np.broadcast_to(src, shape).copy()
+        with no_cuda_sync():
+            uploaded = broadcast_tensor(src, dtype, shape)
+        if gs.device.type != "cpu":
+            src[...] = -1
+        assert_equal(uploaded, expected)
+
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [None])
@@ -775,12 +858,13 @@ def test_solver_state_change_trackers(show_viewer):
 
     solver = scene.rigid_solver
 
-    # An eager subscriber is called back inside the setter, with the environments it was given
+    # An eager subscriber is called back once per setter, whatever the setters this one calls, with the categories that
+    # changed among its own and the environments given
     eager_events = []
     solver.changelog.subscribe(
         Subscriber(
-            to=frozenset({StateChange.GEOMETRY}),
-            callback=lambda change, **indices: eager_events.append((change, indices["envs_idx"])),
+            to=frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}),
+            callback=lambda changes, **indices: eager_events.append((changes, indices["envs_idx"])),
         )
     )
     # A tracker reports every environment modified until its first pull, then the changes of its categories since its
@@ -794,7 +878,7 @@ def test_solver_state_change_trackers(show_viewer):
     assert geometry_tracker.pull() is None
 
     cube.set_pos([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], zero_velocity=False)
-    assert eager_events == [(StateChange.GEOMETRY, None)]
+    assert eager_events == [(frozenset({StateChange.GEOMETRY}), None)]
     assert not dynamics_tracker.is_modified()
     record = geometry_tracker.pull()
     assert record.changes == frozenset({StateChange.GEOMETRY})
@@ -804,7 +888,7 @@ def test_solver_state_change_trackers(show_viewer):
 
     # A setter targeting some environments reports them alone
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
-    assert eager_events[1] == (StateChange.GEOMETRY, [1])
+    assert eager_events[1:] == [(frozenset({StateChange.GEOMETRY}), [1])]
     assert_equal(geometry_tracker.pull().envs, [False, True])
 
     # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
@@ -821,6 +905,15 @@ def test_solver_state_change_trackers(show_viewer):
     cube.set_pos([[0.0, 0.0, 4.0], [0.0, 0.0, 5.0]])
     assert geometry_dynamics_tracker.is_modified(StateChange.DYNAMICS)
     assert geometry_dynamics_tracker.pull().changes == frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS})
+    eager_events.clear()
+    cube.set_pos([[0.0, 0.0, 6.0]], envs_idx=[1], zero_velocity=True)
+    assert eager_events == [(frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}), [1])]
+
+    # A setter that raises still calls back for the setters it called
+    eager_events.clear()
+    with pytest.raises(gs.GenesisException):
+        cube.set_pos([[0.0, 0.0, 4.0]] * 3, zero_velocity=True)
+    assert eager_events == [(frozenset({StateChange.DYNAMICS}), None)]
 
     # A setter modifies the solver until the next step commits it, which reports every environment modified
     assert solver.changelog.is_modified(StateChange.GEOMETRY)

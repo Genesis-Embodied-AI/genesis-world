@@ -273,10 +273,11 @@ def test_equality_grad(model_name, n_rows, request, precision, show_viewer):
     assert (qd_to_torch(cs.n_rows_equality) == n_rows).all()
 
     # Large initial velocities: the anchor velocity-product bias entering aref is quadratic in velocity, so its
-    # adjoint contribution only clears the fp64 tolerance band when the joints spin fast.
+    # adjoint contribution only clears the fp64 tolerance band when the joints spin fast. The total force depends on the
+    # configuration through the Jacobian of the constraint as well as through its force.
     def loss_fn(scene, entity):
         qpos = entity.get_qpos()
-        return (qpos[:, 0] ** 2 + 0.7 * qpos[:, 1] ** 2).sum()
+        return (qpos[:, 0] ** 2 + 0.7 * qpos[:, 1] ** 2).sum() + 0.1 * (entity.get_dofs_force() ** 2).sum()
 
     assert_grad_matches_fd(
         pair,
@@ -286,7 +287,7 @@ def test_equality_grad(model_name, n_rows, request, precision, show_viewer):
         n_steps=10,
         rtol=1e-10 if precision == "64" else 5e-5,
         atol=1e-10 if precision == "64" else 5e-5,
-        eps=1e-3 if precision == "64" else 3e-2,
+        eps=1e-4 if precision == "64" else 3e-2,
     )
 
 

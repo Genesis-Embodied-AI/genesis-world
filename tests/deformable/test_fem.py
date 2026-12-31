@@ -13,7 +13,6 @@ from genesis.engine.render_context import Lines, Points
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required
@@ -1106,10 +1105,9 @@ def test_implicit_sap_coupler_sphere_box(precision, show_viewer):
             model="linear_corotated",
         ),
     )
-    asset_path = get_hf_dataset(pattern="meshes/cube8.obj")
     box = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/meshes/cube8.obj",
+            file="meshes/cube8.obj",
             pos=(0.0, 0.0, 2 * SPHERE_RADIUS + BOX_SIZE),
             scale=BOX_SIZE,
         ),

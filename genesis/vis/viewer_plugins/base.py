@@ -1,27 +1,51 @@
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
+
+from genesis.options.viewer_plugins import ViewerPluginOptions
+from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
-    from genesis.ext.pyrender.viewer import Viewer
+    from genesis.vis.rasterizer.scene import Node
+    from genesis.vis.rasterizer.viewer import Viewer
 
 
 EVENT_HANDLE_STATE = Literal[True] | None
 EVENT_HANDLED: Literal[True] = True
 
 
-class ViewerPlugin:
+# The plugin class of each class of viewer plugin options, as 'ViewerPlugin.__init_subclass__' records it
+VIEWER_PLUGINS_MAP: Registry[ViewerPluginOptions, "ViewerPlugin"] = Registry()
+
+
+class ViewerPlugin[OptionsT: ViewerPluginOptions]:
     """
     Base class for handling pyglet.window.Window events.
+
+    A plugin class states the class of the options configuring it as its generic argument, such as
+    ``class MyPlugin(ViewerPlugin[MyPluginOptions])``, and takes an instance of them as its only required argument. The
+    viewer then creates it from these options, or from a subclass of them, given to ``ViewerOptions.plugins`` or to
+    ``Viewer.add_plugin``. A plugin stating no options is instantiated by the user and given to ``Viewer.add_plugin``.
     """
 
-    def __init__(self):
+    overlay_label: ClassVar[str | None] = None
+    """The name under which the control panel of the viewer lets the user attach and detach the plugin at runtime.
+
+    None leaves the plugin out of the panel. A plugin naming itself must support being built and closed on a live viewer,
+    and its options must have a default for every field.
+    """
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        VIEWER_PLUGINS_MAP.record(cls, ViewerPlugin)
+
+    def __init__(self, options: OptionsT | None = None):
+        self.options = options
         self.viewer: "Viewer | None" = None
         self.camera: "Node | None" = None
         self.scene: "Scene | None" = None
 
     def build(self, viewer: "Viewer", camera: "Node", scene: "Scene"):
-        """Build and initialize the plugin with pyrender viewer context."""
+        """Build and initialize the plugin with the viewer context."""
 
         self.viewer = viewer
         self.camera = camera

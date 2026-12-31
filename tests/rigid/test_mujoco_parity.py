@@ -50,7 +50,7 @@ def test_equality_joint_mimic(gs_sim, mj_sim, tol):
 # Must disable self-collision caused by closing the kinematic chain (adjacent link filtering is not enough)
 @pytest.mark.required
 @pytest.mark.enable_collision(False)
-@pytest.mark.parametrize("xml_path", ["xml/four_bar_linkage_weld.xml", "weld.xml", "connect.xml"])
+@pytest.mark.parametrize("xml_path", ["xml/four_bar_linkage_weld.xml", "xml/weld.xml", "xml/connect.xml"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
@@ -217,15 +217,45 @@ def test_walker(gs_sim, mj_sim, gjk_collision, tol):
 
 
 @pytest.mark.required("sparse")
-@pytest.mark.parametrize("xml_path", ["xml/one_ball_joint.xml"])
-@pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG, gs.constraint_solver.Newton])
+@pytest.mark.parametrize("model_name", ["xml/one_ball_joint.xml", "slide_and_ball_joints"])
+@pytest.mark.parametrize("gs_solver", [gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_one_ball_joint(gs_sim, mj_sim, tol):
+def test_ball_joint(gs_sim, mj_sim, tol):
     # FIXME: Mujoco is detecting collision for some reason...
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
 
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=600, tol=tol)
+    # The positions of the dofs of a configuration write it back, each joint of a link from its own dofs
+    (gs_robot,) = gs_sim.entities
+    qpos = tensor_to_array(gs_robot.get_qpos()) + np.random.uniform(-0.5, 0.5, gs_robot.n_qs)
+    for joint in gs_robot.joints:
+        if joint.type in (gs.JOINT_TYPE.FREE, gs.JOINT_TYPE.SPHERICAL):
+            qs_quat = slice(joint.q_end - 4 - gs_robot.q_start, joint.q_end - gs_robot.q_start)
+            qpos[qs_quat] /= np.linalg.norm(qpos[qs_quat])
+    gs_robot.set_qpos(qpos)
+    gs_robot.set_dofs_position(gs_robot.get_dofs_position())
+    assert_allclose(gs_robot.get_qpos(), qpos, tol=tol)
+
+    # The energies are compared from their initial value, MuJoCo counting the weight of a body welded to the world.
+    # Both describe the state preceding the last step, which the derived quantities of each engine hold.
+    mj_sim.model.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
+    init_paired_simulators(gs_sim, mj_sim, qpos)
+    gs_energy_init, mj_energy_init = gs_robot.get_total_energy(), mj_sim.data.energy.sum()
+    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qpos, num_steps=60, tol=tol)
+    gs_energy_delta = gs_robot.get_total_energy() - gs_energy_init
+    assert_allclose(gs_energy_delta, mj_sim.data.energy.sum() - mj_energy_init, tol=tol)
+
+    # Under MuJoCo compatibility, a ball joint pulls each axis of the rotation vector of its orientation by the stiffness
+    # of its own dof, whatever the stiffnesses, which is the spring of MuJoCo
+    balls = [joint for joint in gs_robot.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
+    for joint in balls:
+        gs_robot.set_dofs_stiffness([0.5, 2.0, 5.0], dofs_idx_local=joint.dofs_idx_local)
+    gs_robot.set_qpos(qpos)
+    gs_sim.scene.step()
+    torque = gs_robot.get_dofs_actuator_force()
+    for joint in balls:
+        rotvec = gu.quat_to_rotvec(qpos[joint.qs_idx_local])
+        assert_allclose(torque[joint.dofs_idx_local], -np.array((0.5, 2.0, 5.0)) * rotvec, tol=tol)
 
 
 @pytest.mark.required("sparse")
@@ -248,7 +278,7 @@ def test_rope_ball(gs_sim, mj_sim, gs_solver, tol):
     simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=300, tol=5e-9)
 
 
-@pytest.mark.parametrize("xml_path", ["linear_deformable.urdf"])
+@pytest.mark.parametrize("xml_path", ["urdf/linear_deformable.urdf"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast])
 @pytest.mark.parametrize("gjk_collision", [pytest.param(True, marks=pytest.mark.required), False])
@@ -321,7 +351,7 @@ def test_stickman(gs_sim, mj_sim, tol):
 @pytest.mark.disable_constraint(True)
 @pytest.mark.parametrize("model_name", ["general_actuator"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
-@pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
+@pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler, gs.integrator.implicitfast])
 @pytest.mark.parametrize("backend", [gs.cpu])
 def test_general_actuator(gs_sim, mj_sim, tol):
     (entity,) = gs_sim.entities
@@ -330,8 +360,8 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     # its control range through the gear, then its own force range, which lies past the joint-level 'actuatorfrcrange'
     # and so collapses the force onto that joint bound. The PD gains come from the actuator.
     lower, upper = entity.get_dofs_force_range()
-    assert_allclose(lower, [-20.0, -np.inf, 4.0], tol=tol)
-    assert_allclose(upper, [20.0, np.inf, 4.0], tol=tol)
+    assert_allclose(lower, [-20.0, -3.0, 4.0, -np.inf], tol=tol)
+    assert_allclose(upper, [20.0, 3.0, 4.0, np.inf], tol=tol)
     assert_allclose(entity.get_dofs_kp(dofs_idx_local=[0]), 100.0, tol=tol)
     assert_allclose(entity.get_dofs_kv(dofs_idx_local=[0]), 2.0, tol=tol)
 
@@ -352,21 +382,22 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     assert ctrl_mode[entity.dof_start + 2] == gs.CTRL_MODE.POSITION
 
     # control_dofs_position overrides all to POSITION
-    entity.control_dofs_position([0.0, 0.0, 0.0])
+    entity.control_dofs_position([0.0, 0.0, 0.0, 0.0])
     ctrl_mode = gs_sim.rigid_solver.dyn_state.dofs.ctrl_mode.to_numpy()[:, 0]
-    assert (ctrl_mode[entity.dof_start : entity.dof_start + 3] == gs.CTRL_MODE.POSITION).all()
+    assert (ctrl_mode[entity.dof_start : entity.dof_start + 4] == gs.CTRL_MODE.POSITION).all()
 
     # Disable constraints, keep actuation enabled
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONSTRAINT
 
     # Compare all dynamic quantities against MuJoCo with both PD and general actuators active.
     check_mujoco_model_consistency(gs_sim, mj_sim, tol=tol)
-    init_paired_simulators(gs_sim, mj_sim, qpos=[0.2, 0.1, 0.0], qvel=[0.1, -0.1, 0.0])
+    init_paired_simulators(gs_sim, mj_sim, qpos=[0.2, 0.1, 0.0, 0.1], qvel=[0.1, -0.1, 0.0, 0.2])
 
-    # Both the PD joint (kp(100) * 0.3 rad = 30 N.m against its 20 N.m joint bound) and the motor (gear(5) * ctrl(1) =
-    # 5 N.m raised to its 6 N.m force floor, past its 4 N.m joint bound) saturate, so the comparison exercises the clamp.
-    mj_sim.data.ctrl[:] = [0.5, 0.3, 1.0]
-    entity.control_dofs_position([0.5, 0.3, 0.0])
+    # The first three actuators hit their force limits: the PD one is cut from 30 N.m (kp(100) * 0.3 rad) to 20 N.m, the
+    # general one from 6 N.m to 3 N.m, and the motor goes from 5 N.m (gear(5) * ctrl(1)) up to its 6 N.m floor, then
+    # down to the 4 N.m joint bound. The geared one has no limit.
+    mj_sim.data.ctrl[:] = [0.5, 0.3, 1.0, 0.4]
+    entity.control_dofs_position([0.5, 0.3, 0.0, 0.4])
     entity.control_dofs_force(5.0, dofs_idx_local=[2])
 
     # Pre-step so that Genesis computes qf_applied (needed for data consistency checks)

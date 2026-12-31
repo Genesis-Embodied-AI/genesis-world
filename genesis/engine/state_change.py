@@ -14,7 +14,7 @@ import enum
 import functools
 import inspect
 import weakref
-from collections.abc import Callable, Iterable, Iterator, KeysView
+from collections.abc import Callable, Collection, Iterable, Iterator, KeysView
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import chain
@@ -30,7 +30,7 @@ from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
-from genesis.utils.misc import indices_to_mask
+from genesis.utils.misc import indices_to_mask, register_fast_launch_tracker
 
 
 class StateChange(gs.IntEnum):
@@ -1601,7 +1601,7 @@ class ChangeLog:
         Parameters
         ----------
         subscriber : Subscriber
-            The subscriber, called back inside each tagged method recording a change of its categories.
+            The subscriber, called back as a tagged method that changed any of its categories returns.
         """
         self._subscribers.append(subscriber)
 
@@ -1629,45 +1629,88 @@ class ChangeLog:
 
 
 class SubscriberCallback(Protocol):
-    """The function a subscriber calls back with the category of a change and the indices it happened at.
+    """The function a subscriber calls back with the categories that changed and the indices they changed at.
 
-    The indices name the environments the change reached by 'envs_idx', None for all of them.
+    The indices name the environments the changes reached by 'envs_idx', None for all of them.
     """
 
-    def __call__(self, change: StateChange, **indices: IndexType | None) -> None: ...
+    def __call__(self, changes: frozenset[StateChange], **indices: IndexType | None) -> None: ...
 
 
 class Subscriber:
-    """A callback that a trackable calls inside a tagged method, as a change happens.
+    """A callback that a trackable calls as a tagged method returns, for the changes of its state the method made.
 
     A consumer registers it through 'ChangeLog.subscribe'. It is reserved for a consumer that must react before the
-    tagged method returns, such as the interactive viewer showing a setter at once. Any other consumer reads a tracker
-    when it chooses (see 'Tracker'), since a callback runs inside every call of its categories and costs time in each.
+    setter returns, such as the interactive viewer showing a setter at once. Any other consumer reads a tracker when it
+    chooses (see 'Tracker'), since a callback runs inside every setter of its categories and costs time in each.
 
     Parameters
     ----------
     to : frozenset[StateChange]
         The categories the subscriber is called back for.
     callback : SubscriberCallback
-        The function called back with the category of each change and the indices it happened at.
+        The function called back with the categories that changed and the indices they changed at.
     """
 
     def __init__(self, to: frozenset[StateChange], callback: SubscriberCallback):
         self.to = to
         self.callback = callback
 
-    def notify(self, change: StateChange, **indices: IndexType | None) -> None:
-        """Call back the subscriber for a change at some indices, ignoring any change outside its categories.
+    def notify(self, changes: Collection[int], **indices: IndexType | None) -> None:
+        """Call back the subscriber once for changes at some indices, ignoring the changes outside its categories.
 
         Parameters
         ----------
-        change : StateChange
-            The category of the change.
+        changes : Collection[int]
+            The categories that changed.
         **indices : IndexType | None
-            The indices the change happened at (see 'SubscriberCallback').
+            The indices the changes happened at (see 'SubscriberCallback').
         """
-        if change in self.to:
-            self.callback(_STATE_CHANGES[change], **indices)
+        changes = frozenset(change for change in self.to if change in changes)
+        if changes:
+            self.callback(changes, **indices)
+
+
+class mutation_scope:
+    """Notify the subscribers of some trackables once for the changes a block makes, as the outermost block ends.
+
+    Every call of a tagged method is such a block (see 'mutates'). A subscriber of several of the trackables is called
+    back once for all of them. A block that raises notifies the changes it made.
+
+    Parameters
+    ----------
+    *trackables : TrackableMixin
+        The trackables the block changes, such as solvers.
+    envs_idx : IndexType | None, optional
+        The environments the block changes, all of them if None. Defaults to None.
+    """
+
+    # A class, cheaper to enter than a generator, since every setter enters one
+    __slots__ = ("_logs_items", "_envs_idx", "_previous_masks")
+
+    def __init__(self, *trackables: "TrackableMixin", envs_idx: IndexType | None = None) -> None:
+        # The items each change log is written at, which the tagged methods alone name (see 'ItemsMask')
+        self._logs_items = [(trackable.changelog, None) for trackable in trackables]
+        self._envs_idx = envs_idx
+
+    def __enter__(self) -> None:
+        # The innermost block supplies the mask, and the outermost one gathers the changes of all of them
+        self._previous_masks = []
+        for log, items in self._logs_items:
+            self._previous_masks.append((log, log._write_mask))
+            if log._write_mask is None:
+                log._mutation_changes.clear()
+            log._write_mask = ItemsMask(self._envs_idx, items)
+
+    def __exit__(self, *exc_info: Any) -> None:
+        subscribers_changes: dict[Subscriber, set[int]] = {}
+        for log, previous_mask in self._previous_masks:
+            log._write_mask = previous_mask
+            if previous_mask is None:
+                for subscriber in log._subscribers:
+                    subscribers_changes.setdefault(subscriber, set()).update(log._mutation_changes)
+        for subscriber, changes in subscribers_changes.items():
+            subscriber.notify(changes, envs_idx=self._envs_idx)
 
 
 class TrackableMixin:
@@ -2180,6 +2223,7 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
 
 # The tracker of every launch, installed once the first change log tracks arrays
 _LAUNCH_TRACKER = _LaunchTracker()
+register_fast_launch_tracker(_LAUNCH_TRACKER)
 
 
 def _install_launch_tracker() -> None:
@@ -2350,7 +2394,9 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
     A method writing the state records the arrays every kernel it names may write, whether it launched them or wrote
     their arrays through zero-copy views instead, so that a zero-copy write lives in a tagged method next to the kernel
     it stands for. The argument 'envs_idx' of the method names the environments written, all of them if it has none.
-    The outermost tagged call notifies the eager subscribers once (see 'Subscriber').
+
+    The outermost tagged call notifies the eager subscribers once (see 'Subscriber'), so a method calling several tagged
+    ones is tagged as well.
 
     Parameters
     ----------
@@ -2394,16 +2440,11 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             ]
             n_args = len(args)
             envs_idx = args[i_envs] if 0 <= i_envs < n_args else kwargs.get("envs_idx")
-            # The innermost setter supplies the mask. Only the outermost one notifies subscribers of all the
-            # changes made by nested calls, launches and restores.
-            previous_masks = []
+            scope = mutation_scope(envs_idx=envs_idx)
             for log_ref, items_params in method_writes.logs_items_params:
                 log = log_ref()
                 if log is None:
                     continue
-                previous_masks.append((log, log._write_mask))
-                if log._write_mask is None:
-                    log._mutation_changes.clear()
                 items = None
                 if log._is_tracking_item_indices and items_params:
                     indices = []
@@ -2412,21 +2453,12 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                         if item_value is not None:
                             indices.append((name, item_value))
                     items = tuple(indices) or None
-                log._write_mask = ItemsMask(envs_idx, items)
-            try:
+                scope._logs_items.append((log, items))
+            with scope:
                 result = method(self, *args, **kwargs)
                 for log, write, n_records in writes:
                     if log._n_recorded_launches == n_records:
                         log._record_write(write, envs_idx)
-            finally:
-                for log, previous_mask in previous_masks:
-                    log._write_mask = previous_mask
-            for log, previous_mask in previous_masks:
-                if previous_mask is not None:
-                    continue
-                for subscriber in log._subscribers:
-                    for changed in log._mutation_changes & subscriber.to:
-                        subscriber.notify(changed, envs_idx=envs_idx)
             return result
 
         @functools.wraps(method)

@@ -13,13 +13,16 @@ import pyglet
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.ext import pyrender
-from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+from genesis.options.viewer_plugins import DefaultControls, ImGuiOverlay, ViewerPluginOptions
 from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin, redirect_libc_stderr, tensor_to_array
 from genesis.utils.tools import Rate
+from genesis.vis import rasterizer
 from genesis.vis.keybindings import Key, KeyAction, Keybind, KeyMod
-from genesis.vis.viewer_plugins import DefaultControlsPlugin
+
+# Imported for the overlay plugin to be registered for its options
+from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin  # noqa: F401
+from genesis.vis.viewer_plugins import VIEWER_PLUGINS_MAP
 
 if TYPE_CHECKING:
     from genesis.options.vis import ViewerOptions
@@ -27,14 +30,14 @@ if TYPE_CHECKING:
 
 
 class ViewerLock:
-    def __init__(self, pyrender_viewer):
-        self._pyrender_viewer = pyrender_viewer
+    def __init__(self, viewer_window):
+        self._window = viewer_window
 
     def __enter__(self):
-        self._pyrender_viewer.render_lock.acquire()
+        self._window.render_lock.acquire()
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self._pyrender_viewer.render_lock.release()
+        self._window.render_lock.release()
 
 
 class Viewer(BuildableMixin, RBC):
@@ -51,16 +54,19 @@ class Viewer(BuildableMixin, RBC):
 
         self._enable_help_text = options.enable_help_text
         self._plugins: list["ViewerPlugin"] = []
+        plugins_options = list(options.plugins)
         if options.enable_default_keybinds:
-            self._plugins.append(DefaultControlsPlugin())
-        if options.enable_gui:
-            self._plugins.append(ImGuiOverlayPlugin())
+            plugins_options.insert(0, DefaultControls())
+        if options.enable_gui and not any(isinstance(plugin, ImGuiOverlay) for plugin in plugins_options):
+            plugins_options.append(ImGuiOverlay())
+        for plugin_options in plugins_options:
+            self.add_plugin(plugin_options)
 
         # Validate viewer options
         if any(e.shape != (3,) for e in (self._camera_init_pos, self._camera_init_lookat, self._camera_up)):
             gs.raise_exception("ViewerOptions.camera_(pos|lookat|up) must be sequences of length 3.")
 
-        self._pyrender_viewer = None
+        self._window = None
         self.context = context
         self.context.add_view(self, is_debug=True)
         self.scene = None
@@ -90,11 +96,11 @@ class Viewer(BuildableMixin, RBC):
         self.setup_camera()
 
         # Reuse an existing window across an InteractiveScene rebuild instead of opening a new one (which
-        # would close and reopen the OS window). The preserved pyrender viewer is re-pointed at the rebuilt
+        # would close and reopen the OS window). The preserved viewer window is re-pointed at the rebuilt
         # scene graph in place.
-        if self._pyrender_viewer is not None:
-            self._pyrender_viewer.rebind(self.context, self._plugins)
-            self.lock = ViewerLock(self._pyrender_viewer)
+        if self._window is not None:
+            self._window.rebind(self.context, self._plugins)
+            self.lock = ViewerLock(self._window)
             self._is_built = True
             return
 
@@ -132,7 +138,7 @@ class Viewer(BuildableMixin, RBC):
             try:
                 gs.logger.debug(f"Trying to create OpenGL Context for PYOPENGL_PLATFORM='{platform}'...")
                 with open(os.devnull, "w") as stderr, redirect_libc_stderr(stderr):
-                    self._pyrender_viewer = pyrender.Viewer(
+                    self._window = rasterizer.Viewer(
                         context=self.context,
                         viewport_size=self._res,
                         run_in_thread=self._run_in_thread,
@@ -146,8 +152,8 @@ class Viewer(BuildableMixin, RBC):
                         refresh_rate=self._refresh_rate,
                     )
                     if not self._run_in_thread:
-                        self._pyrender_viewer.start(auto_refresh=False)
-                    self._pyrender_viewer.wait_until_initialized()
+                        self._window.start(auto_refresh=False)
+                    self._window.wait_until_initialized()
                 break
             except (OpenGL.error.Error, RuntimeError) as e:
                 # Invalid OpenGL context. Trying another platform if any...
@@ -155,9 +161,9 @@ class Viewer(BuildableMixin, RBC):
                 gs.logger.debug("".join(traceback.format()))
 
                 # Clear broken OpenGL context if it went this far
-                if self._pyrender_viewer is not None:
-                    self._pyrender_viewer.close()
-                    self._pyrender_viewer = None
+                if self._window is not None:
+                    self._window.close()
+                    self._window = None
 
                 if i == len(all_opengl_platforms) - 1:
                     raise
@@ -167,7 +173,7 @@ class Viewer(BuildableMixin, RBC):
                 if opengl_platform_orig is not None:
                     os.environ["PYOPENGL_PLATFORM"] = opengl_platform_orig
 
-        self.lock = ViewerLock(self._pyrender_viewer)
+        self.lock = ViewerLock(self._window)
 
         dt = self.scene.sim.dt
         # Real-time target step rate the pacer aims for; compare against the reported "Running at X FPS" to tell
@@ -181,13 +187,13 @@ class Viewer(BuildableMixin, RBC):
         self._is_built = True
 
     def run(self):
-        if self._pyrender_viewer is None:
+        if self._window is None:
             gs.raise_exception("Viewer must be built successfully before calling this method.")
-        self._pyrender_viewer.run()
+        self._window.run()
 
     def stop(self):
-        if self._pyrender_viewer is not None and self._pyrender_viewer.is_active:
-            self._pyrender_viewer.close()
+        if self._window is not None and self._window.is_active:
+            self._window.close()
 
     def destroy(self):
         self.stop()
@@ -195,22 +201,22 @@ class Viewer(BuildableMixin, RBC):
         self._is_built = False
 
     def is_alive(self):
-        if self._pyrender_viewer is None:
+        if self._window is None:
             return False
-        if self._pyrender_viewer._exception is not None:
-            if self._pyrender_viewer.is_active:
+        if self._window._exception is not None:
+            if self._window.is_active:
                 try:
-                    self._pyrender_viewer.close()
+                    self._window.close()
                 except Exception:
                     pass
-            gs.raise_exception_from("Unexpected viewer error.", self._pyrender_viewer._exception)
-        return self._pyrender_viewer.is_active
+            gs.raise_exception_from("Unexpected viewer error.", self._window._exception)
+        return self._window.is_active
 
     def setup_camera(self):
         yfov = self._camera_fov / 180.0 * np.pi
         pose = gu.pos_lookat_up_to_T(self._camera_init_pos, self._camera_init_lookat, self._camera_up)
         self._camera_up = pose[:3, 1].copy()
-        self._camera_node = self.context.add_node(pyrender.PerspectiveCamera(yfov=yfov), pose=pose)
+        self._camera_node = self.context.add_node(rasterizer.PerspectiveCamera(yfov=yfov), pose=pose)
 
     def update(self, auto_refresh=None, force=False):
         """Sync the drawn scene with the scene and repaint the window, at most refresh_rate times per second.
@@ -233,16 +239,16 @@ class Viewer(BuildableMixin, RBC):
         if force or is_refresh_due:
             self._last_refresh_time = now
             with self.lock:
-                # The context syncs the scene once a step or a setter made it stale (see 'Visualizer.sync')
+                # The context syncs the scene once a step or a setter made it stale (see 'RasterizerContext.update')
                 self.context.update()
 
                 # Refresh viewer by default if and if this is possible
                 if auto_refresh is None:
-                    viewer_thread = self._pyrender_viewer._thread or threading.main_thread()
+                    viewer_thread = self._window._thread or threading.main_thread()
                     auto_refresh = viewer_thread == threading.current_thread()
 
-                if auto_refresh and not self._pyrender_viewer.run_in_thread:
-                    self._pyrender_viewer.refresh()
+                if auto_refresh and not self._window.run_in_thread:
+                    self._window.refresh()
 
     def update_on_sim_step(self, advanced):
         """Run the per-step callbacks of the viewer, then pace the stepping loop.
@@ -251,7 +257,7 @@ class Viewer(BuildableMixin, RBC):
         paced to real time scaled by realtime_factor. Otherwise (a paused scene), it waits one refresh period of the
         viewer, so that a paused loop does not spin. The window stays responsive during the wait (see 'sleep').
         """
-        self._pyrender_viewer.update_on_sim_step(advanced)
+        self._window.update_on_sim_step(advanced)
 
         # Read the pacer once, since the realtime_factor setter may swap it from the viewer thread
         step_pacer = self._step_pacer
@@ -270,8 +276,12 @@ class Viewer(BuildableMixin, RBC):
         refresh rate, which repaints it and handles the user input. A window with a thread of its own is serviced by
         that thread, and the caller just sleeps.
         """
+        # Without any time to wait, a refresh would repaint what the caller just drew if drawing it took longer than a
+        # refresh period
+        if duration <= 0.0:
+            return
         time_end = time.perf_counter() + duration
-        if not self._pyrender_viewer.run_in_thread:
+        if not self._window.run_in_thread:
             time_refresh = self._last_refresh_time + 1.0 / self._refresh_rate
             while time_refresh < time_end:
                 time.sleep(max(time_refresh - time.perf_counter(), 0.0))
@@ -280,7 +290,7 @@ class Viewer(BuildableMixin, RBC):
         time.sleep(max(time_end - time.perf_counter(), 0.0))
 
     def close_offscreen(self, render_target):
-        return self._pyrender_viewer.close_offscreen(render_target)
+        return self._window.close_offscreen(render_target)
 
     def render_offscreen(
         self,
@@ -294,7 +304,7 @@ class Viewer(BuildableMixin, RBC):
         env_idx=None,
         debug_view=True,
     ):
-        return self._pyrender_viewer.render_offscreen(
+        return self._window.render_offscreen(
             camera_node,
             render_target,
             rgb,
@@ -333,7 +343,7 @@ class Viewer(BuildableMixin, RBC):
             if lookat is not None:
                 lookat = tensor_to_array(lookat, dtype=np.float64)
         self._camera_up = pose[:3, 1].copy()
-        self._pyrender_viewer.trackball.set_camera_pose(pose, lookat)
+        self._window.trackball.set_camera_pose(pose, lookat)
 
     def follow_entity(self, entity, fixed_axis=(None, None, None), smoothing=None, fix_orientation=False):
         """
@@ -364,8 +374,8 @@ class Viewer(BuildableMixin, RBC):
         if entity_pos.ndim > 1:  # check for multiple envs
             entity_pos = entity_pos[0]
         # numpy < 2.0 doesn't support the copy keyword argument in np.asarray()
-        camera_transform = np.array(self._pyrender_viewer.trackball.pose, copy=True)
-        camera_pos = np.array(self._pyrender_viewer.trackball.pose[:3, 3])
+        camera_transform = np.array(self._window.trackball.pose, copy=True)
+        camera_pos = np.array(self._window.trackball.pose[:3, 3])
 
         if self._follow_smoothing is not None:
             # Smooth viewer movement with a low-pass filter
@@ -401,7 +411,7 @@ class Viewer(BuildableMixin, RBC):
         keybinds : Keybind
             One or more Keybind objects to register. See Keybind documentation for usage.
         """
-        self._pyrender_viewer.register_keybinds(*keybinds, overwrite=overwrite)
+        self._window.register_keybinds(*keybinds, overwrite=overwrite)
 
     @gs.assert_built
     def remap_keybind(
@@ -425,7 +435,7 @@ class Viewer(BuildableMixin, RBC):
         new_key_action : KeyAction, optional
             The new type of key action. If not provided, the key action of the old keybind is used.
         """
-        self._pyrender_viewer.remap_keybind(
+        self._window.remap_keybind(
             keybind_name,
             new_key,
             new_key_mods,
@@ -442,24 +452,32 @@ class Viewer(BuildableMixin, RBC):
         keybind_name : str
             The name of the keybind to remove.
         """
-        self._pyrender_viewer.remove_keybind(keybind_name)
+        self._window.remove_keybind(keybind_name)
 
-    def add_plugin(self, plugin: "ViewerPlugin") -> "ViewerPlugin":
+    def add_plugin(self, plugin: "ViewerPluginOptions | ViewerPlugin") -> "ViewerPlugin":
         """
         Add a viewer plugin to the viewer.
 
         Parameters
         ----------
+        plugin : ViewerPluginOptions | ViewerPlugin
+            The options of the viewer plugin to create and add, or the plugin itself.
+
+        Returns
+        -------
         plugin : ViewerPlugin
-            The viewer plugin to add.
+            The viewer plugin added.
         """
+        if isinstance(plugin, ViewerPluginOptions):
+            plugin = VIEWER_PLUGINS_MAP.create(plugin)
+
         # Register first so a failure in the plugin's build() leaves the viewer's plugin set unchanged; the plugin
         # is only recorded once it has successfully attached. The render lock serializes the attach with the viewer
         # thread when running in a thread; it is reentrant, so this is a no-op when called from a render callback
         # (e.g. the overlay Plugins tab) that already holds it.
         if self._is_built:
-            with self._pyrender_viewer.render_lock:
-                self._pyrender_viewer.register_plugin(plugin)
+            with self._window.render_lock:
+                self._window.register_plugin(plugin)
         self._plugins.append(plugin)
         return plugin
 
@@ -474,12 +492,12 @@ class Viewer(BuildableMixin, RBC):
         """
         if plugin in self._plugins:
             self._plugins.remove(plugin)
-        if self._is_built and plugin in self._pyrender_viewer.plugins:
+        if self._is_built and plugin in self._window.plugins:
             # Hold the (reentrant) render lock so the detach is serialized with the viewer thread, then drop the
             # plugin via copy-on-write so a dispatch loop already iterating self.plugins finishes on its snapshot.
-            with self._pyrender_viewer.render_lock:
-                self._pyrender_viewer.plugins = [p for p in self._pyrender_viewer.plugins if p is not plugin]
-                self._pyrender_viewer.remove_handlers(plugin)
+            with self._window.render_lock:
+                self._window.plugins = [p for p in self._window.plugins if p is not plugin]
+                self._window.remove_handlers(plugin)
                 plugin.on_close()
 
     @gs.assert_built
@@ -489,7 +507,7 @@ class Viewer(BuildableMixin, RBC):
 
         Stopping prompts for a destination file. This is the same on-screen capture toggled by the 'R' shortcut.
         """
-        return self._pyrender_viewer.toggle_recording()
+        return self._window.toggle_recording()
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -498,7 +516,7 @@ class Viewer(BuildableMixin, RBC):
     @property
     def recording(self) -> bool:
         """Whether the viewer is currently recording its on-screen output to a video file."""
-        return self._pyrender_viewer.is_recording
+        return self._window.is_recording
 
     @property
     def plugins(self):
@@ -537,21 +555,21 @@ class Viewer(BuildableMixin, RBC):
         """
         Get the camera's current position.
         """
-        return np.array(self._pyrender_viewer.trackball.pose[:3, 3])
+        return np.array(self._window.trackball.pose[:3, 3])
 
     @property
     def camera_lookat(self):
         """
         Get the camera's current lookat point, which it orbits about.
         """
-        return self._pyrender_viewer.trackball.target.copy()
+        return self._window.trackball.target.copy()
 
     @property
     def camera_pose(self):
         """
         Get the camera's current pose represented by a 4x4 matrix.
         """
-        return np.array(self._pyrender_viewer.trackball.pose)
+        return np.array(self._window.trackball.pose)
 
     @property
     def camera_up(self):

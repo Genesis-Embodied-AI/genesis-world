@@ -9,6 +9,7 @@ import torch
 import genesis as gs
 from genesis.constants import link_ref_frame
 from genesis.engine.render_context import DynamicTextureMixin
+from genesis.engine.state_change import mutates
 from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
@@ -840,6 +841,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         return self._solver.get_links_ang(links_idx, envs_idx)
 
     @gs.assert_built
+    @mutates
     def set_pos(self, pos, envs_idx=None, *, zero_velocity=False, relative=True):
         """
         Set position of the entity's base link.
@@ -865,6 +867,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         self._solver.set_base_links_pos(pos, self.base_link_idx, envs_idx, relative=relative)
 
     @gs.assert_built
+    @mutates
     def set_quat(self, quat, envs_idx=None, *, zero_velocity=False, relative=True):
         """
         Set quaternion of the entity's base link.
@@ -889,6 +892,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         self._solver.set_base_links_quat(quat, self.base_link_idx, envs_idx, relative=relative)
 
     @gs.assert_built
+    @mutates
     def set_qpos(self, qpos, qs_idx_local=None, envs_idx=None, *, zero_velocity=False):
         """
         Set the entity's qpos.
@@ -928,6 +932,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         self._solver.set_dofs_velocity(velocity, dofs_idx, envs_idx)
 
     @gs.assert_built
+    @mutates
     def set_dofs_position(self, position, dofs_idx_local=None, envs_idx=None, *, zero_velocity=False):
         """
         Set the entity's dofs' position.
@@ -1723,17 +1728,6 @@ class RigidEntity(KinematicEntity):
         # (e.g. the ground plane).
         self._is_local_collision_mask = isinstance(self._morph, (gs.morphs.MJCF, gs.morphs.USD))
 
-        # Imported here since the couplers import the rigid entity package
-        from genesis.engine.couplers import IPCCoupler
-
-        # Make sure that the entity is not object
-        if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
-            and self.material.coup_type == "ipc_only"
-            and any(l_desc.is_robot for l_desc in self._desc.links)
-        ):
-            gs.raise_exception("`RigidMaterial.coup_type='ipc_only'` only supported by rigid non-articulated objects.")
-
         super()._load_model()
 
         # Gathered once every variant is added, since the collision geoms of the variants of a link follow its own
@@ -2031,7 +2025,8 @@ class RigidEntity(KinematicEntity):
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         allow_fast_approx : bool
             Whether to approximate each collision geometry by its pre-computed AABB in geometry-local frame, which is
-            faster but looser than the box of its vertices.
+            faster but looser than the box of its vertices. The approximate box of a plane spans the whole plane rather
+            than the size it is drawn at. Defaults to False.
 
         Returns
         -------
@@ -2522,6 +2517,11 @@ class RigidEntity(KinematicEntity):
         """
         Set the entity's dofs' force range.
 
+        A dof whose drive reaches a bound applies that force, whatever its gains. With a high velocity gain and a small
+        inertia, the drive may then oscillate from one bound to the other instead of settling. Raising the armature of
+        the dof (see `set_dofs_armature`), which makes it respond slower, or decreasing the timestep prevents it. The
+        default armature of the joints of a robot file is usually enough, but MuJoCo compatibility leaves it out.
+
         Parameters
         ----------
         lower : array_like
@@ -2575,6 +2575,25 @@ class RigidEntity(KinematicEntity):
 
     @gs.assert_built
     def set_dofs_stiffness(self, stiffness, dofs_idx_local=None, envs_idx=None):
+        """
+        Set the stiffness of the joint springs of the entity's dofs, pulling each joint toward its neutral position.
+
+        The three dofs of a ball joint make one spring, which pulls its orientation back along the shortest rotation to
+        the neutral one. It is meant for deflections well below half a turn. A physical spring keeps winding up past
+        that point, whereas this one is at its strongest there and abruptly reverses, pulling from the opposite side.
+
+        Free joints have no spring.
+
+        Parameters
+        ----------
+        stiffness : float | array_like
+            The stiffness of each dof, in N/m for a translation and N.m/rad for a rotation.
+        dofs_idx_local : None | array_like, optional
+            The indices of the dofs to set. If None, all the dofs of the entity will be set. Defaults to None.
+        envs_idx : None | array_like, optional
+            The indices of the environments, which requires `RigidOptions.batch_dofs_info`. If None, all environments
+            will be considered. Defaults to None.
+        """
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_stiffness(stiffness, dofs_idx, envs_idx)
 
@@ -3013,7 +3032,8 @@ class RigidEntity(KinematicEntity):
         Gravity contributes ``-sum_i(m_i * g^T * p_i)`` over the links of the entity free to move, where ``p_i`` is the
         center-of-mass position of link *i* and ``g`` is the gravity vector obtained from the solver. Its joint springs
         contribute ``0.5 * sum_d(stiffness_d * (q_d - q0_d)^2)``, the elastic energy stored by holding each DOF away
-        from its neutral position.
+        from its neutral position. The deflection of the three DOFs of a ball joint is the rotation vector from its
+        neutral orientation.
 
         Parameters
         ----------

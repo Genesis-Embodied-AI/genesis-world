@@ -1,5 +1,7 @@
 import itertools
-from typing import TYPE_CHECKING, ClassVar
+import numbers
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -7,8 +9,11 @@ import torch
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.geom as gu
 import genesis.utils.particle as pu
 from genesis.constants import STRUCTURE
+from genesis.engine.entities.emitter import Emitter
+from genesis.engine.entities.particle_entity import check_particles_inside_boundary
 from genesis.engine.render_context import (
     ArrayRef,
     DynamicMesh,
@@ -23,6 +28,7 @@ from genesis.engine.render_context import (
     select_view_shapes,
 )
 from genesis.engine.state_change import StateChange, mutates
+from genesis.engine.states import SystemCheckpoint
 from genesis.options.solvers import MPMOptions, PBDOptions, SPHOptions
 from genesis.typing import IndexType, UnitIntervalVec4Type
 from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
@@ -39,6 +45,7 @@ from genesis.utils.misc import indices_to_mask, qd_to_torch, tensor_to_array
 from .base_solver import GravityMixin, Solver, TimeBasedMixin, kernel_set_values
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.particle_entity import ParticleEntity
     from genesis.engine.simulator import Simulator
     from genesis.options.surfaces import Surface
 
@@ -97,6 +104,21 @@ class SkinnedMeshes(Data):
     entities_is_intact: qd.Tensor = field(bool, shape=(SKINNED_ENTITIES, ENVS), kind=DataKind.STATE)
 
 
+class Emission(NamedTuple):
+    """The droplet an emitter releases at the next step in some environments."""
+
+    emitter_idx: int
+    """The index of the emitter."""
+    envs_idx: np.ndarray
+    """The environments the droplet is released in."""
+    particles_start: np.ndarray
+    """The index in the entity of the first particle of the droplet, in each of these environments."""
+    positions: np.ndarray
+    """The position of each particle."""
+    velocities: np.ndarray
+    """The velocity of each particle, or a single one for all of them."""
+
+
 class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
     """Base class of the particle-based solvers, holding what they share: the accessors of the state of the particles.
 
@@ -126,6 +148,13 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
         self._particles_is_active: qd.Tensor | None = None
         self._particles_mass: qd.Tensor | None = None
 
+        # The index of the next particle of each emitter and the droplet length it accumulated so far, in each
+        # environment, since they differ between environments reset at different times
+        self._emitters: list[Emitter] = []
+        self._emitters_next_particle: np.ndarray | None = None
+        self._emitters_acc_droplet_len: np.ndarray | None = None
+        self._pending_emissions: list[Emission] = []
+
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
         # The deprecated backend reconstructing the surface of an entity maps onto the visual options of the solver
@@ -146,6 +175,197 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
             vis_options = vis_options.model_copy(update=dict(recon_backend=recon_backend))
             self._options = self._options.model_copy(update=dict(vis=vis_options))
         super().build(n_envs)
+        self._emitters_next_particle = np.zeros((len(self._emitters), self.n_envs_), dtype=gs.np_int)
+        self._emitters_acc_droplet_len = np.zeros((len(self._emitters), self.n_envs_))
+
+    @gs.assert_unbuilt
+    def add_emitter(self, entity: "ParticleEntity", max_particles: int) -> Emitter:
+        """Create an emitter releasing the particles of one of the entities of the solver."""
+        emitter = Emitter(entity, max_particles, idx=len(self._emitters))
+        self._emitters.append(emitter)
+        return emitter
+
+    @gs.assert_built
+    def emit_particles(
+        self,
+        emitter_idx: int,
+        droplet_shape: str,
+        droplet_size: float | Sequence[float],
+        droplet_length: float | None,
+        pos: Sequence[float],
+        direction: Sequence[float],
+        theta: float,
+        speed: float,
+        p_size: float | None,
+    ) -> None:
+        """Queue the droplets an emitter releases as the next step starts (see 'Emitter.emit')."""
+        entity = self._emitters[emitter_idx].entity
+
+        if droplet_shape in ("circle", "sphere", "square", "omni"):
+            if not isinstance(droplet_size, numbers.Real):
+                gs.raise_exception(f"The size of a {droplet_shape} droplet must be a number, got {droplet_size}.")
+        elif droplet_shape == "rectangle":
+            if not isinstance(droplet_size, (tuple, list)) or len(droplet_size) != 2:
+                gs.raise_exception(f"The size of a rectangle droplet must be (width, height), got {droplet_size}.")
+        else:
+            gs.raise_exception(f"Unsupported nozzle shape: {droplet_shape}.")
+
+        direction = np.asarray(direction, dtype=gs.np_float)
+        if np.linalg.norm(direction) < gs.EPS:
+            gs.raise_exception("Zero-length direction.")
+        else:
+            direction = gu.normalize(direction)
+
+        if not np.isfinite(speed) or not (droplet_length is None or np.isfinite(droplet_length)):
+            gs.raise_exception(
+                f"The speed and the length of a droplet must be finite, got speed={speed} and "
+                f"droplet_length={droplet_length}."
+            )
+
+        p_size = entity.particle_size if p_size is None else p_size
+
+        acc_droplet_len = self._emitters_acc_droplet_len[emitter_idx]
+        if droplet_shape == "omni":
+            if not 0.0 < droplet_size < float("inf"):
+                gs.raise_exception(f"The size of an omni droplet must be positive and finite, got {droplet_size}.")
+            envs_droplet_len = np.zeros_like(acc_droplet_len)
+            is_emitting = np.ones_like(acc_droplet_len, dtype=np.bool_)
+        elif droplet_length is None:
+            # Use the speed to determine the length of the droplet in the emitting direction. A droplet shorter than a
+            # particle is held back, its length adding up to the next one.
+            envs_droplet_len = speed * self._sim.dt + acc_droplet_len
+            is_emitting = envs_droplet_len >= p_size
+            acc_droplet_len = np.where(is_emitting, 0.0, envs_droplet_len)
+        else:
+            envs_droplet_len = np.full_like(acc_droplet_len, droplet_length)
+            is_emitting = envs_droplet_len > 0.0
+
+        # The environments whose droplets have the same length share the same particles
+        envs_idx_emitting = np.flatnonzero(is_emitting)
+        droplets_len, envs_droplet_idx = np.unique(envs_droplet_len[is_emitting], return_inverse=True)
+        next_particle = self._emitters_next_particle[emitter_idx].copy()
+        emissions = []
+        for i_droplet, droplet_len in enumerate(droplets_len):
+            if droplet_shape == "omni":
+                offsets = pu.shell_to_particles(
+                    p_size=p_size,
+                    outer_radius=droplet_size / 2,
+                    inner_radius=0.2 * droplet_size,
+                    sampler=entity.sampler,
+                )
+                positions = np.asarray(pos, dtype=gs.np_float) + offsets
+                dists = np.linalg.norm(offsets, axis=1)
+                positions[dists < gs.EPS] = gs.EPS
+                vels = (speed / (dists[:, None] + gs.EPS)) * offsets
+            else:
+                if droplet_shape == "circle":
+                    offsets = pu.cylinder_to_particles(
+                        p_size=p_size,
+                        radius=droplet_size / 2,
+                        height=droplet_len,
+                        sampler=entity.sampler,
+                    )
+                elif droplet_shape == "sphere":  # sphere droplet ignores droplet_length
+                    offsets = pu.sphere_to_particles(
+                        p_size=p_size,
+                        radius=droplet_size / 2,
+                        sampler=entity.sampler,
+                    )
+                else:
+                    width, height = droplet_size if droplet_shape == "rectangle" else (droplet_size, droplet_size)
+                    offsets = pu.box_to_particles(
+                        p_size=p_size,
+                        size=np.array([width, height, droplet_len]),
+                        sampler=entity.sampler,
+                    )
+
+                positions = gu.transform_by_trans_R(
+                    offsets.astype(gs.np_float, copy=False),
+                    np.asarray(pos, dtype=gs.np_float),
+                    gu.z_up_to_R(direction) @ gu.axis_angle_to_R(np.array([0.0, 0.0, 1.0], dtype=gs.np_float), theta),
+                )
+                vels = speed * direction
+
+            check_particles_inside_boundary(positions, self.boundary_lower, self.boundary_upper)
+
+            n_particles = len(positions)
+            if n_particles > entity.n_particles:
+                gs.raise_exception(
+                    f"Number of particles to emit ({n_particles}) at the current step is larger than the maximum "
+                    f"number of particles ({entity.n_particles})."
+                )
+
+            # The particles are recycled from the first one once an emission would run past the last one
+            envs_idx = envs_idx_emitting[envs_droplet_idx == i_droplet]
+            particles_start = next_particle[envs_idx]
+            particles_start[particles_start + n_particles > entity.n_particles] = 0
+            next_particle[envs_idx] = (particles_start + n_particles) % entity.n_particles
+            emissions.append(Emission(emitter_idx, envs_idx, particles_start, positions, vels))
+
+        # The emitter moves on once every droplet is valid, so that a call that raises leaves it as it was
+        self._emitters_acc_droplet_len[emitter_idx] = acc_droplet_len
+        self._emitters_next_particle[emitter_idx] = next_particle
+        self._pending_emissions += emissions
+
+        gs.logger.debug(f"Emitting {[len(emission.positions) for emission in emissions]} particles.")
+
+    @gs.assert_built
+    def reset_emitters(self, emitters_idx: int | None = None, envs_idx: IndexType | None = None) -> None:
+        """Restart one emitter in the given environments, all of them if None (see 'Emitter.reset')."""
+        is_reset = np.zeros(self._emitters_next_particle.shape, dtype=np.bool_)
+        envs_idx = tensor_to_array(self._sim.sanitize_envs_idx(envs_idx))
+        is_reset[slice(None) if emitters_idx is None else emitters_idx, envs_idx] = True
+        self._emitters_next_particle[is_reset] = 0
+        self._emitters_acc_droplet_len[is_reset] = 0.0
+        emissions = tuple(self._pending_emissions)
+        self._pending_emissions.clear()
+        for emission in emissions:
+            is_kept = ~is_reset[emission.emitter_idx, emission.envs_idx]
+            if is_kept.any():
+                self._pending_emissions.append(
+                    emission._replace(
+                        envs_idx=emission.envs_idx[is_kept], particles_start=emission.particles_start[is_kept]
+                    )
+                )
+
+    def get_emitter_next_particle(self, emitter_idx: int) -> int | torch.Tensor:
+        """Get the index of the next particle an emitter releases, in each environment (see 'Emitter.next_particle')."""
+        next_particle = self._emitters_next_particle[emitter_idx]
+        if self.n_envs == 0:
+            return int(next_particle[0])
+        return torch.tensor(next_particle, device=gs.device)
+
+    def substep_pre_coupling(self, i_substep: int) -> None:
+        self.apply_emissions()
+
+    def apply_emissions(self) -> None:
+        """Release the particles emitted since the last step, which a substep does before it reads the particles."""
+        for emission in self._pending_emissions:
+            n_envs, n_particles = len(emission.envs_idx), len(emission.positions)
+            particle_start = self._emitters[emission.emitter_idx].entity.particle_start
+            particles_idx = particle_start + emission.particles_start[:, None] + np.arange(n_particles)
+            particles_idx = torch.as_tensor(particles_idx, dtype=gs.tc_int, device=gs.device)
+            envs_idx = torch.as_tensor(emission.envs_idx, dtype=gs.tc_int, device=gs.device)
+            poss, vels = (
+                torch.as_tensor(values, dtype=gs.tc_float, device=gs.device).expand(n_envs, n_particles, 3).contiguous()
+                for values in (emission.positions, emission.velocities)
+            )
+            actives = torch.ones((n_envs, n_particles), dtype=gs.tc_bool, device=gs.device)
+            kernel_set_particles_pos(particles_idx, envs_idx, poss, self._particles_pos, self._particles_vel)
+            kernel_set_values(particles_idx, envs_idx, vels, self._particles_vel)
+            kernel_set_values(particles_idx, envs_idx, actives, self._particles_is_active)
+            self._reset_emitted_particles(particles_idx, envs_idx)
+        self._pending_emissions.clear()
+
+    def _reset_emitted_particles(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor) -> None:
+        """Reset the state of the particles just emitted beside their position, velocity and activity."""
+        self._reset_particles(particles_idx, envs_idx, reset_deformation=True)
+
+    def set_state(self, state: SystemCheckpoint, envs_idx: IndexType | None = None) -> None:
+        """Write back the state 'get_state' returned, restarting the emitters (see 'Solver.set_state')."""
+        super().set_state(state, envs_idx)
+        if self._emitters:
+            self.reset_emitters(envs_idx=envs_idx)
 
     @gs.assert_built
     @mutates
@@ -325,6 +545,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         self._surfaces_points: tuple[Points, ...] = ()
         # The edges of the box confining the particles
         self._boundary: tuple[Lines, ...] = ()
+        self._boundary_t = torch.as_tensor(
+            np.stack((solver.boundary_lower, solver.boundary_upper)), dtype=gs.tc_float, device=gs.device
+        )
         self._entities_recon_surface: list[Surface | None] = []
         # The weights of a visual vertex are its barycentric coordinates in the simplex of its support particles, chosen
         # among its nearest particles at rest. The distances of the vertices to the particles are computed by chunks of
@@ -527,20 +750,24 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         # The particles the boundary clamps onto one of its edges or corners crowd along a line or onto a single point,
         # all neighbours of each other, which makes the time and memory of a reconstruction grow with the square of
         # their number. They are left out, the particles resting against a single wall staying in.
-        boundary = torch.as_tensor(
-            np.stack((solver.boundary_lower, solver.boundary_upper)), dtype=gs.tc_float, device=gs.device
-        )
         particles_n_clamped_axes = (
-            torch.isclose(points.pos[..., None, :], boundary, rtol=gs.EPS, atol=gs.EPS).any(dim=-2).sum(dim=-1)
+            torch.isclose(points.pos[..., None, :], self._boundary_t, rtol=gs.EPS, atol=gs.EPS).any(dim=-2).sum(dim=-1)
         )
         particles_is_kept = torch.logical_and(points.is_active, particles_n_clamped_axes < 2)
-        # The particles kept in every environment are selected on the device and copied at once, then split per
-        # environment on the host, which spares a synchronization and a copy per environment.
-        particles_pos = tensor_to_array(points.pos[particles_is_kept])
+        # The particles kept in every environment are selected on the device. For surface_nets keep them on device and
+        # copy only the reconstructed surface back to the host.
         envs_n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
+        if solver.options.vis.recon_backend == "surface_nets":
+            if (envs_n_kept == points.pos.shape[1]).all():
+                particles_pos_envs = tuple(points.pos[i_b_] for i_b_ in range(points.pos.shape[0]))
+            else:
+                particles_pos_envs = torch.split(points.pos[particles_is_kept], envs_n_kept.tolist())
+        else:
+            particles_pos = tensor_to_array(points.pos[particles_is_kept])
+            particles_pos_envs = np.split(particles_pos, np.cumsum(envs_n_kept)[:-1])
         meshes = []
-        for i_b_, positions in enumerate(np.split(particles_pos, np.cumsum(envs_n_kept)[:-1])):
-            mesh = pu.particles_to_mesh(
+        for i_b_, positions in enumerate(particles_pos_envs):
+            vertices, faces, normals = pu._particles_to_mesh_arrays(
                 positions=positions,
                 radius=solver.particle_radius,
                 backend=solver.options.vis.recon_backend,
@@ -550,9 +777,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
             # arrays, made anew at each refresh, take no device memory.
             meshes.append(
                 DynamicMesh(
-                    torch.from_numpy(mesh.faces),
+                    torch.from_numpy(faces),
                     points.surface,
-                    torch.from_numpy(mesh.vertices[None]),
+                    torch.from_numpy(vertices[None]),
                     seg_keys=points.seg_keys,
                     roles=points.roles,
                     particles=points.fork(
@@ -563,6 +790,7 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                         envs_idx=env_idx,
                     ),
                     envs_idx=env_idx,
+                    normals=None if normals is None else torch.from_numpy(normals[None]),
                 )
             )
         return tuple(meshes)
@@ -659,6 +887,7 @@ def func_get_particles_momentum(
     particles_info: ParticlesInfo,
     half_size: float,
     n_cells: int,
+    is_reordered: qd.template(),
 ):
     """
     Return the total momentum and mass of the selected particles within a cube around a position.
@@ -674,10 +903,11 @@ def func_get_particles_momentum(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slots_particle_start[i_s, i_b]
         for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
-            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size and particles_is_moved[i_p_, i_b]:
-                i_p = hash_grid.particles_idx[i_p_, i_b]
+            i_p = hash_grid.particles_idx[i_p_, i_b]
+            i_state = i_p_ if qd.static(is_reordered) else i_p
+            if qd.abs(pos - particles.pos[i_state, i_b]).max() < half_size and particles_is_moved[i_state, i_b]:
                 mass_i = particles_info.mass[i_p]
-                momentum = momentum + mass_i * particles.vel[i_p_, i_b]
+                momentum = momentum + mass_i * particles.vel[i_state, i_b]
                 mass = mass + mass_i
     return momentum, mass
 
@@ -692,6 +922,7 @@ def func_add_particles_velocity(
     hash_grid: SpatialHashGrid,
     half_size: float,
     n_cells: int,
+    is_reordered: qd.template(),
 ):
     """
     Add a velocity to the selected particles in the cube of func_get_particles_momentum.
@@ -704,8 +935,10 @@ def func_add_particles_velocity(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slots_particle_start[i_s, i_b]
         for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
-            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size and particles_is_moved[i_p_, i_b]:
-                particles.vel[i_p_, i_b] = particles.vel[i_p_, i_b] + dv
+            i_p = hash_grid.particles_idx[i_p_, i_b]
+            i_state = i_p_ if qd.static(is_reordered) else i_p
+            if qd.abs(pos - particles.pos[i_state, i_b]).max() < half_size and particles_is_moved[i_state, i_b]:
+                particles.vel[i_state, i_b] = particles.vel[i_state, i_b] + dv
 
 
 @qd.kernel(fastcache=True)

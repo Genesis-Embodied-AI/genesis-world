@@ -5,7 +5,7 @@ import numpy as np
 import genesis as gs
 from genesis.constants import MESH_FORMATS, MJCF_FORMAT, URDF_FORMAT, USD_FORMATS, XACRO_FORMAT
 from genesis.engine.scene import SCENE_FORMAT
-from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin
 
 
 FPS = 60

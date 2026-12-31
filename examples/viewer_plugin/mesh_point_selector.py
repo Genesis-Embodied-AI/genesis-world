@@ -14,7 +14,7 @@ from genesis.vis.viewer_plugins import EVENT_HANDLE_STATE, EVENT_HANDLED, Raycas
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidLink
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
+    from genesis.vis.rasterizer.scene import Node
 
 
 class SelectedPoint(NamedTuple):
@@ -53,7 +53,7 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
         output_file: str = "out/selected_points.csv",
         use_visual_geom: bool = False,
     ) -> None:
-        super().__init__(use_visual_geom)
+        super().__init__(use_visual_geom=use_visual_geom)
         self.sphere_radius = sphere_radius
         self.sphere_color = sphere_color
         self.hover_color = hover_color

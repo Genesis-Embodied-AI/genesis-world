@@ -296,6 +296,60 @@ def test_particle_constraints(show_viewer, tol):
 
 
 @pytest.mark.required
+def test_elasto_plastic_uniaxial_yield_stress(show_viewer):
+    YIELD_STRESS = 1e4
+    RHO = 1000.0
+    LENGTH = 0.6
+    STRAIN_RATE = 5.0
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-3,
+            substeps=10,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.45, -0.15, -0.15),
+            upper_bound=(0.45, 0.15, 0.15),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.0, 0.4),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    bar = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(LENGTH, 0.06, 0.06),
+        ),
+        material=gs.materials.MPM.ElastoPlastic(
+            rho=RHO,
+            sampler="regular",
+            von_mises_yield_stress=YIELD_STRESS,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # Stretch the bar along its axis at constant volume in the first environment, and compress it in the second
+    particles_pos = bar.get_particles_pos()
+    strain_rates = STRAIN_RATE * torch.tensor(((1.0, -0.5, -0.5), (-1.0, 0.5, 0.5)), device=gs.device)
+    bar.set_particles_vel(strain_rates[:, None] * particles_pos)
+    half_mask = particles_pos[0, :, 0] > 0.0
+
+    # The middle section yields once the elastic strain is spent, from which point it pulls on each half with the yield
+    # stress. The window starts there and spans over two periods of the vibration of the section across the axis.
+    for _ in range(3):
+        scene.step()
+    vel_start = bar.get_particles_vel()[:, half_mask, 0].mean(dim=-1)
+    for _ in range(10):
+        scene.step()
+    vel_end = bar.get_particles_vel()[:, half_mask, 0].mean(dim=-1)
+    stress = RHO * (LENGTH / 2) * (vel_start - vel_end) / (10 * scene.dt)
+    # The section thins as the bar stretches and thickens as it shortens, by the axial strain of a few percent
+    assert_allclose(stress, (YIELD_STRESS, -YIELD_STRESS), rtol=0.05)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("variant", ["svd", "no_svd"])
 def test_perf_dispatch(variant, show_viewer):
     if variant == "svd":

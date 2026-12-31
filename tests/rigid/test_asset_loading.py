@@ -11,10 +11,10 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.ext import urdfpy
 from genesis.utils import urdf as uu
+from genesis.utils.assets import get_asset_path
 from genesis.utils.misc import get_assets_dir, qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required
@@ -126,14 +126,13 @@ def test_urdf_parsing(show_viewer, tol):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    asset_path = get_hf_dataset(pattern="microwave/*")
     entities = {}
     for i, (fixed, merge_fixed_links) in enumerate(
         ((False, False), (False, True), (True, False), (True, True)),
     ):
         entity = scene.add_entity(
             gs.morphs.URDF(
-                file=f"{asset_path}/microwave/microwave.urdf",
+                file="urdf/microwave/microwave.urdf",
                 pos=(0.0, (i - 1.5) * POS_OFFSET, 0.0),
                 quat=tuple(WOLRD_QUAT / np.linalg.norm(WOLRD_QUAT)),
                 merge_fixed_links=merge_fixed_links,
@@ -218,6 +217,71 @@ def test_urdf_parsing(show_viewer, tol):
         assert_allclose(door_pos_diff, 0, tol=5e-3)
     assert_allclose(scene.rigid_solver.dyn_state.dofs.vel.to_numpy(), 0.0, tol=1e-3)
     _check_entity_positions(POS_OFFSET, tol=2e-3)
+
+
+@pytest.mark.required
+def test_urdf_sibling_joint_order_invariance(urdf_reordered_sibling_joints, show_viewer, caplog, tol):
+    canonical_xml, reordered_xml = urdf_reordered_sibling_joints
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, 0.0, 0.8),
+            camera_lookat=(0.0, 0.0, 0.3),
+        ),
+        show_viewer=show_viewer,
+    )
+    pairs = []
+    with caplog.at_level("WARNING"):
+        for i, merge_fixed_links in enumerate((False, True)):
+            pos = (0.0, (i - 0.5) * 0.8, 0.4)
+            canonical = scene.add_entity(
+                gs.morphs.URDF(
+                    pos=pos,
+                    file=canonical_xml,
+                    fixed=True,
+                    merge_fixed_links=merge_fixed_links,
+                ),
+            )
+            reordered = scene.add_entity(
+                gs.morphs.URDF(
+                    pos=pos,
+                    file=reordered_xml,
+                    fixed=True,
+                    merge_fixed_links=merge_fixed_links,
+                ),
+            )
+            pairs.append((canonical, reordered))
+        scene.build(n_envs=2)
+
+    assert not any("legacy URDF parser" in record.getMessage() for record in caplog.records)
+
+    joint_names = ("j_arm_a", "j_arm_b")
+    qpos_init = ((0.4, -0.3), (-0.2, 0.5))
+    dofs_pairs = []
+    for canonical, reordered in pairs:
+        dofs_ref = [i for name in joint_names for i in canonical.get_joint(name).dofs_idx_local]
+        dofs_reord = [i for name in joint_names for i in reordered.get_joint(name).dofs_idx_local]
+        canonical.set_dofs_position(qpos_init, dofs_idx_local=dofs_ref)
+        reordered.set_dofs_position(qpos_init, dofs_idx_local=dofs_reord)
+        dofs_pairs.append((dofs_ref, dofs_reord))
+
+    for _ in range(80):
+        scene.step()
+
+    for (canonical, reordered), (dofs_ref, dofs_reord) in zip(pairs, dofs_pairs, strict=True):
+        assert_allclose(
+            reordered.get_dofs_position(dofs_idx_local=dofs_reord),
+            canonical.get_dofs_position(dofs_idx_local=dofs_ref),
+            tol=tol,
+        )
+        for link_ref in canonical.links:
+            link = reordered.get_link(link_ref.name)
+            assert_equal(len(link.vgeoms), len(link_ref.vgeoms))
+            for vgeom, vgeom_ref in zip(link.vgeoms, link_ref.vgeoms, strict=True):
+                assert_allclose(vgeom.get_vverts(), vgeom_ref.get_vverts(), tol=tol)
 
 
 @pytest.mark.slow  # ~200s
@@ -557,7 +621,9 @@ def test_parsing_inertia_defaults(
 
 
 @pytest.mark.required("sparse")
-@pytest.mark.parametrize("urdf_path", ["chain.urdf", "dual_arms_glb/dual_arms_glb.urdf", "dual_arms_primitives.urdf"])
+@pytest.mark.parametrize(
+    "urdf_path", ["urdf/chain.urdf", "urdf/dual_arms_glb/dual_arms_glb.urdf", "urdf/dual_arms_primitives.urdf"]
+)
 @pytest.mark.parametrize("fixed", [False, True])
 def test_urdf_parsing_merge_fixed_links(urdf_path, fixed, show_viewer, tol):
     POS = (0.0, -0.2, 0.5)
@@ -569,11 +635,9 @@ def test_urdf_parsing_merge_fixed_links(urdf_path, fixed, show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    urdf_rootdir = os.path.dirname(urdf_path)
-    asset_path = get_hf_dataset(pattern=os.path.join(urdf_rootdir, "*") if urdf_rootdir else urdf_path)
     robot_1 = scene.add_entity(
         gs.morphs.URDF(
-            file=os.path.join(asset_path, urdf_path),
+            file=urdf_path,
             pos=POS,
             euler=EULER,
             merge_fixed_links=False,
@@ -586,7 +650,7 @@ def test_urdf_parsing_merge_fixed_links(urdf_path, fixed, show_viewer, tol):
     )
     robot_2 = scene.add_entity(
         gs.morphs.URDF(
-            file=os.path.join(asset_path, urdf_path),
+            file=urdf_path,
             pos=POS,
             euler=EULER,
             merge_fixed_links=True,
@@ -908,10 +972,9 @@ def test_color_overwrite(overwrite, urdf_with_external_assets, show_viewer):
             color=(1.0, 0.0, 0.0, 1.0) if overwrite else None,
         ),
     )
-    asset_path = get_hf_dataset(pattern="chain.urdf")
     chain = scene.add_entity(
         gs.morphs.URDF(
-            file=f"{asset_path}/chain.urdf",
+            file="urdf/chain.urdf",
         ),
         surface=gs.surfaces.Default(
             color=(1.0, 0, 0, 1.0) if overwrite else None,
@@ -926,20 +989,18 @@ def test_color_overwrite(overwrite, urdf_with_external_assets, show_viewer):
             color=(1.0, 0.0, 0.0, 1.0) if overwrite else None,
         ),
     )
-    asset_path = get_hf_dataset(pattern="work_table.glb")
     table = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/work_table.glb",
+            file="meshes/work_table.glb",
             convexify=False,
         ),
         surface=gs.surfaces.Default(
             color=(1.0, 0.0, 0.0, 1.0) if overwrite else None,
         ),
     )
-    asset_path = get_hf_dataset(pattern="humanoid.xml")
     humanoid = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/humanoid.xml",
+            file="xml/humanoid_smpl.xml",
         ),
         surface=gs.surfaces.Default(
             color=(1.0, 0.0, 0.0, 1.0) if overwrite else None,
@@ -1054,7 +1115,7 @@ def test_robot_scale_and_dofs_armature(xml_path, monkeypatch, tol):
     if xml_path.endswith(".urdf"):
         # The asset is also loaded as one in-memory model shared by an entity at every scale, which parsing must leave
         # intact for the next one. An in-memory model resolves its relative mesh paths against the working directory.
-        urdf_path = os.path.join(get_assets_dir(), xml_path)
+        urdf_path = get_asset_path(xml_path)
         monkeypatch.chdir(os.path.dirname(urdf_path))
         files.append(urdfpy.URDF.load(urdf_path))
     robots_scale = []
@@ -1207,9 +1268,6 @@ def test_mesh_primitive_COM(show_viewer):
 def test_align_mesh(show_viewer, tol):
     INIT_POS = (0.0, 0.0, 0.1)
 
-    mango_path = get_hf_dataset(pattern="glb/mango.glb")
-    bowl_path = get_hf_dataset(pattern="glb/orange_plastic_bowl.glb")
-
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.01,
@@ -1225,7 +1283,7 @@ def test_align_mesh(show_viewer, tol):
     )
     scene.add_entity(gs.morphs.Plane())
     mango_morph = gs.morphs.Mesh(
-        file=f"{mango_path}/glb/mango.glb",
+        file="meshes/glb/mango.glb",
         scale=0.045,
         pos=INIT_POS,
         align=True,
@@ -1249,14 +1307,14 @@ def test_align_mesh(show_viewer, tol):
     het_obj = scene.add_entity(
         morph=(
             gs.morphs.Mesh(
-                file=f"{bowl_path}/glb/orange_plastic_bowl.glb",
+                file="meshes/glb/orange_plastic_bowl.glb",
                 scale=0.5,
                 pos=HET_POS,
                 offset_euler=(30.0, 0.0, 0.0),
                 align=True,
             ),
             gs.morphs.Mesh(
-                file=f"{mango_path}/glb/mango.glb",
+                file="meshes/glb/mango.glb",
                 scale=0.045,
                 pos=HET_POS,
                 align=True,
@@ -1339,8 +1397,6 @@ def test_align_mesh(show_viewer, tol):
 def test_align_urdf(show_viewer, tol):
     INIT_POS = (0.0, 0.0, 0.7)
 
-    asset_path = get_hf_dataset(pattern="fork/*")
-
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.01,
@@ -1356,7 +1412,7 @@ def test_align_urdf(show_viewer, tol):
     )
     scene.add_entity(gs.morphs.Plane())
     fork_morph = gs.morphs.URDF(
-        file=f"{asset_path}/fork/fork.urdf",
+        file="urdf/fork/fork.urdf",
         pos=INIT_POS,
         euler=(0.0, 90.0, 0.0),
     )
@@ -1675,7 +1731,7 @@ def test_align_heterogeneous_inertial(show_viewer, tol):
     urdf_spheres = _build_two_link_revolute_urdf(
         "two_sphere_revolute",
         "mesh",
-        {"filename": os.path.join(get_assets_dir(), "meshes", "sphere.obj"), "scale": "0.08 0.08 0.08"},
+        {"filename": get_asset_path("meshes/sphere.obj"), "scale": "0.08 0.08 0.08"},
         links_inertial=[
             {
                 "mass": sphere_base_mass,

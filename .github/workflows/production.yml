@@ -56,6 +56,7 @@ env:
   # Note that secrets are not passed to workflows that are triggered by a pull request from a fork
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
   HF_HUB_DOWNLOAD_TIMEOUT: 60
+  GS_HF_ASSETS_ACCEPT_DOWNLOAD: "1"
   # Increment to switch new jobs to fresh caches before deleting the previous version.
   CACHE_VERSION: "1"
   TIMEOUT_MINUTES: 60
@@ -367,7 +368,7 @@ jobs:
           ${HF_CACHE_DIR}:/root/.cache/huggingface \
                --no-container-mount-home \
                --container-workdir=/root/workspace"
-          SLURM_ENV_VARS="NVIDIA_DRIVER_CAPABILITIES=all,BASH_ENV=/root/.bashrc,HF_TOKEN,GS_ENABLE_NDARRAY=${GS_ENABLE_NDARRAY}"
+          SLURM_ENV_VARS="NVIDIA_DRIVER_CAPABILITIES=all,BASH_ENV=/root/.bashrc,HF_TOKEN,GS_HF_ASSETS_ACCEPT_DOWNLOAD,GS_ENABLE_NDARRAY=${GS_ENABLE_NDARRAY}"
           # The kernels compiled by a test are reused by the following ones through a cache in the workspace, which goes
           # away with the runner once the job ends. It is never cleaned up during the job, since the kernels of the unit
           # tests outgrow any size bound of the cache that Quadrants accepts.
@@ -510,7 +511,7 @@ jobs:
           ${HF_CACHE_DIR}:/root/.cache/huggingface \
                --no-container-mount-home \
                --container-workdir=/root/workspace"
-          SLURM_ENV_VARS="NVIDIA_DRIVER_CAPABILITIES=all,BASH_ENV=/root/.bashrc,HF_TOKEN,GS_ENABLE_NDARRAY=${GS_ENABLE_NDARRAY}"
+          SLURM_ENV_VARS="NVIDIA_DRIVER_CAPABILITIES=all,BASH_ENV=/root/.bashrc,HF_TOKEN,GS_HF_ASSETS_ACCEPT_DOWNLOAD,GS_ENABLE_NDARRAY=${GS_ENABLE_NDARRAY}"
           # See the caches of the unit tests job.
           SLURM_ENV_VARS="${SLURM_ENV_VARS},GS_CACHE_FILE_PATH=/root/workspace/.cache/genesis,UV_NO_CACHE=1"
           SLURM_ENV_VARS="${SLURM_ENV_VARS},GITHUB_EVENT_NAME,GITHUB_REF"

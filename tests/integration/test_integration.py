@@ -5,7 +5,6 @@ import genesis as gs
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.slow("gpu")  # gpu ~250s
@@ -131,8 +130,10 @@ def test_pick_and_place(mode, show_viewer):
         scene.step()
 
     # grasp
+    # The arm lifts the cube of 75 g at up to 20 m/s^2, its motors at their force limit. Holding it takes a friction
+    # force of 2.2 N, hence more than 1.1 N on each finger.
     franka.control_dofs_position(qpos[:-2], motors_dof)
-    franka.control_dofs_force(np.array([-1.0, -1.0]), fingers_dof)
+    franka.control_dofs_force(np.array([-2.0, -2.0]), fingers_dof)
     for i in range(50):
         scene.step()
 
@@ -273,10 +274,9 @@ def test_franka_panda_grasp_fem_entity(primitive_type, show_viewer):
             ),
         )
     else:  # primitive_type == "box":
-        asset_path = get_hf_dataset(pattern="meshes/cube8.obj")
         obj = scene.add_entity(
             morph=gs.morphs.Mesh(
-                file=f"{asset_path}/meshes/cube8.obj",
+                file="meshes/cube8.obj",
                 pos=(0.65, 0.0, 0.02),
                 scale=0.02,
             ),

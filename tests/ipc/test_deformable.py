@@ -1,7 +1,7 @@
 import math
 from contextlib import nullcontext
 from importlib.util import find_spec
-from typing import TYPE_CHECKING, cast, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pytest
@@ -13,10 +13,9 @@ if find_spec("uipc") is None:
 
 
 import genesis as gs
-from genesis.utils.misc import tensor_to_array, qd_to_numpy
+from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 from .utils import (
     find_ipc_geometries,
     get_ipc_positions,
@@ -196,10 +195,9 @@ def test_cloth_corner_drag(n_envs, show_viewer):
         show_viewer=show_viewer,
     )
 
-    asset_path = get_hf_dataset(pattern="IPC/grid20x20.obj")
     cloth = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=2 * CLOTH_HALF,
             pos=(-CLOTH_HALF, 0.0, -CLOTH_HALF),
         ),
@@ -301,10 +299,9 @@ def test_cloth_uniform_biaxial_stretching(E, nu, strech_scale, n_envs, show_view
         show_viewer=show_viewer,
     )
 
-    asset_path = get_hf_dataset(pattern="IPC/grid20x20.obj")
     cloth = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=2 * CLOTH_HALF,
             pos=(0.0, 0.0, 0.0),
             euler=(90, 0, 0),

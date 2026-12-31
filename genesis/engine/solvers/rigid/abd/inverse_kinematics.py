@@ -392,49 +392,37 @@ def func_integrate_dq_scratch(
 
     Mirrors the solver-state integrator on caller-owned qpos, leaving the live state untouched. dq is indexed by
     entity-local DOF. A FREE root advances its position additively and its orientation by a world-frame delta
-    rotation, and a REVOLUTE / PRISMATIC DOF advances additively with optional limit clamping.
+    rotation, and a REVOLUTE / PRISMATIC DOF advances additively with optional limit clamping. A SPHERICAL joint stays
+    put, since it contributes nothing to the Jacobian (see func_jacobian_scratch).
     """
-
     for i_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        if dyn_info.links.n_dofs[I_l] == 0:
-            continue
+        for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
+            I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+            joint_type = dyn_info.joints.type[I_j]
+            i_q_ = dyn_info.joints.q_start[I_j] - i_q_start
+            i_d = dyn_info.joints.dof_start[I_j]
+            i_d_ = i_d - dyn_info.entities.dof_start[i_e]
 
-        i_j = dyn_info.links.joint_start[I_l]
-        I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
-        joint_type = dyn_info.joints.type[I_j]
-
-        i_q_ = dyn_info.links.q_start[I_l] - i_q_start
-        i_d_start = dyn_info.links.dof_start[I_l]
-        i_d_link_start = i_d_start - dyn_info.entities.dof_start[i_e]
-
-        if joint_type == gs.JOINT_TYPE.FREE:
-            pos = qd.Vector([qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b]])
-            pos = pos + qd.Vector([dq[i_d_link_start, i_b], dq[i_d_link_start + 1, i_b], dq[i_d_link_start + 2, i_b]])
-            quat = qd.Vector([qpos[i_q_ + 3, i_b], qpos[i_q_ + 4, i_b], qpos[i_q_ + 5, i_b], qpos[i_q_ + 6, i_b]])
-            dquat = gu.qd_rotvec_to_quat(
-                qd.Vector(
-                    [dq[i_d_link_start + 3, i_b], dq[i_d_link_start + 4, i_b], dq[i_d_link_start + 5, i_b]],
-                    dt=gs.qd_float,
+            if joint_type == gs.JOINT_TYPE.FREE:
+                pos = qd.Vector([qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b]])
+                pos = pos + qd.Vector([dq[i_d_, i_b], dq[i_d_ + 1, i_b], dq[i_d_ + 2, i_b]])
+                quat = qd.Vector([qpos[i_q_ + 3, i_b], qpos[i_q_ + 4, i_b], qpos[i_q_ + 5, i_b], qpos[i_q_ + 6, i_b]])
+                dquat = gu.qd_rotvec_to_quat(
+                    qd.Vector([dq[i_d_ + 3, i_b], dq[i_d_ + 4, i_b], dq[i_d_ + 5, i_b]], dt=gs.qd_float)
                 )
-            )
-            # The delta rotation is expressed in the world frame, so it composes on the left of the orientation.
-            quat = gu.qd_transform_quat_by_quat(quat, dquat)
-            for i in qd.static(range(3)):
-                qpos[i_q_ + i, i_b] = pos[i]
-            for i in qd.static(range(4)):
-                qpos[i_q_ + i + 3, i_b] = quat[i]
-
-        elif joint_type == gs.JOINT_TYPE.FIXED:
-            pass
-
-        else:
-            for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                qpos[i_q_ + i_d_, i_b] = qpos[i_q_ + i_d_, i_b] + dq[i_d_link_start + i_d_, i_b]
+                # The delta rotation is expressed in the world frame, so it composes on the left of the orientation.
+                quat = gu.qd_transform_quat_by_quat(quat, dquat)
+                for i in qd.static(range(3)):
+                    qpos[i_q_ + i, i_b] = pos[i]
+                for i in qd.static(range(4)):
+                    qpos[i_q_ + i + 3, i_b] = quat[i]
+            elif joint_type == gs.JOINT_TYPE.REVOLUTE or joint_type == gs.JOINT_TYPE.PRISMATIC:
+                qpos[i_q_, i_b] = qpos[i_q_, i_b] + dq[i_d_, i_b]
                 if respect_joint_limit:
-                    I_d = [i_d_start + i_d_, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start + i_d_
-                    qpos[i_q_ + i_d_, i_b] = qd.math.clamp(
-                        qpos[i_q_ + i_d_, i_b], dyn_info.dofs.limit[I_d][0], dyn_info.dofs.limit[I_d][1]
+                    I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+                    qpos[i_q_, i_b] = qd.math.clamp(
+                        qpos[i_q_, i_b], dyn_info.dofs.limit[I_d][0], dyn_info.dofs.limit[I_d][1]
                     )
 
 

@@ -10,9 +10,7 @@ import torch
 import genesis as gs
 from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
 from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, RolloutGraph
-from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAPCouplerOptions
 from genesis.repr_base import RBC
-from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_data, iter_data
 from genesis.utils.misc import (
     BatchedMixin,
@@ -21,32 +19,33 @@ from genesis.utils.misc import (
     assign_indexed_tensor,
     indices_to_mask,
     qd_destroy_data,
+    qd_from_torch,
     qd_to_numpy,
     qd_to_torch,
     qd_zero_grad,
-    sanitize_index,
 )
 from genesis.utils.tools import StepTimer
 from genesis.utils.warnings import warn_once
 
-from .couplers import IPCCoupler, LegacyCoupler, SAPCoupler
+from .couplers.base_coupler import COUPLERS_MAP
 from .couplers.rigid_mpm_hybrid import RigidMPMHybrid
 from .entities import HybridEntity
 from .entities.hybrid_entity import HybridEntityDescription
 from .render_context import RenderContext
 from .sensors import SensorManager
-from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 from .solvers.base_solver import (
+    SOLVERS_MAP,
     BoundaryItems,
     CheckpointMixin,
     ErrnoMixin,
     GravityMixin,
+    SimulatorInfo,
     SimulatorState,
     Solver,
     TimeBasedMixin,
-    kernel_set_time,
+    kernel_count_step,
 )
-from .state_change import REFRESH_POLICY, StateChange, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, mutation_scope, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -57,6 +56,8 @@ if TYPE_CHECKING:
     from genesis.options.scene import SceneOptions
     from genesis.options.sensors.options import SensorOptions
     from genesis.options.surfaces import Surface
+
+    from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 
 
 def restore_checkpoints(solvers_checkpoints: Iterable[tuple["Solver", SystemCheckpoint]]) -> None:
@@ -96,6 +97,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
         self._cur_substep_global = 0
         self.sim_state: SimulatorState | None = None
+        self.sim_info: SimulatorInfo | None = None
 
         # Autograd graph of the rollout (see genesis.grad.bridge), which a reset starts anew (see 'is_forward_ready' for
         # the steps a backward pass forbids)
@@ -123,14 +125,13 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         )
         self._is_forward_ready = True
 
-        # solvers
-        self.rigid_solver = RigidSolver(self, options.rigid)
-        self.kinematic_solver = KinematicSolver(self, options.kinematic)
-        self.mpm_solver = MPMSolver(self, options.mpm)
-        self.sph_solver = SPHSolver(self, options.sph)
-        self.pbd_solver = PBDSolver(self, options.pbd)
-        self.fem_solver = FEMSolver(self, options.fem)
-
+        # solvers, listed in the order they are stepped in
+        self.rigid_solver: "RigidSolver" = SOLVERS_MAP.create(options.rigid, self)
+        self.kinematic_solver: "KinematicSolver" = SOLVERS_MAP.create(options.kinematic, self)
+        self.mpm_solver: "MPMSolver" = SOLVERS_MAP.create(options.mpm, self)
+        self.sph_solver: "SPHSolver" = SOLVERS_MAP.create(options.sph, self)
+        self.pbd_solver: "PBDSolver" = SOLVERS_MAP.create(options.pbd, self)
+        self.fem_solver: "FEMSolver" = SOLVERS_MAP.create(options.fem, self)
         self._solvers: list["Solver"] = gs.List(
             [
                 self.rigid_solver,
@@ -154,17 +155,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._rigid_mpm_hybrid: RigidMPMHybrid | None = None
 
         # coupler
-        if isinstance(options.coupler, SAPCouplerOptions):
-            self._coupler = SAPCoupler(self, options.coupler)
-        elif isinstance(options.coupler, LegacyCouplerOptions):
-            self._coupler = LegacyCoupler(self, options.coupler)
-        elif isinstance(options.coupler, IPCCouplerOptions):
-            self._coupler = IPCCoupler(self, options.coupler)
-        else:
-            gs.raise_exception(
-                f"Coupler options {options.coupler} not supported. Please use SAPCouplerOptions, "
-                "LegacyCouplerOptions, or IPCCouplerOptions."
-            )
+        self._coupler = COUPLERS_MAP.create(options.coupler, self)
+        for solver in self._solvers:
+            solver.check_entity = self._coupler.check_entity
 
         # entities
         self._entities: list["Entity"] = gs.List()
@@ -280,34 +273,36 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         substeps = next(iter(rates), self._substeps)
         self._substeps = substeps
         self._substep_dt = self._dt / self._substeps
+
+        self.sim_state = SimulatorState(sizes=dict(envs=self.n_envs_))
+        self.sim_info = SimulatorInfo(values=dict(n_substeps=self._substeps, substep_dt=self._substep_dt))
+
         # The substep loop advances every active solver once per iteration, so the rate one of them asks for is the
         # rate they all take, the ones asking for nothing included.
         for solver in integrating_solvers:
             solver._substeps = self._substeps
             solver._substep_dt = self._substep_dt
-
-        # Counted per environment to support per-env reset, as steps rather than seconds to avoid drifting over time.
-        self._steps = torch.zeros((self.n_envs_,), dtype=gs.tc_int, device=gs.device)
-        self.sim_state = SimulatorState(sizes=dict(envs=self.n_envs_))
+            solver._sim_state = self.sim_state
+            solver._sim_info = self.sim_info
 
         # solvers
-        # IPCCoupler needs full substep flow for pre/post coupling phases
-        self._rigid_only = self.rigid_solver.is_active and not isinstance(self._coupler, (SAPCoupler, IPCCoupler))
-        # The SAP coupler solves every FEM vertex from its momentum residual, which the quadratic energy of the models
-        # of the implicit solver makes exact (see grad_ref in kernel_init_sap_solve of sap_coupler.py).
-        self.fem_solver._is_free_solve_skipped = isinstance(self._coupler, SAPCoupler)
+        handover = self._coupler.resolve_handover()
         for solver in self._solvers:
+            stage = next((handover[cls] for cls in type(solver).__mro__ if cls in handover), None)
+            if stage is not None and type(stage) is not solver.stage_cls:
+                gs.raise_exception(f"{type(solver).__name__} cannot hand over to the coupler at {stage!r}.")
+            solver._handover_stage = stage
             solver.build(n_envs)
             if solver.is_active:
                 self._active_solvers.append(solver)
                 self._active_systems.append(solver)
-                if not isinstance(solver, RigidSolver):
-                    self._rigid_only = False
 
         # A coupler exchanges state once per substep, so it is built once the rate that loop runs at is known.
         # The systems are listed as they are built, so that a scene whose build fails frees those built (see 'destroy')
         self._active_systems.append(self._coupler)
         self._coupler.build(n_envs)
+        for solver in self._solvers:
+            solver._is_coupled = self._coupler.is_active
         # The errors and the checkpoints of every system are handled at each step without further checks
         for system in self._active_systems:
             if not isinstance(system, ErrnoMixin):
@@ -341,7 +336,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if isinstance(entity, HybridEntity) and entity.mpm_hybrid_part is not None
         ]
         if hybrid_entities:
-            self._rigid_mpm_hybrid = RigidMPMHybrid(hybrid_entities, self.mpm_solver, self.rigid_solver)
+            self._rigid_mpm_hybrid = RigidMPMHybrid(hybrid_entities)
             self._rigid_mpm_hybrid.build()
 
         # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
@@ -408,14 +403,19 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         The states precede the restart, which starts the rollout of the autograd graph anew after them. A system holding
         state outside its data, absent from the state, restarts alone (see 'CheckpointMixin').
         """
-        for system in self._active_systems:
-            if system.is_checkpointable:
-                system.set_state(state.solvers[type(system).__name__], envs_idx)
-        assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
-        self._sensor_manager.reset(envs_idx=envs_idx, state=state.sensors)
-        self._restart(envs_idx)
-        # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
-        self._render_context.reset(envs_idx)
+        with mutation_scope(*self._active_solvers, envs_idx=envs_idx):
+            for system in self._active_systems:
+                if system.is_checkpointable:
+                    system.set_state(state.solvers[type(system).__name__], envs_idx)
+            steps = qd_to_torch(self.sim_state.steps, copy=True)
+            assign_indexed_tensor(steps, indices_to_mask(envs_idx), 0)
+            qd_from_torch(self.sim_state.steps, steps)
+            if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+                torch.mps.synchronize()
+            self._sensor_manager.reset(envs_idx=envs_idx, state=state.sensors)
+            self._restart(envs_idx)
+            # The appearance the render context holds, such as the variant of DynamicVertices shown, returns to its start
+            self._render_context.reset(envs_idx)
 
     def _restart(self, envs_idx=None):
         """Restart the coupler and the autograd graph of the rollout."""
@@ -447,7 +447,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         The items of the simulator are named under 'Simulator', those of a solver or the coupler under its class name,
         and those of a sensor array under the class name of the sensor type it owns.
         """
-        for item in iter_data(self, "steps", DataKind.STATE, envs_axis=0):
+        for item in iter_data(self.sim_state, "steps", DataKind.STATE, envs_axis=0):
             if item.kind in kinds:
                 yield item._replace(name=f"Simulator.{item.name}")
         for prefix, system in self.checkpoint_systems.items():
@@ -483,7 +483,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 is_input_stale=log.is_stale(StateChange.INPUT),
             )
         return SimulatorCheckpoint(
-            steps=self._steps.clone(),
+            steps=qd_to_torch(self.sim_state.steps, copy=True),
             systems={name: system.__getstate__() for name, system in self.checkpoint_systems.items()},
             logs=logs,
         )
@@ -516,18 +516,21 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         """
         # The record was checked against every component by the scene (see 'Scene.__setstate__'). The restart precedes
         # the state, whose gradients it would zero otherwise.
-        self._restart()
-        for name, system in self.checkpoint_systems.items():
-            system.__setstate__(state.systems[name])
-        self._steps[:] = torch.as_tensor(state.steps, device=gs.device)
-        for solver in self._active_solvers:
-            name = type(solver).__name__
-            saved = state.logs[name]
-            solver.changelog.restore(
-                saved.is_modified, invalidations_applied=DataKind.DERIVED in state.systems[name].kinds
-            )
-            if saved.is_input_stale:
-                solver.changelog.mark_stale(StateChange.INPUT)
+        with mutation_scope(*self._active_solvers):
+            self._restart()
+            for name, system in self.checkpoint_systems.items():
+                system.__setstate__(state.systems[name])
+            qd_from_torch(self.sim_state.steps, torch.as_tensor(state.steps, device=gs.device))
+            if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+                torch.mps.synchronize()
+            for solver in self._active_solvers:
+                name = type(solver).__name__
+                saved = state.logs[name]
+                solver.changelog.restore(
+                    saved.is_modified, invalidations_applied=DataKind.DERIVED in state.systems[name].kinds
+                )
+                if saved.is_input_stale:
+                    solver.changelog.mark_stale(StateChange.INPUT)
         # Flush the zero-copy writes of fill_data on Metal.
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -568,18 +571,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self.check_errno()
 
         with self._step_timer.phase("physics"):
-            if self._rigid_only and not self._requires_grad:  # "Only Advance!" --Thomas Wade :P
-                self._steps += 1
-                # The rigid solver records what each substep writes at once (see 'RigidSolver.substep'), which spares
-                # tracking each of its launches.
-                with untracked_launches():
-                    for _ in range(self._substeps):
-                        # See 'substep'
-                        self.rigid_solver.changelog.refresh_states()
-                        self.rigid_solver.substep()
-                        self._cur_substep_global += 1
-                self.rigid_solver.changelog.mark_stale(StateChange.INPUT)
-            elif self._rollout_graph.is_recording:
+            if self._rollout_graph.is_recording:
                 self._rollout_graph.record_step(StepOperation(self))
             else:
                 # A step the graph does not record overwrites the state the last recorded operation returned
@@ -592,13 +584,18 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     def _step(self, record: ReplayRecord | None = None):
         """Run the substeps of a step, saving in `record` the outputs its replays read (see 'ReplayRecord')."""
-        self._steps += 1
         # The solvers record what their substeps write at once (see 'ChangeLog.commit'), the couplers and the
         # solvers reading the derived arrays of another one refreshing them first as the step starts.
         with untracked_launches(refresh=True):
+            # On Metal, the synchronization a write through the view takes costs much more than the kernel launch it saves
+            if gs.use_zerocopy and gs.backend != gs.metal:
+                steps = qd_to_torch(self.sim_state.steps, copy=False)
+                steps += 1
+            else:
+                kernel_count_step(self.sim_state)
             for i_substep in range(self._substeps):
                 with record.saving(i_substep) if record is not None else contextlib.nullcontext():
-                    self.substep()
+                    self.substep(i_substep)
                 self._cur_substep_global += 1
         # The inputs held over the step, which the next write or read of them puts back first
         for solver in self._active_solvers:
@@ -622,12 +619,11 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         substeps_checkpoints = [boundary_checkpoints]
         self._cur_substep_global = substep_start
         # The replay runs at the time of the step, which the clocks counted once it started
-        self._steps.copy_(steps_start)
-        self._steps += 1
+        qd_from_torch(self.sim_state.steps, steps_start + 1)
         restore_checkpoints(boundary_checkpoints)
         for i_substep in range(self._substeps - 1):
             with record.replaying(i_substep):
-                self.substep()
+                self.substep(i_substep)
             self._cur_substep_global += 1
             substeps_checkpoints.append(
                 [(solver, solver.save_checkpoint(boundary_only=True)) for solver in differentiable_solvers]
@@ -638,30 +634,30 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if not is_last_substep:
                 restore_checkpoints(substeps_checkpoints[i_substep])
             with record.replaying(i_substep), LaunchRecorder() as recorder:
-                self.substep()
-                if is_last_substep and self.rigid_solver.is_active:
-                    self.rigid_solver.clear_external_force()
+                self.substep(i_substep)
             recorder.reverse()
         self._cur_substep_global = substep_start
-        self._steps.copy_(steps_start)
+        qd_from_torch(self.sim_state.steps, steps_start)
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            torch.mps.synchronize()
 
-    def substep(self):
+    def substep(self, i_substep: int):
+        """Run one substep of the current step, `i_substep` being its index within the step."""
         # The launches of the substep go untracked, which run no refresh first (see 'ChangeLog.refresh_states')
         for solver in self._active_solvers:
             solver.changelog.refresh_states()
-        # The kernels read the time of each environment from the simulator state, which keeps their launch context
-        # cacheable
-        i_substep = self._cur_substep_global % self._substeps
-        kernel_set_time(i_substep, self._steps, self.sim_state, self._substeps, self._substep_dt)
-        self._coupler.preprocess()
-        self.substep_pre_coupling()
-        self._coupler.couple()
-        self.substep_post_coupling()
+        is_coupled = self._coupler.is_active
+        if is_coupled:
+            self._coupler.preprocess(i_substep)
+        self.substep_pre_coupling(i_substep)
+        if is_coupled:
+            self._coupler.couple(i_substep)
+        self.substep_post_coupling(i_substep)
+        if is_coupled:
+            self._coupler.postprocess(i_substep)
         # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
         if self._rigid_mpm_hybrid is not None:
             self._rigid_mpm_hybrid.update_soft_parts()
-        if self.rigid_solver.is_active:
-            self.rigid_solver.flush_external_wrenches()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
         # records at once (see 'ChangeLog.commit'). A solver whose arrays the others read within the substep commits as
         # soon as its own part is over as well (see 'RigidSolver.substep').
@@ -669,14 +665,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver.changelog.commit()
 
     # -------------- pre coupling --------------
-    def substep_pre_coupling(self):
+    def substep_pre_coupling(self, i_substep: int):
         for solver in self._active_solvers:
-            solver.substep_pre_coupling()
+            solver.substep_pre_coupling(i_substep)
 
     # -------------- post coupling --------------
-    def substep_post_coupling(self):
+    def substep_post_coupling(self, i_substep: int):
         for solver in self._active_solvers:
-            solver.substep_post_coupling()
+            solver.substep_post_coupling(i_substep)
 
     # ------------------------------------------------------------------------------------
     # --------------------------------------- io -----------------------------------------
@@ -710,9 +706,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             gs.raise_exception(f"Entity not found for uid: '{uid}'.")
 
     def set_gravity(self, gravity, envs_idx=None):
-        for solver in self._solvers:
-            if solver.is_active and isinstance(solver, GravityMixin):
-                solver.set_gravity(gravity, envs_idx)
+        with mutation_scope(*self._active_solvers, envs_idx=envs_idx):
+            for solver in self._solvers:
+                if solver.is_active and isinstance(solver, GravityMixin):
+                    solver.set_gravity(gravity, envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -729,57 +726,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         return self.n_envs_
 
     @property
-    def rigid_only(self) -> bool:
-        """Whether the rigid solver alone advances the physics, which lets a step skip the coupling."""
-        return self._rigid_only
-
-    def sanitize_envs_idx(self, envs_idx: IndexType | None, *, boolean_mask: bool = False) -> torch.Tensor:
-        """Return the indices of the given parallel environments as a tensor, all of them if None.
-
-        A unit-step slice, an integer or a list of consecutive indices returns a view of the environment indices.
-        A kernel that accepts a boolean mask can keep it with 'boolean_mask=True' to avoid a device synchronization.
-        A scene without parallel environments takes no selection.
-        """
-        # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
-        # selection of environments take the indices of all of them, where None would spare the n_envs=0 corner cases.
-        if envs_idx is None:
-            return self._envs_idx
-
-        if self.n_envs == 0:
-            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-
-        if (
-            isinstance(envs_idx, torch.Tensor)
-            and envs_idx.ndim == 1
-            and envs_idx.dtype in (torch.int32, torch.int64)
-            and envs_idx.device == gs.device
-        ):
-            # Gathering the environment numbers wraps negative indices and produces contiguous indices in one launch
-            return self._envs_idx[envs_idx]
-        if isinstance(envs_idx, (slice, range)) and (envs_idx.step is None or envs_idx.step > 0):
-            # A stepped slice creates a strided Torch view, but Quadrants kernels require contiguous indices
-            return self._envs_idx[envs_idx].contiguous()
-        if isinstance(envs_idx, (int, np.integer)):
-            if not -self.n_envs <= envs_idx < self.n_envs:
-                gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
-            if envs_idx < 0:
-                envs_idx = envs_idx + self.n_envs
-            return self._envs_idx[envs_idx : envs_idx + 1]
-        if isinstance(envs_idx, (list, tuple)) and envs_idx and not isinstance(envs_idx[0], bool):
-            # A contiguous run of indices given on the host, such as the environments a renderer draws, takes the view
-            # of a slice rather than a copy of the indices on the device. A list of booleans is a mask.
-            start, n_envs = envs_idx[0], len(envs_idx)
-            if (
-                isinstance(start, (int, np.integer))
-                and 0 <= start
-                and start + n_envs <= self.n_envs
-                and list(envs_idx) == list(range(start, start + n_envs))
-            ):
-                return self._envs_idx if n_envs == self.n_envs else self._envs_idx[start : start + n_envs]
-
-        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx", boolean_mask=boolean_mask)
-
-    @property
     def render_context(self) -> RenderContext:
         """The visual data of the scene, which the renderers and the ray casting on visual geoms read."""
         return self._render_context
@@ -788,11 +734,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def sensors(self) -> "gs.List[Sensor]":
         """All the sensors of the scene."""
         return self._sensor_manager.sensors
-
-    @property
-    def steps(self) -> torch.Tensor:
-        """The number of steps each environment has run since its last reset, of shape [B]."""
-        return self._steps
 
     @property
     def dt(self) -> float:
@@ -867,7 +808,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         Environments are stepped and reset independently, so simulated time is per environment, and this is where it
         is read from.
         """
-        time = self._steps[indices_to_mask(envs_idx)].to(dtype=gs.tc_float) * self._dt
+        time = qd_to_torch(self.sim_state.steps)[indices_to_mask(envs_idx)].to(dtype=gs.tc_float) * self._dt
         return time[0] if self.n_envs == 0 else time
 
     @property
@@ -902,7 +843,7 @@ class StepOperation(Operation):
         # See OperationNode in genesis.grad.bridge for the weak reference
         self._sim = weakref.proxy(sim)
         self._substep_start = sim.cur_substep_global
-        self._steps_start = sim.steps.clone()
+        self._steps_start = qd_to_torch(sim.sim_state.steps, copy=True)
         # The state each differentiable solver holds at the start of the step, from which its backward pass replays it,
         # and the outputs the replays read
         self._checkpoints = None

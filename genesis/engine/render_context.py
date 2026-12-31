@@ -9,7 +9,7 @@ import types
 import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar
 
 import numpy as np
 import torch
@@ -31,6 +31,7 @@ from genesis.utils.misc import (
     qd_to_torch,
     tensor_to_array,
 )
+from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     import trimesh
@@ -170,18 +171,21 @@ def _to_device(array: np.ndarray) -> torch.Tensor:
 class ArrayRef(NamedTuple):
     """Some elements of an array of a scoped context, of a solver or of the host.
 
-    A field of a shape given as an ArrayRef is a read-only view of the array, which the render context makes, its
-    reference kept in 'Shape.refs' for the kernels reading the array itself, such as those of the ray casting.
+    The render context exposes the elements as a read-only tensor. It keeps the reference in 'Shape.refs' for
+    kernels reading the array itself, such as those of the ray casting.
     """
 
     array: "qd.Tensor | torch.Tensor | np.ndarray"
     """The array holding the elements."""
-    cols: "slice | int | None" = None
+    cols: "slice | int | torch.Tensor | None" = None
     """The elements of the array, all of them if None."""
 
     def view(self, is_per_env: bool) -> torch.Tensor:
-        """Return the elements of the array, one row per environment for an array holding a value per environment,
-        viewing the array with zero-copy and copying it otherwise."""
+        """Return the elements of the array, viewing it where possible.
+
+        An array holding a value per environment is returned with one row per environment. A gather can require a copy
+        even with zero-copy enabled.
+        """
         if isinstance(self.array, (torch.Tensor, np.ndarray)):
             # An array of the host, such as a mesh computed in memory, is copied to the device. The view being
             # read-only, a read-only host array, such as the cached vertices of a mesh, may back it on CPU.
@@ -449,6 +453,8 @@ class DynamicMesh(Shape):
     """Whether the ray casting on visual geoms hits the mesh (see 'MeshGeometry.is_ray_target')."""
     textures: tuple[TextureVariants, ...] = dataclasses.field(default=(), kw_only=True)
     """The dynamic textures of the mesh (see 'MeshGeometry.textures')."""
+    normals: torch.Tensor | None = dataclasses.field(default=None, kw_only=True, metadata=PER_ENV)
+    """Optional precomputed smooth vertex normals per environment, None to compute from faces."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -593,9 +599,9 @@ def select_view_shapes(shapes: "Iterable[Shape]", view: str) -> tuple[Shape, ...
 OwnerT = TypeVar("OwnerT")
 
 
-# The scoped context class of each class of component drawing in the render context, inherited by its subclasses, as
-# 'ScopedRenderContext.__init_subclass__' records it.
-SCOPED_RENDER_CONTEXTS_MAP: dict[type, type["ScopedRenderContext"]] = {}
+# The scoped context class of each class of component drawing in the render context, as
+# 'ScopedRenderContext.__init_subclass__' records it
+SCOPED_RENDER_CONTEXTS_MAP: Registry[object, "ScopedRenderContext"] = Registry()
 
 
 class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
@@ -612,12 +618,7 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        for base in cls.__orig_bases__:
-            origin = get_origin(base)
-            if origin is not None and issubclass(origin, ScopedRenderContext):
-                (owner_cls,) = get_args(base)
-                if not isinstance(owner_cls, TypeVar):
-                    SCOPED_RENDER_CONTEXTS_MAP[owner_cls] = cls
+        SCOPED_RENDER_CONTEXTS_MAP.record(cls, ScopedRenderContext)
 
     def __init__(self, owner: OwnerT, context: "RenderContext") -> None:
         self.owner = owner
@@ -1211,7 +1212,7 @@ class _ScopedRecord:
     views_n_shapes_refreshes: dict[str, int] = dataclasses.field(default_factory=dict)
     # The surfaces reconstructed from the particles standing for them
     reconstructed: dict[Points, tuple[DynamicMesh, ...]] = dataclasses.field(default_factory=dict)
-    # The copies, without zero-copy, of the arrays each shape or marker views, refreshed with it
+    # The arrays each shape or marker reads by copy, refreshed with it
     shapes_copies: dict[Shape, list[tuple[torch.Tensor, ArrayRef]]] = dataclasses.field(default_factory=dict)
     markers_copies: dict[Shape, list[tuple[torch.Tensor, ArrayRef]]] = dataclasses.field(default_factory=dict)
     # Whether the user hid every marker at the latest refresh of the markers, which the next refreshes skip until the
@@ -1264,10 +1265,7 @@ class RenderContext:
         **kwargs : object
             The arguments the component passes down to the constructor of its scoped context.
         """
-        scoped_context_cls = next(
-            (SCOPED_RENDER_CONTEXTS_MAP[cls] for cls in type(owner).__mro__ if cls in SCOPED_RENDER_CONTEXTS_MAP),
-            ScopedRenderContext,
-        )
+        scoped_context_cls = SCOPED_RENDER_CONTEXTS_MAP.lookup(owner) or ScopedRenderContext
         if is_empty or scoped_context_cls is ScopedRenderContext:
             # The base class draws nothing, accepting the debug representations of the class it stands for
             scoped_context = ScopedRenderContext(owner, self)
@@ -1288,20 +1286,22 @@ class RenderContext:
 
     def _record_shape(self, record: _ScopedRecord, shape: Shape, is_marker: bool) -> Shape:
         # The render context returns a fork of each object a scoped context returns, and keeps it while the scoped
-        # context returns the same object. The fields given as ArrayRef are resolved into views of their arrays, kept
-        # current by the refreshes of the scoped context: the array itself with zero-copy, a copy refreshed with the
-        # shapes or the markers otherwise.
+        # context returns the same object. A field given as an ArrayRef views the array where possible. The scoped
+        # context refreshes any copies with the shape or marker.
         recorded = self._shapes_record.get(shape)
         if recorded is not None and recorded.returned is shape:
             return recorded.resolved
         values = {}
         refs = {}
+        copies = []
         for shape_field in dataclasses.fields(shape):
             name = shape_field.name
             value = getattr(shape, name)
             if isinstance(value, ArrayRef):
                 refs[name] = value
                 values[name] = value.view(is_per_env=True)
+                if not gs.use_zerocopy or isinstance(value.cols, torch.Tensor):
+                    copies.append((values[name], value))
             elif isinstance(value, np.ndarray) and "torch.Tensor" in str(shape_field.type):
                 # The arrays a scoped context computes on the host are copied to the device once, the texture
                 # coordinates of a mesh staying on the host where the renderers read them. The device arrays are only
@@ -1312,9 +1312,8 @@ class RenderContext:
         envs_idx = self._envs_idx if shape.envs_idx is None else shape.envs_idx
         reads = self._get_reads(record, shape)
         resolved = shape.fork(envs_idx=envs_idx, refs=refs, reads=reads, **values)
-        if not gs.use_zerocopy and refs:
-            shape_copies = [(values[name], ref) for name, ref in refs.items()]
-            (record.markers_copies if is_marker else record.shapes_copies)[shape] = shape_copies
+        if copies:
+            (record.markers_copies if is_marker else record.shapes_copies)[shape] = copies
         self._shapes_record[shape] = _RecordedShape(shape, resolved, record)
         return resolved
 
@@ -1386,7 +1385,7 @@ class RenderContext:
                 if scoped_context.changelog is not None:
                     scoped_context.changelog.add(StateChange.VISUAL)
         for subscriber in self._subscribers:
-            subscriber.notify(StateChange.VISUAL)
+            subscriber.notify((StateChange.VISUAL,))
 
     def invalidate(
         self,
@@ -1410,7 +1409,7 @@ class RenderContext:
             if scoped_contexts is None or record.scoped_context in scoped_contexts:
                 record.is_shapes_stale = record.is_markers_stale = True
         for subscriber in self._subscribers:
-            subscriber.notify(change)
+            subscriber.notify((change,))
 
     def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Reset the appearance the scoped contexts hold in some environments, as a reset of the scene asks."""

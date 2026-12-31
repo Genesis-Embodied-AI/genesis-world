@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import operator
 import os
 import pathlib
 import struct
@@ -832,6 +833,18 @@ def _loaded_array(raw: int, loading: Loading) -> np.ndarray:
 
 
 register(np.ndarray, _exported_array, _loaded_array)
+
+
+def _exported_slice(value: slice, exporting: Exporting) -> list[int | None]:
+    """Export the start, the stop and the step of a slice, which numpy integers may state."""
+    return [None if bound is None else operator.index(bound) for bound in (value.start, value.stop, value.step)]
+
+
+def _loaded_slice(raw: list[int | None], loading: Loading) -> slice:
+    return slice(*raw)
+
+
+register(slice, _exported_slice, _loaded_slice)
 
 
 def _exported_geometry(mesh: trimesh.Trimesh, exporting: Exporting) -> dict:

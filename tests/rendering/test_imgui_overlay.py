@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import genesis as gs
-from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
+from genesis.vis.rasterizer.overlay import ImGuiOverlayPlugin
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_IMGUI_BUNDLE, is_imgui_bundle_supported
 from ..utils.assertions import assert_allclose, assert_pixel_match, rgb_array_to_png_bytes
@@ -101,7 +101,7 @@ def _build_default_scene(*, enable_gui, run_in_thread=False):
             # the on-screen capture below reads from the window framebuffer, whose size the OS clamps to the display.
             res=(640, 480),
             # The snapshot test keeps the default ``run_in_thread=False``: its capture path calls
-            # ``pyrender_viewer.on_draw`` and reads the window framebuffer directly, which can only run on the
+            # ``viewer_window.on_draw`` and reads the window framebuffer directly, which can only run on the
             # thread that owns the GL context.
             run_in_thread=run_in_thread,
             camera_pos=(4.5, -1.2, 2.5),
@@ -163,8 +163,7 @@ def test_control_panel(png_snapshot, monkeypatch):
     _apply_deterministic_imgui_overrides(monkeypatch)
 
     # Pin the panel to a fixed width so changes in entity names / labels do not shift the layout.
-    imgui_plugin = ImGuiOverlayPlugin(panel_width=420)
-    scene.viewer.add_plugin(imgui_plugin)
+    scene.viewer.add_plugin(gs.viewer_plugins.ImGuiOverlay(panel_width=420))
 
     scene.build()
 
@@ -172,10 +171,10 @@ def test_control_panel(png_snapshot, monkeypatch):
     # interactive viewer is alive), so it deliberately skips the viewer's plugin loop and the ImGui overlay never
     # appears in its output. Drive ``Viewer.on_draw`` synchronously from the test thread instead, which is only legal
     # because ``run_in_thread=False`` keeps the viewer (and the GL context it owns) on this thread.
-    pyrender_viewer = scene.viewer._pyrender_viewer
-    pyrender_viewer.switch_to()
-    pyrender_viewer.on_draw()
-    rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+    viewer_window = scene.viewer._window
+    viewer_window.switch_to()
+    viewer_window.on_draw()
+    rgb = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
     assert rgb_array_to_png_bytes(rgb) == png_snapshot
 
 
@@ -198,10 +197,10 @@ def test_editing_controls(png_snapshot, monkeypatch):
 
     scene.build()
 
-    pyrender_viewer = scene.viewer._pyrender_viewer
-    pyrender_viewer.switch_to()
-    pyrender_viewer.on_draw()
-    rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+    viewer_window = scene.viewer._window
+    viewer_window.switch_to()
+    viewer_window.on_draw()
+    rgb = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
     assert rgb_array_to_png_bytes(rgb) == png_snapshot
 
 
@@ -209,7 +208,6 @@ def test_editing_controls(png_snapshot, monkeypatch):
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason="Interactive viewer not supported on this platform.")
 @pytest.mark.skipif(not is_imgui_bundle_supported, reason=SKIP_NO_IMGUI_BUNDLE)
 def test_runtime_plugin_toggle_and_pause():
-    from genesis.ext.pyrender.overlay.plugin import TOGGLEABLE_PLUGINS
     from genesis.vis.viewer_plugins import MouseInteractionPlugin, ViewerPlugin
 
     class DrawRecorder(ViewerPlugin):
@@ -239,20 +237,19 @@ def test_runtime_plugin_toggle_and_pause():
     cube = scene.get_entity("cube")
     cube_init_pos = cube.get_pos()
     viewer = scene.viewer
-    pyrender_viewer = viewer._pyrender_viewer
-    pyrender_viewer.switch_to()
+    viewer_window = viewer._window
+    viewer_window.switch_to()
     overlay = next(plugin for plugin in viewer.plugins if isinstance(plugin, ImGuiOverlayPlugin))
 
-    # The Plugins tab attaches and detaches whitelisted optional plugins on a live viewer through scene.viewer
-    # add_plugin / remove_plugin; the whitelisted mouse-interaction plugin starts detached.
-    assert MouseInteractionPlugin in (cls for _, cls in TOGGLEABLE_PLUGINS)
+    # The Plugins tab attaches and detaches optional plugins on a live viewer through scene.viewer
+    # add_plugin / remove_plugin; the mouse-interaction plugin starts detached.
     assert not any(isinstance(plugin, MouseInteractionPlugin) for plugin in viewer.plugins)
 
     # Enabling attaches a fresh instance, visible to the live dispatch loop.
-    mouse = viewer.add_plugin(MouseInteractionPlugin())
+    mouse = viewer.add_plugin(gs.viewer_plugins.MouseInteraction())
     assert mouse in viewer.plugins
-    assert mouse in pyrender_viewer.plugins
-    pyrender_viewer.on_draw()
+    assert mouse in viewer_window.plugins
+    viewer_window.on_draw()
 
     # The plugin acts on bodies through physics, so it is active only while the simulation advances: advancing steps
     # mark it running, while steps vetoed by an overlay pause mark it inactive and drop any held link.
@@ -287,11 +284,11 @@ def test_runtime_plugin_toggle_and_pause():
     # Disabling detaches it and tears down its interaction state and debug visuals.
     viewer.remove_plugin(mouse)
     assert mouse not in viewer.plugins
-    assert mouse not in pyrender_viewer.plugins
+    assert mouse not in viewer_window.plugins
     assert mouse._held_link is None
     assert not mouse._debug_interact_nodes
     assert mouse._debug_normal_node is None
-    pyrender_viewer.on_draw()
+    viewer_window.on_draw()
 
     # Removing a plugin from inside the on_draw dispatch loop must not corrupt iteration: the plugin queued after the
     # mutator still receives on_draw and the target ends up detached, with no exception raised.
@@ -301,7 +298,7 @@ def test_runtime_plugin_toggle_and_pause():
     viewer.add_plugin(remover)
     viewer.add_plugin(target)
     viewer.add_plugin(recorder)
-    pyrender_viewer.on_draw()
+    viewer_window.on_draw()
     assert recorder.draw_count == 1
     assert target not in viewer.plugins
     viewer.remove_plugin(remover)
@@ -355,7 +352,7 @@ def test_scene_rebuild():
     assert interactive is not None
     names_before = [entity.name for entity in scene.entities]
     # The rebuild must reuse the live window rather than closing and reopening it.
-    window_before = scene.viewer._pyrender_viewer
+    window_before = scene.viewer._window
     # Move the camera off its default so the rebuild has to restore the exact viewpoint (including roll),
     # not reset it to the ViewerOptions default.
     scene.viewer.set_camera_pose(pos=np.array([2.3, 1.5, 1.9]), lookat=np.array([0.1, -0.2, 0.1]))
@@ -373,7 +370,7 @@ def test_scene_rebuild():
 
     assert id(scene) == scene_id
     assert scene.viewer is not None and scene.viewer.is_alive()
-    assert scene.viewer._pyrender_viewer is window_before
+    assert scene.viewer._window is window_before
     assert [entity.name for entity in scene.entities] == names_before
     assert [type(morph) for morph in scene.get_entity("heterogeneous").morphs] == [gs.morphs.Box, gs.morphs.Cylinder]
     assert_allclose(scene.viewer.camera_pose, camera_pose_before, atol=1e-4)

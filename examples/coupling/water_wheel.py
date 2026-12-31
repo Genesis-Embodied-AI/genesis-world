@@ -15,12 +15,12 @@ def main():
     parser.add_argument("-v", "--vis", action="store_true", help="Show visualization GUI")
     args = parser.parse_args()
 
-    gs.init(backend=gs.cpu, precision="32", logging_level="info")
+    gs.init(backend=gs.gpu, precision="32", logging_level="info")
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=4e-3,
-            substeps=10,
+            dt=5e-3 if args.solver == "sph" else 4e-3,
+            substeps=1 if args.solver == "sph" else 10,
         ),
         mpm_options=gs.options.MPMOptions(
             lower_bound=(0.0, -1.5, 0.0),
@@ -72,7 +72,7 @@ def main():
     )
     scene.build(n_envs=0)
 
-    horizon = 500 if "PYTEST_VERSION" not in os.environ else 5
+    horizon = 1000 if "PYTEST_VERSION" not in os.environ else 5
     for i in range(horizon):
         emitter.emit(
             pos=np.array([0.5, 1.0, 3.5]),

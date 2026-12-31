@@ -12,7 +12,7 @@ with lazy_imports():
     import trimesh
 
     import genesis.utils.geom as gu
-    from genesis.utils.misc import get_assets_dir
+    from genesis.utils.assets import get_asset_path
 
 
 def _build_plane_contact_model(model_name, condim, friction, plane_size):
@@ -137,13 +137,19 @@ def sphere_plane_spin():
 
 
 @pytest.fixture(scope="session")
+def finite_plane():
+    """Generate an MJCF model holding a plane alone, drawn 1 m wide."""
+    return _build_plane_contact_model("finite_plane", condim="3", friction="1. 0.5 0.5", plane_size="0.5 0.5 0.1")
+
+
+@pytest.fixture(scope="session")
 def humanoid_ball_floor():
     """The humanoid model with its floor plane swapped for a large sphere. The reference engine resolves plane-capsule
     pairs with a dedicated primitive whose analytic second cap contact the perturbation-based multi-contact cannot
     place exactly, and any flat floor leaves a lying capsule's contact position degenerate along its axis; the
     sphere-capsule pair is a single-contact analytic primitive in both engines and its curvature keeps the closest
     point unique."""
-    mjcf = ET.parse(os.path.join(get_assets_dir(), "xml/humanoid.xml")).getroot()
+    mjcf = ET.parse(get_asset_path("xml/humanoid.xml")).getroot()
     floor = mjcf.find(".//worldbody/geom[@name='floor']")
     # The sphere top sits a hair above the plane it replaces, turning the model's exact-touch rest pose into a real
     # penetration that both engines detect from the first step. The radius keeps the floor locally flat while holding
@@ -187,7 +193,7 @@ def urdf_with_external_assets(asset_tmp_path):
     assets.mkdir(exist_ok=True)
     sphere_path = assets / "sphere.obj"
     if not sphere_path.exists():
-        sphere_path.symlink_to(os.path.join(get_assets_dir(), "meshes", "sphere.obj"))
+        sphere_path.symlink_to(get_asset_path("meshes/sphere.obj"))
     quad_path = assets / "textured_quad.obj"
     quad_lines = (
         "v 0 0 0",
@@ -1055,21 +1061,77 @@ def double_ball_pendulum():
     return mjcf
 
 
-@pytest.fixture(scope="session")
-def long_chain():
-    # Single kinematic tree with enough DOFs that its mass submatrix exceeds GPU shared memory, so the cooperative
-    # >shared-cap mass assemble runs - the path whose lower-triangular linear-index inversion must stay exact on GPUs
-    # with an imprecise sqrt.
-    mjcf = ET.Element("mujoco", model="long_chain")
+def _build_hinge_tree(model_name, n_trunk_links, n_branches, n_branch_links):
+    mjcf = ET.Element("mujoco", model=model_name)
     ET.SubElement(mjcf, "compiler", angle="radian")
     worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(worldbody, "body", name="root", pos="0 0 2")
-    ET.SubElement(body, "geom", type="sphere", size="0.03", density="500")
-    for i in range(128):
-        body = ET.SubElement(body, "body", name=f"l{i}", pos="0 0 0.1")
-        ET.SubElement(body, "joint", name=f"j{i}", type="hinge", axis=("1 0 0", "0 1 0", "0 0 1")[i % 3], damping="0.1")
-        ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0 0 0.1", size="0.02", density="500")
+    trunk = ET.SubElement(worldbody, "body", name="root", pos="0 0 2")
+    ET.SubElement(trunk, "geom", type="sphere", size="0.03", density="500")
+    for i_branch in range(-1, n_branches):
+        body = trunk
+        for i in range(n_trunk_links if i_branch < 0 else n_branch_links):
+            pos = f"{0.05 * i_branch} 0 0.1" if i == 0 and i_branch > 0 else "0 0 0.1"
+            body = ET.SubElement(body, "body", name=f"l{i_branch}_{i}", pos=pos)
+            axis = ("1 0 0", "0 1 0", "0 0 1")[i % 3]
+            ET.SubElement(body, "joint", name=f"j{i_branch}_{i}", type="hinge", axis=axis, damping="0.1")
+            ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0 0 0.1", size="0.02", density="500")
+        if i_branch < 0:
+            trunk = body
     return mjcf
+
+
+@pytest.fixture(scope="session")
+def long_branched_chain():
+    # Chains of 96 dofs, along which the mass matrix is factored, the branches sharing their first 64 dofs
+    return _build_hinge_tree("long_branched_chain", n_trunk_links=64, n_branches=2, n_branch_links=32)
+
+
+@pytest.fixture(scope="session")
+def wide_tree():
+    # Single kinematic tree of short chains with enough DOFs that its mass submatrix exceeds GPU shared memory, so the
+    # cooperative >shared-cap mass assemble runs - the path whose lower-triangular linear-index inversion must stay
+    # exact on GPUs with an imprecise sqrt.
+    return _build_hinge_tree("wide_tree", n_trunk_links=8, n_branches=10, n_branch_links=12)
+
+
+def _build_chains_on_ground(model_name, n_ball_links):
+    LENGTH = 0.05
+    RADIUS = 0.005
+    mjcf = ET.Element("mujoco", model=model_name)
+    ET.SubElement(mjcf, "compiler", angle="radian")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    ET.SubElement(worldbody, "geom", type="plane", size="0 0 1")
+    for name, n_links, pos_y, turn, joint_kwargs in (
+        ("ball", n_ball_links, 0.0, 0.0, {"type": "ball"}),
+        ("limited", 60, -0.2, 0.0, {"type": "hinge", "axis": "0 0 1", "range": "-0.002 0.002", "frictionloss": "1e-3"}),
+        ("ring", 60, 0.2, 2.0 * np.pi / 60, {"type": "hinge", "axis": "0 0 1"}),
+    ):
+        body = worldbody
+        for i in range(n_links):
+            pos = f"0 {pos_y} {RADIUS}" if i == 0 else f"{LENGTH} 0 0"
+            body = ET.SubElement(body, "body", name=f"{name}_{i}", pos=pos, euler=f"0 0 {turn if i > 0 else 0.0}")
+            if i == 0:
+                ET.SubElement(body, "freejoint")
+            else:
+                ET.SubElement(body, "joint", name=f"{name}_joint_{i}", damping="0.001", **joint_kwargs)
+            ET.SubElement(body, "geom", type="capsule", fromto=f"0 0 0 {LENGTH} 0 0", size=f"{RADIUS}", mass="0.01")
+    equality = ET.SubElement(mjcf, "equality")
+    ET.SubElement(equality, "connect", body1="ring_59", body2="ring_0", anchor=f"{LENGTH} 0 0")
+    ET.SubElement(equality, "joint", joint1="limited_joint_45", joint2="limited_joint_59", polycoef="0 -1 0 0 0")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def chains_on_ground():
+    # The two chains that the plate couples exceed every bound under which an island uses the dense factor on GPU, while
+    # the chain with a joint equality fits all those that are not zero (see coupled_dense_dofs_max)
+    return _build_chains_on_ground("chains_on_ground", n_ball_links=100)
+
+
+@pytest.fixture(scope="session")
+def longer_chains_on_ground():
+    # A chain of 903 dofs, whose joint-space products do not resolve the links in fp32
+    return _build_chains_on_ground("longer_chains_on_ground", n_ball_links=300)
 
 
 @pytest.fixture(scope="session")
@@ -1109,12 +1171,12 @@ def hinge_slide():
 
 @pytest.fixture(scope="session")
 def general_actuator():
-    """Generate an MJCF model with mixed actuator types: PD, general, and non-actuated."""
+    """Generate an MJCF model with mixed actuator types: PD, general, motor, and geared PD."""
     mjcf = ET.Element("mujoco", model="general_actuator")
     ET.SubElement(mjcf, "option", timestep="0.01")
     worldbody = ET.SubElement(mjcf, "worldbody")
     body1 = ET.SubElement(worldbody, "body", name="link1", pos="0 0 1")
-    ET.SubElement(body1, "joint", name="hinge_pd", type="hinge", axis="0 1 0", damping="0.5", actuatorfrcrange="-20 20")
+    ET.SubElement(body1, "joint", name="hinge_pd", type="hinge", axis="0 1 0", damping="0.5")
     ET.SubElement(body1, "geom", type="capsule", size="0.05 0.3", mass="1.0")
     body2 = ET.SubElement(body1, "body", name="link2", pos="0 0 -0.6")
     ET.SubElement(body2, "joint", name="hinge_general", type="hinge", axis="0 1 0", damping="0.3")
@@ -1124,8 +1186,11 @@ def general_actuator():
         body3, "joint", name="hinge_motor", type="hinge", axis="0 1 0", damping="0.2", actuatorfrcrange="-4 4"
     )
     ET.SubElement(body3, "geom", type="capsule", size="0.03 0.15", mass="0.3")
+    body4 = ET.SubElement(body3, "body", name="link4", pos="0 0 -0.3")
+    ET.SubElement(body4, "joint", name="hinge_geared", type="hinge", axis="0 1 0", armature="0.05")
+    ET.SubElement(body4, "geom", type="capsule", size="0.02 0.1", mass="0.2")
     actuator = ET.SubElement(mjcf, "actuator")
-    ET.SubElement(actuator, "position", name="act_pd", joint="hinge_pd", kp="100", kv="2")
+    ET.SubElement(actuator, "position", name="act_pd", joint="hinge_pd", kp="100", kv="2", forcerange="-20 20")
     ET.SubElement(
         actuator,
         "general",
@@ -1134,10 +1199,12 @@ def general_actuator():
         gainprm="20 0 0",
         biastype="affine",
         biasprm="0.5 -10 -1",
+        forcerange="-3 3",
     )
     ET.SubElement(
         actuator, "motor", name="act_motor", joint="hinge_motor", gear="5", ctrlrange="-1 1", forcerange="6 8"
     )
+    ET.SubElement(actuator, "position", name="act_geared", joint="hinge_geared", gear="-2", kp="5", kv="0.2")
     return mjcf
 
 
@@ -1154,6 +1221,30 @@ def compound_joint():
     seg2 = ET.SubElement(seg1, "body", name="seg2", pos="0 0 0.4")
     ET.SubElement(seg2, "joint", name="j_z", type="hinge", axis="0 0 1")
     ET.SubElement(seg2, "geom", type="capsule", size="0.02", fromto="0 0 0 0 0 0.4")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def slide_and_ball_joints():
+    """Generate an MJCF model of two pendulums moving through a slide and a ball joint each, in either order.
+
+    Every joint carries a spring.
+    """
+    mjcf = ET.Element("mujoco", model="slide_and_ball_joints")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    for name, pos, joints_type in (
+        ("slide_ball", "0 0 1", ("slide", "ball")),
+        ("ball_slide", "1 0 1", ("ball", "slide")),
+    ):
+        body = ET.SubElement(worldbody, "body", name=name, pos=pos)
+        for joint_type in joints_type:
+            stiffness = {"slide": "30", "ball": "1"}[joint_type]
+            ET.SubElement(
+                body, "joint", name=f"{name}_{joint_type}", type=joint_type, axis="0.3 -0.2 1", stiffness=stiffness
+            )
+        ET.SubElement(
+            body, "geom", type="capsule", size="0.02", fromto="0 0 0 0.1 0.05 -0.3", contype="0", conaffinity="0"
+        )
     return mjcf
 
 
@@ -1389,7 +1480,7 @@ def xacro_robot(tmp_path):
     ET.register_namespace("xacro", XACRO_NS)
 
     # Symlink a mesh file into the tmp directory so the xacro can reference it with a relative path
-    mesh_src = os.path.join(get_assets_dir(), "meshes", "sphere.obj")
+    mesh_src = get_asset_path("meshes/sphere.obj")
     mesh_dir = tmp_path / "meshes"
     mesh_dir.mkdir()
     (mesh_dir / "sphere.obj").symlink_to(mesh_src)
@@ -1670,6 +1761,42 @@ def stiff_contact_chain():
     return mjcf
 
 
+def _build_chain_impact(is_forked):
+    mjcf = ET.Element("mujoco")
+    defaults = ET.SubElement(mjcf, "default")
+    ET.SubElement(defaults, "geom", friction="1 0 0", condim="3", solimp="0.9999 0.9999 0.001 0.5 2")
+    world = ET.SubElement(mjcf, "worldbody")
+    ET.SubElement(world, "geom", type="plane", size="0 0 1")
+    # Either two chains cross or a single free bar lands across the two tips of a fork
+    lower = ("-0.24 -0.075 0.0055", "0.02 0 0", 8 if is_forked else 12)
+    upper = ("-0.075 -0.105 0.0165", "0 0.06 0", 1) if is_forked else ("-0.075 -0.24 0.0165", "0 0.02 0", 12)
+    for root, offset, n_links in (lower, upper):
+        body = world
+        for i in range(n_links):
+            body = ET.SubElement(body, "body", pos=root if i == 0 else offset)
+            if i == 0:
+                ET.SubElement(body, "freejoint")
+            else:
+                ET.SubElement(body, "joint", type="ball", damping="0.001")
+            ET.SubElement(body, "geom", type="capsule", fromto=f"0 0 0 {offset}", size="0.005", mass="0.004")
+        if is_forked and n_links > 1:
+            for y in (-0.015, 0.015):
+                tip = ET.SubElement(body, "body", pos=f"0.02 {y} 0")
+                ET.SubElement(tip, "joint", type="ball", damping="0.001")
+                ET.SubElement(tip, "geom", type="capsule", fromto="0 0 0 0.02 0 0", size="0.005", mass="0.004")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def crossed_chains():
+    return _build_chain_impact(is_forked=False)
+
+
+@pytest.fixture(scope="session")
+def forked_chain():
+    return _build_chain_impact(is_forked=True)
+
+
 @pytest.fixture(scope="session")
 def neutral_self_collision_cases(asset_tmp_path):
     outer_mesh = trimesh.creation.box(extents=(0.4, 0.4, 0.4))
@@ -1712,6 +1839,49 @@ def neutral_self_collision_cases(asset_tmp_path):
         ET.SubElement(body_tip, "geom", **tip_geom)
 
     return mjcf
+
+
+@pytest.fixture(scope="session")
+def urdf_reordered_sibling_joints():
+    """Return canonical and sibling-reordered URDF XML strings representing the same articulated robot."""
+    j_arm_a = ("j_arm_a", "revolute", "base", "arm_a", "0 -0.1 0.2", "0 1 0")
+    j_arm_b = ("j_arm_b", "revolute", "base", "arm_b", "0 0.1 0.2", "0 1 0")
+    j_socket = ("j_socket", "fixed", "arm_a", "socket", "0.2 0 0", None)
+    j_tool = ("j_tool", "fixed", "socket", "tool", "0.1 0 0", None)
+    j_camera = ("j_camera", "fixed", "arm_a", "camera", "0 0 0.15", None)
+    xmls = []
+    for joints_spec in (
+        (j_arm_a, j_arm_b, j_socket, j_tool, j_camera),
+        (j_arm_b, j_arm_a, j_camera, j_socket, j_tool),
+    ):
+        robot = ET.Element("robot", name="reordered_siblings")
+        for name, mass, inertia, col_size, vis_size, vis_pos in (
+            ("base", "1.0", "0.01", "0.1 0.1 0.1", "0.1 0.1 0.1", "0 0 0"),
+            ("arm_a", "1.0", "0.01", "0.08 0.08 0.08", "0.2 0.04 0.04", "0.1 0 0"),
+            ("arm_b", "1.5", "0.02", "0.08 0.08 0.08", "0.04 0.24 0.04", "0 0.12 0"),
+        ):
+            link = ET.SubElement(robot, "link", name=name)
+            inertial = ET.SubElement(link, "inertial")
+            ET.SubElement(inertial, "mass", value=mass)
+            ET.SubElement(inertial, "inertia", ixx=inertia, iyy=inertia, izz=inertia, ixy="0", ixz="0", iyz="0")
+            collision = ET.SubElement(link, "collision")
+            ET.SubElement(ET.SubElement(collision, "geometry"), "box", size=col_size)
+            visual = ET.SubElement(link, "visual")
+            ET.SubElement(visual, "origin", xyz=vis_pos)
+            ET.SubElement(ET.SubElement(visual, "geometry"), "box", size=vis_size)
+        ET.SubElement(robot, "link", name="socket")
+        _add_sphere_link(robot, "tool", "0.05 0 0", mass=0.5, inertia=(0.005, 0.0, 0.0, 0.005, 0.0, 0.005))
+        ET.SubElement(robot, "link", name="camera")
+        for name, joint_type, parent, child, xyz, axis in joints_spec:
+            joint = ET.SubElement(robot, "joint", name=name, type=joint_type)
+            ET.SubElement(joint, "parent", link=parent)
+            ET.SubElement(joint, "child", link=child)
+            ET.SubElement(joint, "origin", xyz=xyz)
+            if axis is not None:
+                ET.SubElement(joint, "axis", xyz=axis)
+                ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="10")
+        xmls.append(ET.tostring(robot, encoding="unicode"))
+    return tuple(xmls)
 
 
 @pytest.fixture

@@ -1,9 +1,12 @@
 import contextlib
+import dataclasses
 from collections.abc import Iterable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
+from genesis.engine.entities.rigid_entity import KinematicEntity
+from genesis.engine.solvers import KinematicSolver
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -221,7 +224,7 @@ class InteractiveScene:
         scene = self._scene
         cam_pose = None
         plugins_to_reattach: list = []
-        pyrender_window = None
+        viewer_window = None
 
         if scene.viewer is not None:
             viewer = scene.viewer
@@ -231,15 +234,22 @@ class InteractiveScene:
             # Skip default plugins; the rebuilt viewer recreates them based on its ViewerOptions.
             plugins_to_reattach = [p for p in viewer.plugins if not isinstance(p, DefaultControlsPlugin)]
             # Preserve the live window/GL context so the rebuild does not close and reopen it.
-            pyrender_window = viewer._pyrender_viewer
+            viewer_window = viewer._window
 
         is_debug = scene.sim.render_context.debug
         is_link_frames_shown = scene.visualizer.link_frames
         links_frame_size = [
-            solver.render_context.link_frame_size if solver.is_active else None
-            for solver in (scene.sim.kinematic_solver, scene.sim.rigid_solver)
+            solver.render_context.link_frame_size if solver.is_active and isinstance(solver, KinematicSolver) else None
+            for solver in scene.sim.solvers
         ]
 
+        lights_desc = scene.desc.lights
+        n_lights_changed = int(scene._lights.data.is_changed.any(dim=0).sum())
+        if n_lights_changed > 0:
+            gs.logger.warning(
+                f"{n_lights_changed} light(s) changed since the scene was built. The rebuild restores them as they "
+                "were at the build."
+            )
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -326,10 +336,10 @@ class InteractiveScene:
         # Serialize against a threaded render loop (run_in_thread=True): holding the preserved window's render_lock
         # blocks on_draw so it never draws the scene while it is being torn down, rebuilt and re-pointed. No-op when
         # there is no window (headless) or the viewer runs on the main thread.
-        with pyrender_window.render_lock if pyrender_window is not None else contextlib.nullcontext():
-            if pyrender_window is not None:
+        with viewer_window.render_lock if viewer_window is not None else contextlib.nullcontext():
+            if viewer_window is not None:
                 # Detach so scene.destroy() does not close the preserved window.
-                scene.viewer._pyrender_viewer = None
+                scene.viewer._window = None
             # The data cached for the destroyed scene is kept until the rebuilt one owns what it uses again
             was_owned_cache_release_enabled = is_owned_cache_release_enabled()
             disable_owned_cache_release()
@@ -354,17 +364,28 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
+                entities = {entity.name: entity for entity in scene.entities}
+                for light_desc in lights_desc:
+                    attachment = light_desc.attachment
+                    if attachment is not None:
+                        anchor, entity = attachment.anchor, entities.get(attachment.anchor.entity_name)
+                        if not isinstance(entity, KinematicEntity) or anchor.link_idx_local >= entity.n_links:
+                            gs.logger.warning(
+                                f"The light at index {len(scene.lights)} is detached, since the rebuilt scene does not "
+                                f"have its link in entity '{anchor.entity_name}'."
+                            )
+                            attachment = None
+                    light = scene._lights.add(dataclasses.replace(light_desc, attachment=attachment))
+                    scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)
                 # Hand the preserved window to the new viewer so build() reuses it instead of opening a new one.
-                if pyrender_window is not None and scene.viewer is not None:
-                    scene.viewer._pyrender_viewer = pyrender_window
+                if viewer_window is not None and scene.viewer is not None:
+                    scene.viewer._window = viewer_window
                 scene.build(**self._build_kwargs)
                 scene.sim.render_context.set_debug(is_debug)
                 scene.visualizer.set_link_frames(is_link_frames_shown)
-                for solver, link_frame_size in zip(
-                    (scene.sim.kinematic_solver, scene.sim.rigid_solver), links_frame_size
-                ):
+                for solver, link_frame_size in zip(scene.sim.solvers, links_frame_size):
                     if solver.is_active and link_frame_size is not None:
                         solver.render_context.set_link_frame_size(link_frame_size)
             finally:

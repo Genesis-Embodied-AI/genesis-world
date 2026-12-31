@@ -7,16 +7,19 @@ import torch
 import trimesh
 
 import av
-from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
+import OpenGL.contextdata
+from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSubData
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.ext.pyrender import OffscreenRenderer, Primitive
+from genesis.engine.solvers.fem_solver import FEMScopedRenderContext
+from genesis.engine.state_change import StateChange
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
+from genesis.vis.rasterizer import OffscreenRenderer, Primitive
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_VIEWER, TOL_SINGLE
 from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
@@ -266,7 +269,6 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_mesh, show_view
         plane_size=(1.0, 1.0),
         camera_pos=(0.0, 0.0, 4.0),
         camera_res=(256, 64),
-        split_envs=True,
         show_viewer=show_viewer,
     )
     # An asset giving a color and an emission, out of view, on a surface drawing its color in the emissive map
@@ -378,8 +380,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
     YELLOW = (1.0, 1.0, 0.0)
     MAGENTA = (1.0, 0.0, 1.0)
 
-    # Drawing every environment in one pass needs 'split_envs' off, while the images of each environment apart need it
-    # on, and the option holds for a whole scene. The black and white planes are the references of the colors shown.
+    # The black and white planes are the references of the colors shown
     scene, (screen, tile, lamp, plane_black, plane_white), camera = build_planes_scene(
         (
             gs.surfaces.Emission(
@@ -427,8 +428,8 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
         plane_size=(0.4, 1.0),
         camera_pos=(0.0, 0.75, 4.0),
         camera_res=(128, 128),
-        split_envs=False,
         show_viewer=show_viewer,
+        debug=True,
     )
     # The black and white boxes beside the deformable entities are the references of the colors they show. They come
     # before the deformable entities, whose segmentation indices follow those of every rigid link.
@@ -480,6 +481,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_vi
         lookat=(5.5, 0.75, 0.0),
         res=(128, 128),
         fov=40.0,
+        debug=True,
     )
     scene.build(n_envs=n_envs, env_spacing=(0.0, 1.5))
     (vgeom,) = screen.vgeoms
@@ -588,7 +590,6 @@ def test_surface_metallic_roughness(glossy_quad_mesh, show_viewer):
         plane_size=(1.0, 1.0),
         camera_pos=(0.0, 0.0, 4.0),
         camera_res=(512, 64),
-        split_envs=True,
         show_viewer=show_viewer,
     )
     quad = scene.add_entity(
@@ -677,9 +678,6 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
         rigid_options=gs.options.RigidOptions(
             enable_collision=False,
         ),
-        vis_options=gs.options.VisOptions(
-            split_envs=False,
-        ),
         renderer=renderer,
         show_viewer=False,
         show_FPS=False,
@@ -693,14 +691,8 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             rho=200.0,
         ),
     )
-    cam_debug = scene.add_camera(
-        res=(640, 480),
-        pos=(1.5, 0.5, 1.5),
-        lookat=(0.0, 0.0, 0.5),
-        fov=45,
-        debug=True,
-        GUI=show_viewer,
-    )
+    # The rasterizer draws the environments side by side in the debug cameras alone
+    is_grid = n_envs > 0 and not IS_BATCHRENDER
     cameras = []
     for i in range(max(1 if IS_BATCHRENDER else n_envs, 1)):
         env_idx = None if i < 1 else i
@@ -712,6 +704,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             near=0.05,
             far=100.0,
             env_idx=env_idx,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cam_1 = scene.add_camera(
@@ -722,6 +715,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             near=0.05,
             far=100.0,
             env_idx=env_idx,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cam_2 = scene.add_camera(
@@ -730,9 +724,18 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             env_idx=env_idx,
             near=0.05,
             far=100.0,
+            debug=is_grid,
             GUI=show_viewer,
         )
         cameras += (cam_0, cam_1, cam_2)
+    cam_debug = scene.add_camera(
+        res=(640, 480),
+        pos=(1.5, 0.5, 1.5),
+        lookat=(0.0, 0.0, 0.5),
+        fov=45,
+        debug=True,
+        GUI=show_viewer,
+    )
     if IS_BATCHRENDER:
         scene.add_light(
             pos=(0.0, 0.0, 1.5),
@@ -775,10 +778,6 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
         qvel[:6] = torch.as_tensor(np.random.rand(6), dtype=gs.tc_float, device=gs.device) - 0.5
         robot.set_dofs_velocity(qvel, envs_idx=([i] if n_envs else None))
 
-    # A marker in front of the robot, which the debug camera draws whatever the renderer of the scene, the Rasterizer
-    # rendering it, and the camera sharing its pose leaves out.
-    scene.draw_debug_sphere(pos=(0.3, 0.1, 0.9), radius=0.1, color=(1.0, 0.0, 1.0, 1.0))
-
     # Run a few simulation steps while monitoring the result
     cam_debug.start_recording(save_to_filename=(tmp_path / "video.mp4"))
 
@@ -803,8 +802,7 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
             rgb_all, depth_all, seg_all, normal_all = zip(
                 *(
                     camera.render(rgb=True, depth=True, segmentation=True, colorize_seg=True, normal=True)
-                    for camera in scene._visualizer._cameras
-                    if not camera.debug
+                    for camera in cameras
                 )
             )
             if n_envs > 0:
@@ -866,8 +864,12 @@ def test_render_api_advanced(tmp_path, n_envs, show_viewer, png_snapshot, render
 
     cam_debug.stop_recording()
 
-    rgb_0, *_ = cam_0.render(rgb=True)
-    for rgb_i, is_marker_drawn in ((rgb_debug, True), (tensor_to_array(rgb_0), False)):
+    # A marker in front of the robot, which the debug cameras draw whatever the renderer of the scene, the Rasterizer
+    # rendering them, and the other cameras leave out.
+    scene.draw_debug_sphere(pos=(0.3, 0.1, 0.9), radius=0.1, color=(1.0, 0.0, 1.0, 1.0))
+    rgb_debug, *_ = cam_debug.render(rgb=True)
+    rgb_0, *_ = cameras[0].render(rgb=True)
+    for rgb_i, is_marker_drawn in ((rgb_debug, True), (tensor_to_array(rgb_0), is_grid)):
         red, green, blue = np.moveaxis(rgb_i, -1, 0)
         assert ((red > 150) & (green < 80) & (blue > 150)).any() == is_marker_drawn
 
@@ -898,8 +900,6 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
         vis_options=gs.options.VisOptions(
             # When env are not separated, their world pos is different, which affects lighting
             shadow=False,
-            # rendered_envs_idx=(0, 1, 2),
-            split_envs=False,
         ),
         renderer=renderer,
         show_viewer=False,
@@ -1038,8 +1038,8 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
         lookat=CAM_LOOKAT_LOCAL,
         res=(500, 500),
         fov=60,
-        spp=512,
         GUI=show_viewer,
+        debug=not IS_BATCHRENDER,
     )
     scene.build(n_envs=3, env_spacing=(2.0, 2.0))
 
@@ -1100,17 +1100,16 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
 def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, renderer_type, renderer):
     # A heterogeneous entity instantiates a different morph variant per environment (a sphere in some envs, the duck
     # mesh in others). Each variant must render only in the environments it is active in - and this must hold across
-    # every supported renderer. The rasterizer composites all environments into a single image (the env_idx == -1
-    # draw-all path), while the Madrona batch renderer returns one image per environment; both must apply the same
-    # per-environment visibility. A homogeneous green box renders alongside to confirm ordinary entities are
-    # unaffected by the masking. The captured snapshot is the ground truth.
+    # every supported renderer. A debug camera of the rasterizer composites all environments into a single image, while
+    # the Madrona batch renderer returns one image per environment; both must apply the same per-environment visibility.
+    # A homogeneous green box renders alongside to confirm ordinary entities are unaffected by the masking. The captured
+    # snapshot is the ground truth.
     CAM_RES = (160, 120)
     IS_BATCHRENDER = renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER)
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             shadow=False,
-            split_envs=False,
         ),
         renderer=renderer,
         show_viewer=show_viewer,
@@ -1146,6 +1145,7 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
         lookat=(0.0, 0.0, 0.2),
         fov=55.0,
         GUI=show_viewer,
+        debug=not IS_BATCHRENDER,
     )
     # The batch renderer has no built-in lighting, so add explicit lights; the rasterizer lights itself.
     if IS_BATCHRENDER:
@@ -1234,6 +1234,11 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
 )
 @pytest.mark.parametrize("segmentation_level", ["entity", "link", "geom"])
 def test_segmentation_map(segmentation_level, is_debug, renderer_type, renderer, show_viewer):
+    # A subclass stating no component leaves its base drawing the FEM entities
+    class EmptyScopedRenderContext(FEMScopedRenderContext):
+        def build(self):
+            pass
+
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             enable_collision=False,  # Disable many physics features to speedup compilation
@@ -1375,7 +1380,6 @@ def test_multi_submesh_fem_render(renderer_type, renderer, show_viewer, png_snap
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=(renderer_type == RENDERER_TYPE.RASTERIZER),
             # RayTracer draws all rendered environments into one scene, so select env 0 alone to avoid superimposing
             # the two unspaced environments.
             rendered_envs_idx=[0] if renderer_type == RENDERER_TYPE.RAYTRACER else None,
@@ -1452,7 +1456,6 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
     SPHERE_RADIUS = 1.0
 
     IS_BATCHRENDER = renderer_type in (RENDERER_TYPE.BATCHRENDER_RASTERIZER, RENDERER_TYPE.BATCHRENDER_RAYTRACER)
-    BATCH_SHAPE = (N_ENVS,) if N_ENVS > 0 and IS_BATCHRENDER else ()
 
     scene = gs.Scene(
         renderer=renderer,
@@ -1521,14 +1524,14 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
             camera.render(rgb=True, depth=True)
 
     point_cloud, mask = camera_box_1.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     assert_allclose(CAMERA_DIST - point_cloud[:, 2], BOX_HALFSIZE, atol=1e-4)
     assert np.all(-BOX_HALFSIZE <= point_cloud[:, :2].min(axis=0))
     assert np.all(point_cloud[:, :2].max(axis=0) <= BOX_HALFSIZE)
 
     point_cloud, mask = camera_box_2.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     point_cloud = point_cloud @ gu.z_up_to_R(np.array((1.0, 1.0, 1.0)), np.array((0.0, 0.0, 1.0))).T
     point_cloud -= np.array((CAMERA_DIST, CAMERA_DIST, CAMERA_DIST))
@@ -1537,14 +1540,14 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
     assert_allclose(np.linalg.norm(point_cloud, ord=float("inf"), axis=-1), BOX_HALFSIZE, atol=tol)
 
     point_cloud, mask = camera_box_2.render_pointcloud(world_frame=True)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     point_cloud += np.array((0.0, OBJ_OFFSET, 0.0))
     assert_allclose(np.linalg.norm(point_cloud, ord=float("inf"), axis=-1), BOX_HALFSIZE, atol=tol)
 
     # It is not possible to get higher accuracy because of tesselation
     point_cloud, mask = camera_sphere.render_pointcloud(world_frame=False)
-    assert point_cloud.shape == (*BATCH_SHAPE, *CAM_RES, 3)
+    assert point_cloud.shape == (N_ENVS, *CAM_RES, 3)
     point_cloud = point_cloud[mask]
     assert_allclose(np.linalg.norm((0.0, 0.0, CAMERA_DIST) - point_cloud, axis=-1), SPHERE_RADIUS, atol=1e-2)
 
@@ -1623,11 +1626,11 @@ def test_render_oversized_resolution(renderer):
         show_FPS=False,
     )
     scene.build()
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
-    rgb, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node,
-        pyrender_viewer._renderer,
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
+    rgb, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node,
+        viewer_window._renderer,
         rgb=True,
         depth=False,
         seg=False,
@@ -1690,25 +1693,31 @@ def test_context_isolation(renderer_type):
     # current context, or None when none is current, so a stranded context surfaces as None here.
     renderer_a = scene_a.visualizer._rasterizer._renderer
     original_make_current = renderer_a.make_current
-    destroyed = False
+    renderer_c = None
     restore_after_destroy = None
+    context_before_create, context_after_create = None, None
 
-    def make_current_then_destroy_b():
-        nonlocal destroyed, restore_after_destroy
+    def make_current_then_interfere():
+        nonlocal renderer_c, restore_after_destroy, context_before_create, context_after_create
         original_make_current()
-        if not destroyed:
-            destroyed = True
+        if renderer_c is None:
             scene_b.destroy()
             restore_after_destroy = renderer_a.save_current_context()
+            # Creating a context makes it current on some platforms, which must not take over the one of scene A either
+            context_before_create = OpenGL.contextdata.getContext()
+            renderer_c = OffscreenRenderer()
+            context_after_create = OpenGL.contextdata.getContext()
 
-    renderer_a.make_current = make_current_then_destroy_b
+    renderer_a.make_current = make_current_then_interfere
     rgb_after = camera_a.render(rgb=True)[0]
+    renderer_c.delete()
 
     assert restore_after_destroy is not None
+    assert context_after_create == context_before_create
     assert_pixel_match(
         rgb_after,
         rgb_reference,
-        err_msg="Scene A rendered differently after scene B was destroyed mid-render (wrong or lost GL context).",
+        err_msg="Scene A rendered differently after another context was destroyed and created mid-render.",
     )
 
 
@@ -1990,28 +1999,28 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
     # period, which the setter right before the step may just have used, so the frame of the step is synced explicitly.
     if force_show_viewer:
         scene.visualizer.update(force=True)
-        pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-        assert pyrender_viewer.is_active
-        pyrender_viewer.switch_to()
-        pyrender_viewer.on_draw()
-        viewer_rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window = scene.visualizer.viewer._window
+        assert viewer_window.is_active
+        viewer_window.switch_to()
+        viewer_window.on_draw()
+        viewer_rgb = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
 
         png_snapshot.extension._std_err_threshold = STD_ERR_THR
         assert rgb_array_to_png_bytes(viewer_rgb) == png_snapshot
 
         # The interactive viewer shows a setter right away, without stepping
         franka.set_dofs_position(np.roll(dofs_pos, 1, axis=0))
-        pyrender_viewer.on_draw()
-        viewer_rgb_set = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window.on_draw()
+        viewer_rgb_set = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
         scene.visualizer.update(force=True)
-        pyrender_viewer.on_draw()
-        viewer_rgb_forced = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window.on_draw()
+        viewer_rgb_forced = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
         assert_equal(viewer_rgb_set, viewer_rgb_forced)
         # The contacts of the last step no longer hold once a setter moved the arms, so their markers go away until the
         # next step, as after a reset to the same state
         scene.reset(scene.get_state())
-        pyrender_viewer.on_draw()
-        viewer_rgb_reset = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window.on_draw()
+        viewer_rgb_reset = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
         assert_equal(viewer_rgb_set, viewer_rgb_reset)
         franka.set_dofs_position(dofs_pos)
         scene.step()
@@ -2021,7 +2030,6 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
     rgb_debug, *_ = cam_debug.render(rgb=True)
     assert rgb is not None and rgb_debug is not None
 
-    # With split_envs, renders are batched: (n_rendered_envs, H, W, 3)
     assert rgb.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
     assert rgb_debug.shape == (len(RENDERED_ENVS), *CAM_RES, 3)
 
@@ -2134,12 +2142,8 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
 
     CAM_RES = (128, 128)
 
-    # The sensor renders each environment on its own whatever the setting, which only picks how the scene camera below
-    # renders, so the window keeps the environments side by side
+    # The sensor and the scene camera below render each environment apart, and the window shows them side by side
     scene = gs.Scene(
-        vis_options=gs.options.VisOptions(
-            split_envs=context_mode == "with_scene_camera",
-        ),
         viewer_options=gs.options.ViewerOptions(
             res=CAM_RES,
             run_in_thread=False,
@@ -2190,16 +2194,26 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
     )
     # The window draws the environments in one shared world, where a point light lights each of them differently, so
     # its frames are compared under the directional light alone
-    lights = [{"type": "directional", "dir": (-1.0, -1.0, -2.0), "intensity": 3.0}]
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=3.0,
+            dir=(-1.0, -1.0, -2.0),
+        ),
+    )
     if context_mode != "with_viewer":
-        lights.append({"type": "point", "pos": (1.0, -1.0, 2.0), "color": (1.0, 0.5, 0.25), "intensity": 5.0})
+        scene.add_light(
+            gs.lights.PointLight(
+                intensity=5.0,
+                color=(1.0, 0.5, 0.25),
+                pos=(1.0, -1.0, 2.0),
+            ),
+        )
     sensor = scene.add_sensor(
         RasterizerCameraOptions(
             res=CAM_RES,
             pos=(2.0, -2.0, 1.5),
             lookat=(0.0, 0.0, 0.3),
             fov=40.0,
-            lights=lights,
         )
     )
     if context_mode == "with_scene_camera":
@@ -2226,12 +2240,12 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
         # each environment it shows the same frame, up to where the shadow map is sampled. The viewpoint faces across
         # the row of environments, so the neighbour stays out of frame.
         viewer = scene.visualizer.viewer
-        pyrender_viewer = viewer._pyrender_viewer
+        viewer_window = viewer._window
         frames = []
         for env_offset in scene.envs_offset:
             viewer.set_camera_pose(pos=(2.8, 0.0, 1.5) + env_offset, lookat=(0.0, 0.0, 0.3) + env_offset)
-            frame, *_ = pyrender_viewer.render_offscreen(
-                pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+            frame, *_ = viewer_window.render_offscreen(
+                viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
             )
             frames.append(frame)
         assert frames[0].std() > 10.0
@@ -2274,7 +2288,8 @@ def test_rasterizer_offset_mesh_rotation(renderer, n_envs):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer):
+@pytest.mark.parametrize("n_envs", [0, 1, 2])
+def test_video_recording_lifecycle(n_envs, tmp_path, monkeypatch, renderer, show_viewer):
     DT = 0.01
     # One frame every other step, so that a span of N_STEPS resolves 2 frames and the paused span below skips 2
     FPS = 50.0
@@ -2294,7 +2309,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    scene.add_entity(
+    box = scene.add_entity(
         gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.5),
@@ -2305,7 +2320,10 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
         pos=(2.5, 0.0, 1.5),
         lookat=(0.0, 0.0, 0.5),
     )
-    scene.build()
+    scene.build(n_envs=n_envs)
+    # The box stands at a place of its own in each environment, which tells their videos apart
+    if n_envs > 0:
+        box.set_pos([[0.0, 0.3 * i_b, 0.5] for i_b in range(n_envs)])
 
     # Encoding is lossy, so the frames handed to the encoder are intercepted to compare them exactly
     frames_encoded = []
@@ -2322,9 +2340,11 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     with pytest.raises(gs.GenesisException, match="Recording not started"):
         cam.pause_recording()
 
+    # A camera returning one image per environment writes one video for each
+    video_suffixes = [f"_{i_b}" for i_b in range(n_envs)] if n_envs > 0 else [""]
+
     # One frame every 1 / FPS of simulated time, whether or not 'render' is ever called by the user
-    video_path = tmp_path / "paused.mp4"
-    cam.start_recording(save_to_filename=video_path, fps=FPS)
+    cam.start_recording(save_to_filename=tmp_path / "paused.mp4", fps=FPS)
     with pytest.raises(gs.GenesisException, match="Recording already started"):
         cam.start_recording()
     for _ in range(N_STEPS):
@@ -2345,39 +2365,908 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     # Refreshing the visualization after the step is what puts the state that step produced in the video: the last
     # frame is the final state itself, and the one before it is genuinely different
     rgb_final, *_ = cam.render(rgb=True, depth=False, segmentation=False, normal=False)
-    assert_equal(frames_encoded[-1], rgb_final)
-    assert not np.array_equal(frames_encoded[-2], rgb_final)
+    assert rgb_final.shape == (*((n_envs,) if n_envs > 0 else ()), 64, 64, 3)
+    n_videos = len(video_suffixes)
+    frames_prev, frames_final = frames_encoded[-2 * n_videos : -n_videos], frames_encoded[-n_videos:]
+    assert_equal(np.stack(frames_final), rgb_final.reshape((n_videos, 64, 64, 3)))
+    for frame_prev, frame_final in zip(frames_prev, frames_final):
+        assert (frame_prev != frame_final).any()
+    if n_envs > 1:
+        assert (frames_final[0] != frames_final[1]).any()
 
     # The two recorded spans each contribute one frame per cadence, and the paused one contributes none
     steps_per_frame = round(1.0 / (FPS * DT))
-    with av.open(video_path) as container:
-        stream = container.streams.video[0]
-        assert stream.average_rate == FPS
-        assert sum(1 for _ in container.decode(stream)) == 2 * N_STEPS // steps_per_frame
+    for video_suffix in video_suffixes:
+        with av.open(tmp_path / f"paused{video_suffix}.mp4") as container:
+            stream = container.streams.video[0]
+            assert stream.average_rate == FPS
+            assert sum(1 for _ in container.decode(stream)) == 2 * N_STEPS // steps_per_frame
 
     # Recording again writes a separate video, and the framerate may differ from the previous one
-    video_path_fast = tmp_path / "fast.mp4"
-    cam.start_recording(save_to_filename=video_path_fast, fps=2.0 * FPS)
+    cam.start_recording(save_to_filename=tmp_path / "fast.mp4", fps=2.0 * FPS)
     for _ in range(N_STEPS):
         scene.step()
     cam.stop_recording()
 
-    with av.open(video_path_fast) as container:
-        stream = container.streams.video[0]
-        assert stream.average_rate == 2.0 * FPS
-        # Twice the framerate resolves twice as many frames out of the same simulated span, capped at one per step
-        assert sum(1 for _ in container.decode(stream)) == N_STEPS
+    for video_suffix in video_suffixes:
+        with av.open(tmp_path / f"fast{video_suffix}.mp4") as container:
+            stream = container.streams.video[0]
+            assert stream.average_rate == 2.0 * FPS
+            # Twice the framerate resolves twice as many frames out of the same simulated span, capped at one per step
+            assert sum(1 for _ in container.decode(stream)) == N_STEPS
 
     # Steps vetoed by another callback advance no simulated time, so they contribute no frame, and a recording that
     # never gets one leaves no file behind
-    video_path_vetoed = tmp_path / "vetoed.mp4"
-    cam.start_recording(save_to_filename=video_path_vetoed, fps=FPS)
+    cam.start_recording(save_to_filename=tmp_path / "vetoed.mp4", fps=FPS)
     scene.register_pre_step_callback(lambda: True)
     for _ in range(N_STEPS):
         scene.step()
     cam.stop_recording()
 
-    assert not video_path_vetoed.exists()
+    assert not list(tmp_path.glob("vetoed*"))
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("split_envs", [True, False])
+def test_light_per_env(split_envs, renderer, show_viewer, tol):
+    N_ENVS = 4
+    RES = 64
+    CAM_HEIGHT = 4.0
+    CAM_XY = 0.0 if split_envs else 0.6
+    # Turns by 45 degrees around y
+    TURN_RIGHT = gu.xyz_to_quat(np.array((0.0, np.pi / 4, 0.0)))
+    TURN_LEFT = gu.xyz_to_quat(np.array((0.0, -np.pi / 4, 0.0)))
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -3.0, 3.0),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    # A shared floor wholly in view of every camera, as software rendering backends require
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            plane_size=(2.6, 2.6),
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.5, 0.5, 0.5),
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.1),
+        ),
+    )
+    sun = scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=2.0,
+            dir=(1.0, 0.0, -1.0),
+        ),
+    )
+    sun_opposite = scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.Lux(2.0),
+            dimmer=0.0,
+            dir=(-1.0, 0.0, -1.0),
+        ),
+    )
+    spot = scene.add_light(
+        gs.lights.SpotLight(
+            dimmer=0.0,
+            quat=TURN_LEFT,
+            inner_angle=30.0,
+            outer_angle=40.0,
+        ),
+    )
+    lamp = scene.add_light(
+        gs.lights.PointLight(
+            dimmer=0.0,
+            pos=(0.0, 0.0, 1.0),
+        ),
+    )
+    # Two bulbs over the box, one of a short range and one following the box
+    glow = scene.add_light(
+        gs.lights.PointLight(
+            intensity=0.02,
+            dimmer=0.0,
+            pos=(0.0, 0.0, 0.3),
+            range=0.4,
+        ),
+    )
+    bulb = scene.add_light(
+        gs.lights.PointLight(
+            intensity=0.02,
+            dimmer=0.0,
+            pos=(0.0, 0.0, 0.2),
+        ),
+    )
+    box.base_link.attach_light(bulb)
+    tube = scene.add_light(
+        gs.lights.AreaLight(
+            intensity=2.0,
+            dimmer=0.0,
+            pos=(0.0, 0.0, 0.6),
+            shape=gs.lights.Tube(
+                length=0.8,
+                radii=0.02,
+            ),
+        ),
+    )
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
+        lookat=(CAM_XY, CAM_XY, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=40.0,
+        debug=not split_envs,
+    )
+    scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
+    rgb_init = cam.render()[0]
+
+    sun.set_color(torch.tensor((1.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device), envs_idx=1)
+    sun.set_dimmer(0.0, envs_idx=[2, 3])
+    sun_opposite.set_dimmer(1.0, envs_idx=slice(-1, None))
+    # The spot light aims at the box from the right in environments 0 and 1, and from the left in the others. The lamp
+    # shines from the same places in every direction, and the lower end of the tube is on the same side.
+    for light in (spot, lamp):
+        light.set_pos((-0.6, 0.0, 0.6))
+        light.set_pos([[0.6, 0.0, 0.6], [0.4, 0.0, 0.8]], envs_idx=slice(0, 2))
+    spot.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
+    tube.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
+    glow.set_dimmer(1.0, envs_idx=[False, False, True, False])
+    assert_allclose(sun.get_color(), ((1.0, 1.0, 1.0), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0), (1.0, 1.0, 1.0)), tol=tol)
+    assert_allclose(sun.get_color(envs_idx=1), ((1.0, 0.0, 0.0),), tol=tol)
+    assert_equal(sun.get_dimmer(envs_idx=[0, 2]), (1.0, 0.0))
+    assert_allclose(lamp.get_pos(envs_idx=slice(0, 2)), ((0.6, 0.0, 0.6), (0.4, 0.0, 0.8)), tol=tol)
+    assert_allclose(spot.get_quat(envs_idx=0), (TURN_RIGHT,), tol=tol)
+    rgb = cam.render()[0]
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    envs_offset = np.zeros((N_ENVS, 3)) if split_envs else scene.envs_offset - scene.envs_offset[0]
+    pixel_size = 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
+    coords = (np.arange(RES) - 0.5 * (RES - 1)) * pixel_size
+    x = CAM_XY + coords[None, None, :] - envs_offset[:, 0, None, None]
+    y = CAM_XY - coords[None, :, None] - envs_offset[:, 1, None, None]
+    # The patches of the ground on either side of the box, which it hides from the light coming from the other side
+    is_right = (x > 0.17) & (x < 0.26) & (np.abs(y) < 0.05)
+    is_left = (x < -0.17) & (x > -0.26) & (np.abs(y) < 0.05)
+    is_ground = (np.abs(x) < 0.45) & (np.abs(y) < 0.45)
+    is_lit = (x > -0.33) & (x < -0.24) & (np.abs(y) < 0.05)
+    is_box_top = np.hypot(x, y) < 0.05
+    is_far = is_ground & (np.hypot(x, y) > 0.3)
+
+    assert_equal(images[2][is_far[2]], 0)
+    assert (images[2][is_box_top[2]] > 0).all()
+    assert_equal(images[0][is_right[0]], 0)
+    assert_equal(images[1][is_ground[1]][..., 1:], 0)
+    assert (images[0][is_lit[0]] > 0).all()
+    assert_equal(images[1][is_lit[1]][..., 0], images[0][is_lit[0]][..., 0])
+    assert_equal(images[3][is_left[3]], 0)
+    assert (images[3][is_right[3]] > 0).all()
+    if split_envs:
+        assert_equal(images[1][..., 0], images[0][..., 0])
+
+    # The sun alone in every environment, turned around in environment 1
+    sun.set_color((1.0, 1.0, 1.0))
+    sun.set_dimmer(1.0)
+    for light in (sun_opposite, glow):
+        light.set_dimmer(0.0)
+    sun.set_dir((-1.0, 0.0, -1.0), envs_idx=1)
+    assert_allclose(sun.get_dir(envs_idx=1), ((-np.sqrt(0.5), 0.0, -np.sqrt(0.5)),), tol=tol)
+    rgb = cam.render()[0]
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    for i_b in (0, 2, 3):
+        assert_equal(images[i_b][is_right[i_b]], 0)
+        assert (images[i_b][is_left[i_b]] > 0).all()
+    assert (images[1][is_right[1]] > 0).all()
+    assert_equal(images[1][is_left[1]], 0)
+    sun.set_dimmer(0.0)
+
+    # The spot light then the lamp alone, the shadow of the box falling away from them
+    for light in (spot, lamp):
+        light.set_dimmer(1.0)
+        rgb = cam.render()[0]
+        light.set_dimmer(0.0)
+        images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+        for i_b, is_facing, is_behind in zip(
+            range(N_ENVS), (is_right, is_right, is_left, is_left), (is_left, is_left, is_right, is_right)
+        ):
+            assert (images[i_b][is_facing[i_b]] > 0).all()
+            assert_equal(images[i_b][is_behind[i_b]], 0)
+
+    # The tube alone, brighter on the side of its lower end
+    tube.set_dimmer(1.0)
+    rgb = cam.render()[0]
+    tube.set_dimmer(0.0)
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    assert images[0][is_right[0]].min() > images[0][is_left[0]].max()
+    assert images[2][is_left[2]].min() > images[2][is_right[2]].max()
+
+    # The bulb alone, moved by the box to the right in environment 1 and to the left in environment 2
+    bulb.set_dimmer(1.0)
+    box.set_pos([[0.3, 0.0, 0.1], [-0.3, 0.0, 0.1]], envs_idx=[1, 2])
+    rgb = cam.render()[0]
+    # Two patches free of the box in every environment
+    is_beside_right = (x > 0.12) & (x < 0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
+    is_beside_left = (x < -0.12) & (x > -0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    assert images[1][is_beside_right[1]].min() > images[1][is_beside_left[1]].max()
+    assert images[2][is_beside_left[2]].min() > images[2][is_beside_right[2]].max()
+
+    # A new attachment is drawn at once, here to the right of the box in environment 0
+    bulb.detach()
+    box.base_link.attach_light(bulb, pos=(0.3, 0.0, 0.2))
+    rgb = cam.render()[0]
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    assert images[0][is_beside_right[0]].min() > images[0][is_beside_left[0]].max()
+
+    # A reset is drawn at once, with no light following a link that the reset moves too
+    bulb.detach()
+    sun.set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
+    cam.render()
+    scene.reset()
+    assert_equal(cam.render()[0], rgb_init)
+
+
+@pytest.mark.required
+def test_light_attachment(show_viewer, tol):
+    TURN_RIGHT = gu.xyz_to_quat(np.array((0.0, np.pi / 4, 0.0)))
+    TURN_LEFT = gu.xyz_to_quat(np.array((0.0, -np.pi / 4, 0.0)))
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, -2.0, 1.5),
+            camera_lookat=(0.5, 0.0, 0.2),
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.1),
+            size=(0.2, 0.2, 0.2),
+        ),
+    )
+    # A fixed link whose own frame is turned with respect to the pose of its entity
+    post = scene.add_entity(
+        gs.morphs.Box(
+            pos=(1.0, 0.0, 0.1),
+            offset_quat=TURN_RIGHT,
+            fixed=True,
+            size=(0.2, 0.2, 0.2),
+        ),
+    )
+    sun = scene.add_light(
+        gs.lights.DirectionalLight(),
+    )
+    bulb = scene.add_light(
+        gs.lights.PointLight(
+            pos=(0.0, 0.0, 0.2),
+            quat=TURN_RIGHT,
+        ),
+    )
+    beam = scene.add_light(
+        gs.lights.DirectionalLight(),
+    )
+    # A light can be attached to another link before the build once detached
+    post.base_link.attach_light(bulb)
+    bulb.detach()
+    box.base_link.attach_light(bulb)
+    post.base_link.attach_light(beam)
+    scene.build(n_envs=2)
+    assert_allclose(bulb.get_pos(), (0.0, 0.0, 0.3), tol=tol)
+    assert_allclose(bulb.get_quat(), TURN_RIGHT, tol=tol)
+    assert_allclose(beam.get_dir(), (-np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
+
+    box.set_pos((0.3, 0.0, 0.1), envs_idx=1)
+    assert_allclose(bulb.get_pos(), ((0.0, 0.0, 0.3), (0.3, 0.0, 0.3)), tol=tol)
+
+    # A light attached after the build takes its given pose in the frame of the link
+    box.base_link.attach_light(sun, quat=(1.0, 0.0, 0.0, 0.0))
+    box.set_quat(TURN_LEFT)
+
+    # A light detached right after its link moved stands where the link left it, and takes a position again
+    bulb.detach()
+    assert_allclose(sun.get_dir(), (np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
+    box.set_quat((1.0, 0.0, 0.0, 0.0))
+    offset = 0.2 * np.sqrt(0.5)
+    assert_allclose(bulb.get_pos(), ((-offset, 0.0, 0.1 + offset), (0.3 - offset, 0.0, 0.1 + offset)), tol=tol)
+    bulb.set_pos((0.0, 1.0, 0.0), envs_idx=1)
+    assert_allclose(bulb.get_pos(), ((-offset, 0.0, 0.1 + offset), (0.0, 1.0, 0.0)), tol=tol)
+
+    # A step changes no light on a fixed link, which still follows the setters of the link
+    lights = scene.read_lights()
+    beam_tracker = lights.changelogs[2].track(StateChange.VISUAL)
+    beam_tracker.pull()
+    scene.step()
+    scene.read_lights()
+    assert beam_tracker.pull() is None
+    post.set_quat(TURN_LEFT)
+    scene.step()
+    assert_allclose(beam.get_dir(), (0.0, 0.0, -1.0), tol=tol)
+    assert beam_tracker.pull() is not None
+
+    # A reset restores the lights of the environments it covers
+    beam.set_dimmer(0.5)
+    scene.reset(envs_idx=0)
+    assert_allclose(bulb.get_pos(), ((0.0, 0.0, 0.3), (0.0, 1.0, 0.0)), tol=tol)
+    assert_equal(beam.get_dimmer(), (1.0, 0.5))
+    # The sun and the bulb remain changed, one attached and the other detached since the build
+    assert_equal(lights.is_changed, ((True, True, False), (True, True, True)))
+    scene.reset()
+    assert_equal(beam.get_dimmer(), 1.0)
+    assert_equal(lights.is_changed, (True, True, False))
+    assert_allclose(bulb.get_pos(), (0.0, 0.0, 0.3), tol=tol)
+    assert_allclose(bulb.get_quat(), TURN_RIGHT, tol=tol)
+
+    # A light attached to a link, before or after the build, keeps following it after a reset
+    for entity in (box, post):
+        entity.set_quat(TURN_LEFT)
+    assert_allclose(sun.get_dir(), (np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
+    assert_allclose(beam.get_dir(), (0.0, 0.0, -1.0), tol=tol)
+
+    # A light standing in the world at the build returns to it once detached
+    sun.detach()
+    scene.reset()
+    assert_allclose(sun.get_dir(), (0.0, 0.0, -1.0), tol=tol)
+    assert_equal(lights.is_changed, (False, True, False))
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("env_spacing", [(0.0, 0.0), (0.0, 1.2)])
+def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
+    RES = 64
+    CAM_HEIGHT = 4.0
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            rendered_envs_idx=[1, 2],
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -3.0, 3.0),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            plane_size=(2.6, 2.6),
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.5, 0.5, 0.5),
+        ),
+    )
+    # A shared canopy spanning both rendered environments, exercising tiled shadow casting for shared primitives
+    scene.add_entity(
+        gs.morphs.Plane(
+            pos=(-0.25, 0.5 * env_spacing[1], 0.3),
+            plane_size=(0.12, env_spacing[1] + 0.4),
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.3),
+            fixed=True,
+            size=(0.2, 0.2, 0.2),
+        ),
+    )
+    bulb = scene.add_light(
+        gs.lights.PointLight(
+            intensity=2.0,
+            pos=(-0.6, 0.0, 0.9),
+        ),
+    )
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(0.0, 0.0, CAM_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=40.0,
+        debug=True,
+    )
+    scene.build(n_envs=3, env_spacing=env_spacing, n_envs_per_row=3)
+    bulb.set_color([(0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+    rgb = cam.render()[0]
+
+    coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
+    x, y = coords[None, :], -coords[:, None]
+    for env_y, i_channel in ((0.0, 0), (env_spacing[1], 0 if env_spacing[1] < gs.EPS else 1)):
+        is_box_shadow = (np.abs(x - 0.3) < 0.05) & (np.abs(y - env_y) < 0.05)
+        is_shared_shadow = (np.abs(x + 0.075) < 0.04) & (np.abs(y - (env_y - 0.18)) < 0.04)
+        assert_equal(rgb[is_box_shadow], 0)
+        assert_equal(rgb[is_shared_shadow], 0)
+        is_lit = (np.abs(x + 0.4) < 0.05) & (np.abs(y - env_y) < 0.05)
+        assert (rgb[is_lit][..., i_channel] > 0).all()
+        assert_equal(np.delete(rgb[is_lit], i_channel, axis=-1), 0)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_light_types_units_and_shadows(renderer, show_viewer, tol):
+    # Odd resolution puts a pixel center on the camera axis at (0, 0)
+    RES = 65
+    CENTRE = RES // 2
+    CAM_HEIGHT = 3.5
+    ILLUMINANCE = 2.0
+    CANDELA = ILLUMINANCE
+    POS = (0.0, 0.0, 1.0)
+    AREA_HEIGHT = 0.2
+    AREA_POS = (0.0, 0.0, AREA_HEIGHT)
+    SHADOW_Y = 0.5
+    SHADOW_POS = (-0.6, SHADOW_Y, 0.9)
+    SHADOW_QUAT = gu.R_to_quat(gu.z_up_to_R(np.array((-1.0, 0.0, 1.0))))
+    QUAT_FLIP_X = gu.xyz_to_quat(np.array((np.pi, 0.0, 0.0)))
+
+    ELLIPSE = gs.lights.Disc(
+        radii=(0.6, 0.1),
+    )
+    RECTANGLE = gs.lights.Rectangle(
+        width=0.4,
+        height=0.2,
+    )
+    ELLIPSOID = gs.lights.Sphere(
+        radii=(0.6, 0.1, 0.3),
+    )
+    ELLIPTIC_TUBE = gs.lights.Tube(
+        length=0.6,
+        radii=(0.05, 0.1),
+    )
+    ELLIPSE_NIT = (
+        ILLUMINANCE
+        * np.sqrt((ELLIPSE.radii[0] ** 2 + AREA_HEIGHT**2) * (ELLIPSE.radii[1] ** 2 + AREA_HEIGHT**2))
+        / (np.pi * ELLIPSE.radii[0] * ELLIPSE.radii[1])
+    )
+    NIT = ILLUMINANCE / np.pi
+    SPOT_SOLID_ANGLE = 4.0 * np.pi * (2.0 * np.sin(np.deg2rad(15.0)) ** 2 + np.sin(np.deg2rad(30.0)) ** 2) / 3.0
+    RANGE_SHARE = 1.0 - 1.0 / 1.1
+
+    # Pure-Python photometry unit conversions, Kelvin temperature branches, and deprecated vis light conversions
+    assert_allclose(gs.lights.DirectionalLight(intensity=gs.lights.Lux(ILLUMINANCE)).emission, ILLUMINANCE, tol=tol)
+    assert_allclose(
+        gs.lights.DirectionalLight(intensity=gs.lights.EV100(np.log2(ILLUMINANCE / 2.5))).emission,
+        ILLUMINANCE,
+        tol=tol,
+    )
+    assert_allclose(
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.Nit(ILLUMINANCE / (np.pi * np.sin(np.deg2rad(5.0)) ** 2)),
+            angular_diameter=10.0,
+        ).emission,
+        ILLUMINANCE,
+        tol=tol,
+    )
+    assert_allclose(gs.lights.PointLight(intensity=gs.lights.Lumen(4.0 * np.pi * CANDELA)).emission, CANDELA, tol=tol)
+    assert_allclose(gs.lights.PointLight(intensity=gs.lights.EV100(3.0 + np.log2(CANDELA))).emission, CANDELA, tol=tol)
+    assert_allclose(
+        gs.lights.SpotLight(
+            intensity=gs.lights.Lumen(CANDELA * SPOT_SOLID_ANGLE),
+            inner_angle=30.0,
+            outer_angle=60.0,
+        ).emission,
+        CANDELA,
+        tol=tol,
+    )
+    for shape in (RECTANGLE, ELLIPSE, ELLIPSOID, ELLIPTIC_TUBE):
+        assert_allclose(
+            gs.lights.AreaLight(intensity=gs.lights.Lumen(np.pi * NIT * shape.area), shape=shape).emission,
+            NIT,
+            tol=tol,
+        )
+    warm, warmer, cold = gs.lights.Kelvin(2700.0).rgb, gs.lights.Kelvin(2000.0).rgb, gs.lights.Kelvin(10000.0).rgb
+    assert warm[2] < warm[1] < warm[0]
+    assert_allclose(warm[0], 1.0, tol=tol)
+    assert warmer[1] < warm[1] and warmer[2] < warm[2]
+    assert cold[0] < cold[1] < cold[2]
+    assert_allclose(cold[2], 1.0, tol=tol)
+    assert_allclose(
+        gs.options.vis.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=ILLUMINANCE)
+        .to_light()
+        .emission,
+        ILLUMINANCE,
+        tol=tol,
+    )
+    assert_allclose(
+        gs.options.vis.PointLight(pos=POS, color=(1.0, 1.0, 1.0), intensity=CANDELA).to_light().emission,
+        CANDELA,
+        tol=tol,
+    )
+    vis_spot = gs.options.vis.SpotLight(
+        pos=POS, dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=CANDELA, cutoff=1.0
+    ).to_light()
+    assert_allclose(vis_spot.emission, CANDELA * ((1.0 - np.cos(np.deg2rad(1.0))) / 0.001) ** 2, tol=tol)
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -3.0, 3.0),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(1.4, 1.4, 0.02),
+            pos=(0.0, 0.2, -0.01),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.5, 0.5, 0.5),
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, SHADOW_Y, 0.3),
+            fixed=True,
+        ),
+    )
+
+    # One rendered light per distinct shader/shadow codepath: unshadowed control + spot, area, and point shadows
+    shadow_lights = (
+        gs.lights.PointLight(
+            intensity=2.0,
+            enable_shadows=False,
+            pos=SHADOW_POS,
+        ),
+        gs.lights.SpotLight(
+            intensity=5.0,
+            pos=SHADOW_POS,
+            quat=SHADOW_QUAT,
+            outer_angle=89.0,
+        ),
+        gs.lights.AreaLight(
+            intensity=20.0,
+            pos=SHADOW_POS,
+            quat=SHADOW_QUAT,
+            shape=gs.lights.Disc(
+                radii=0.2,
+            ),
+        ),
+        gs.lights.PointLight(
+            intensity=2.0,
+            pos=SHADOW_POS,
+        ),
+    )
+    # Matching illuminance at (0, 0) across directional, ranged point, spot cone, and area disc
+    matched_lights = (
+        gs.lights.DirectionalLight(
+            intensity=ILLUMINANCE,
+            enable_shadows=False,
+        ),
+        gs.lights.PointLight(
+            intensity=CANDELA / RANGE_SHARE,
+            enable_shadows=False,
+            pos=POS,
+            range=1.1,
+        ),
+        gs.lights.SpotLight(
+            intensity=CANDELA,
+            enable_shadows=False,
+            pos=POS,
+            inner_angle=5.0,
+            outer_angle=20.0,
+        ),
+        gs.lights.AreaLight(
+            intensity=ELLIPSE_NIT,
+            enable_shadows=False,
+            pos=AREA_POS,
+            shape=ELLIPSE,
+        ),
+    )
+    # Remaining area shape shader branches (rectangle, tube, ellipsoid)
+    shape_lights = (
+        gs.lights.AreaLight(
+            intensity=NIT,
+            enable_shadows=False,
+            pos=AREA_POS,
+            shape=RECTANGLE,
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            enable_shadows=False,
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPTIC_TUBE.radii[1]),
+            shape=ELLIPTIC_TUBE,
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            enable_shadows=False,
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPSOID.radii[2]),
+            shape=ELLIPSOID,
+        ),
+    )
+    # Dark cutoffs: beyond range and behind flat area emitter
+    dark_lights = (
+        gs.lights.PointLight(
+            intensity=CANDELA,
+            enable_shadows=False,
+            pos=POS,
+            range=0.9,
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            enable_shadows=False,
+            pos=AREA_POS,
+            quat=QUAT_FLIP_X,
+            shape=RECTANGLE,
+        ),
+    )
+    lights_options = (*shadow_lights, *matched_lights, *shape_lights, *dark_lights)
+    n_envs = len(lights_options)
+    for options in lights_options:
+        scene.add_light(options)
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(0.0, 0.0, CAM_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=40.0,
+    )
+    scene.build(n_envs=n_envs)
+    for i_light, light in enumerate(scene.lights):
+        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
+    rgb_shadow, rgb_matched, rgb_shape, rgb_dark = np.split(
+        cam.render()[0],
+        np.cumsum([len(shadow_lights), len(matched_lights), len(shape_lights)]),
+    )
+    rgb_sun, _, rgb_spot, rgb_ellipse = rgb_matched
+
+    coords = (np.arange(RES) - CENTRE) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
+    x, y = coords[None, :], -coords[:, None]
+    is_shadow = (np.abs(x - 0.3) < 0.03) & (np.abs(y - SHADOW_Y) < 0.03)
+    is_lit = (np.abs(x + 0.4) < 0.05) & (np.abs(y - SHADOW_Y) < 0.05)
+    assert (rgb_shadow[:, is_lit] > 0).all()
+    assert_equal(rgb_shadow[1:, is_shadow], 0)
+    assert (rgb_shadow[0, is_shadow] > 0).all()
+
+    is_ground = (np.abs(x) < 0.45) & (y > -0.45) & (y < 0.25)
+    assert_equal(rgb_matched[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
+    assert_equal(rgb_dark[:, is_ground], 0)
+
+    # Spot cone: mid-band falls off strictly below reference and outer cone (> 20 deg) is dark
+    r = np.hypot(x, y)
+    is_spot_mid = is_ground & (r > 0.15) & (r < 0.25)
+    is_spot_outer = is_ground & (r > 0.40)
+    assert (rgb_spot[is_spot_mid] > 0).all() and (rgb_spot[is_spot_mid] < rgb_sun[is_spot_mid]).all()
+    assert_equal(rgb_spot[is_spot_outer], 0)
+
+    # Area shapes: lit, below infinite-plane ceiling, and elongated shapes brighter along their x axis
+    is_far = (coords > 0.15) & (coords < 0.35)
+    assert (rgb_shape[:, CENTRE, CENTRE] > 0).all()
+    assert (rgb_shape[:, is_ground] < rgb_sun[is_ground]).all()
+    assert (rgb_ellipse[CENTRE, is_far] > rgb_ellipse[is_far, CENTRE]).all()
+    assert (rgb_shape[:2, CENTRE, is_far] > rgb_shape[:2, is_far, CENTRE]).all()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("split_envs", [True, False])
+def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            background_color=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -2.0, 2.5),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, -0.01),
+            fixed=True,
+            size=(1.6, 1.6, 0.02),
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.6, 0.6, 0.6),
+        ),
+    )
+    # A box floating above the floor, a wall standing on it and a translucent sheet
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.35, 0.25),
+            fixed=True,
+            size=(0.2, 0.2, 0.2),
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.9, 0.4, 0.2),
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, -0.1, 0.075),
+            fixed=True,
+            size=(0.03, 0.4, 0.15),
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.2, 0.5, 0.9),
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, -0.55, 0.25),
+            fixed=True,
+            size=(0.2, 0.2, 0.01),
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.2, 0.9, 0.2, 0.5),
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Sphere(
+            pos=(-0.35, -0.45, 0.1),
+            fixed=True,
+            radius=0.1,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.8, 0.8, 0.3),
+        ),
+    )
+    # A bulb, a spot light too wide for a single map, one that a larger map holds, and a panel turned about its axis
+    bulb = scene.add_light(
+        gs.lights.PointLight(
+            intensity=0.1,
+            pos=(-0.08, -0.1, 0.1),
+        ),
+    )
+    wide_spot = scene.add_light(
+        gs.lights.SpotLight(
+            intensity=2.0,
+            pos=(-0.5, 0.0, 0.8),
+            inner_angle=80.0,
+            outer_angle=88.0,
+        ),
+    )
+    spot = scene.add_light(
+        gs.lights.SpotLight(
+            intensity=2.0,
+            pos=(-0.4, 0.0, 0.7),
+            inner_angle=50.0,
+            outer_angle=58.0,
+        ),
+    )
+    panel = scene.add_light(
+        gs.lights.AreaLight(
+            intensity=12.0,
+            pos=(-0.5, 0.0, 0.9),
+            quat=(0.94, 0.0, 0.0, 0.342),
+            shape=gs.lights.Rectangle(
+                width=0.8,
+                height=0.2,
+            ),
+        ),
+    )
+    cam = scene.add_camera(
+        res=(256, 256) if split_envs else (384, 256),
+        pos=(0.0, -1.6, 2.6) if split_envs else (1.8, -2.0, 5.2),
+        lookat=(0.0, 0.0, 0.0) if split_envs else (1.8, 0.9, 0.0),
+        fov=40.0,
+        debug=not split_envs,
+    )
+    # Each light shines in one environment alone, besides the bulb and the panel that a second one moves
+    envs_light = (bulb, wide_spot, spot, panel, bulb, panel)
+    n_envs = len(envs_light)
+    scene.build(n_envs=n_envs, env_spacing=(1.8, 1.8), n_envs_per_row=2)
+    for light in scene.lights:
+        light.set_dimmer([float(env_light is light) for env_light in envs_light])
+    # The bulb and the wide spot light far away, each giving half of the light, and the panel low on the other side.
+    # Environments side by side share the texels of the maps, which hold no shadow from as far.
+    scale = 10.0 if split_envs else 1.0
+    for light, dimmer in ((bulb, 5e3), (wide_spot, 2.5e2)):
+        light.set_pos((-15.0 * scale, 0.0, 17.0 * scale), envs_idx=4)
+        light.set_dimmer(dimmer * scale**2, envs_idx=4)
+    panel.set_pos((0.6, 0.3, 0.5), envs_idx=5)
+
+    rgb = cam.render()[0]
+    for image in rgb if split_envs else (rgb,):
+        assert rgb_array_to_png_bytes(image) == png_snapshot
+    # The far bulb lights the floor evenly up to the foot of the wall that faces it. A snapshot tolerates a dark line as
+    # thin as the texels of a shadow map.
+    if split_envs:
+        assert np.ptp(rgb[4, 115:145, 100:126], axis=(0, 1)).max() < 5
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_area_light_penumbra(renderer, show_viewer):
+    RES = 64
+    CAM_HEIGHT = 0.45
+    CAM_FOV = 70.0
+    LIGHT_HEIGHT = 1.0
+    LIGHT_RADIUS = 0.2
+    BLADE_HEIGHT = 0.5
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, -2.0, 1.5),
+            camera_lookat=(0.0, 0.0, 0.3),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(
+            plane_size=(2.0, 2.0),
+        ),
+    )
+    # A blade covering x < 0
+    scene.add_entity(
+        gs.morphs.Box(
+            pos=(-0.5, 0.0, BLADE_HEIGHT),
+            fixed=True,
+            size=(1.0, 2.0, 0.002),
+        ),
+    )
+    shapes = (
+        gs.lights.Disc(
+            radii=LIGHT_RADIUS,
+        ),
+        gs.lights.Sphere(
+            radii=LIGHT_RADIUS,
+        ),
+        gs.lights.Rectangle(
+            width=2.0 * LIGHT_RADIUS,
+            height=2.0 * LIGHT_RADIUS,
+        ),
+        gs.lights.Tube(
+            length=2.0 * LIGHT_RADIUS,
+            radii=0.05,
+        ),
+    )
+    # Each shape with shadows in its environment, paired with the same light without shadows as reference
+    for enable_shadows in (True, False):
+        for shape in shapes:
+            scene.add_light(
+                gs.lights.AreaLight(
+                    intensity=gs.lights.Lumen(10.0),
+                    enable_shadows=enable_shadows,
+                    pos=(0.0, 0.0, LIGHT_HEIGHT),
+                    shape=shape,
+                )
+            )
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(0.0, 0.0, CAM_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=CAM_FOV,
+    )
+    n_shapes = len(shapes)
+    scene.build(n_envs=2 * n_shapes)
+    for i_light, light in enumerate(scene.lights):
+        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(2 * n_shapes) if i_b != i_light])
+
+    # The camera hangs below the blade and looks down -z, with x to the right of the image
+    srgb = cam.render()[0][..., 0] / 255.0
+    luminance = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+    visibility = (luminance[:n_shapes] / luminance[n_shapes:]).mean(axis=1)
+    x = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(0.5 * CAM_FOV)) / RES
+
+    # Seen from the floor, the edge of the blade draws a line across each shape, hiding the part of it on one side
+    line = np.clip(x * (LIGHT_HEIGHT - BLADE_HEIGHT) / (BLADE_HEIGHT * LIGHT_RADIUS), -1.0, 1.0)
+    visibility_round = 1.0 - (np.arccos(line) - line * np.sqrt(1.0 - line**2)) / np.pi
+    visibility_linear = 0.5 * (1.0 + line)
+    for i_shape, ref in enumerate((visibility_round, visibility_round, visibility_linear, visibility_linear)):
+        assert_allclose(visibility[i_shape], ref, atol=0.05)
 
 
 @pytest.mark.required
@@ -2409,24 +3298,21 @@ def test_surface_opacity_and_transmission(
     # the shadow of each box falls clear of the other box. The point and spot lights stand along the same direction from
     # the red box, the spot aiming at it, as bright on the slab below it.
     if light_type == "directional":
-        light = gs.options.vis.DirectionalLight(
-            dir=(-1.0, -1.0, -2.0),
-            color=(1.0, 1.0, 1.0),
+        light = gs.lights.DirectionalLight(
             intensity=5.0,
+            dir=(-1.0, -1.0, -2.0),
         )
     elif light_type == "point":
-        light = gs.options.vis.PointLight(
-            pos=(3.3, 2.7, 5.9),
-            color=(1.0, 1.0, 1.0),
+        light = gs.lights.PointLight(
             intensity=255.0,
+            pos=(3.3, 2.7, 5.9),
         )
     else:
-        light = gs.options.vis.SpotLight(
-            pos=(3.3, 2.7, 5.9),
-            dir=(-1.0, -1.0, -2.0),
-            color=(1.0, 1.0, 1.0),
+        light = gs.lights.SpotLight(
             intensity=255.0,
-            cutoff=30.0,
+            pos=(3.3, 2.7, 5.9),
+            quat=gu.R_to_quat(gu.z_up_to_R(np.array((1.0, 1.0, 2.0)))),
+            outer_angle=30.0,
         )
 
     scene = gs.Scene(
@@ -2435,11 +3321,8 @@ def test_surface_opacity_and_transmission(
             gravity=(0.0, 0.0, 0.0),
         ),
         vis_options=gs.options.VisOptions(
-            # One image per environment, each holding its own pair of boxes
-            split_envs=True,
             # Black leaves each surface worth exactly its own contribution, so the composite below needs no offset
             background_color=(0.0, 0.0, 0.0),
-            lights=[light],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.5, 0.0, 0.5),
@@ -2448,6 +3331,7 @@ def test_surface_opacity_and_transmission(
         renderer=renderer,
         show_viewer=show_viewer,
     )
+    scene.add_light(light)
     # The red box of a dynamic texture shows an opaque variant from build (auto opacity), while the blue one exercises
     # numeric opacity multiplying RGBA alpha (static image_texture and dynamic_texture at n_envs == 0) and forced
     # transparent mode preserving per-env dynamic alpha (n_envs == 2).
@@ -2716,13 +3600,6 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
-            lights=[
-                gs.options.vis.DirectionalLight(
-                    dir=(-1.0, 0.0, -1.0),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=5.0,
-                ),
-            ],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(-0.5, -2.0, 2.0),
@@ -2730,6 +3607,12 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
         ),
         renderer=renderer,
         show_viewer=show_viewer,
+    )
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=5.0,
+            dir=(-1.0, 0.0, -1.0),
+        ),
     )
     # A slab receiving the shadows, wholly in view of the cameras: software rendering backends misrasterize geometry
     # straddling the edge of the view
@@ -2815,7 +3698,6 @@ def test_glass_tint(renderer, show_viewer):
         vis_options=gs.options.VisOptions(
             # The shadow of a transparent surface on the board behind it would darken the board in the composite only
             shadow=False,
-            split_envs=True,
             background_color=(0.0, 0.0, 0.0),
         ),
         viewer_options=gs.options.ViewerOptions(
@@ -3065,7 +3947,7 @@ def test_vertex_normals():
     context = OffscreenRenderer()
     context.make_current()
     try:
-        primitive._add_to_context()
+        primitive._add_to_context(env_offset_buffer=glGenBuffers(1))
         glBindBuffer(GL_ARRAY_BUFFER, primitive.buffers_id["normal"])
         data = glGetBufferSubData(GL_ARRAY_BUFFER, 0, primitive.normals.nbytes)
         assert_equal(data.view(primitive.normals.dtype).reshape(primitive.normals.shape), primitive.normals)
@@ -3084,22 +3966,19 @@ def test_normal_map(renderer, show_viewer):
     CENTRE = slice(RES // 2 - 4, RES // 2 + 4)
 
     scene = gs.Scene(
-        vis_options=gs.options.VisOptions(
-            # A light coming from aside shades a surface differently for every direction its normal tilts towards
-            lights=[
-                gs.options.vis.DirectionalLight(
-                    dir=(-0.3, 0.5, -1.0),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=3.0,
-                ),
-            ],
-        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -3.0, 2.0),
             camera_lookat=(0.0, 0.0, 0.0),
         ),
         renderer=renderer,
         show_viewer=show_viewer,
+    )
+    # A light coming from aside shades a surface differently for every direction its normal tilts towards
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=3.0,
+            dir=(-0.3, 0.5, -1.0),
+        ),
     )
     # A floor whose normal map holds a normal tilted by TILT towards its texture axes u and v, which run along x and y,
     # its components from -1 to 1 encoded from 0 to 255, and a floor tilted by as much
@@ -3153,13 +4032,6 @@ def test_occlusion_map(renderer, show_viewer):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             ambient_light=(AMBIENT, AMBIENT, AMBIENT),
-            lights=[
-                gs.options.vis.DirectionalLight(
-                    dir=(0.0, 0.0, -1.0),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=1.0,
-                ),
-            ],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -3.0, 2.0),
@@ -3167,6 +4039,9 @@ def test_occlusion_map(renderer, show_viewer):
         ),
         renderer=renderer,
         show_viewer=show_viewer,
+    )
+    scene.add_light(
+        gs.lights.DirectionalLight(),
     )
     # A white floor whose occlusion map hides it from the ambient light, and the same floor without it
     for x, occlusion_texture in (

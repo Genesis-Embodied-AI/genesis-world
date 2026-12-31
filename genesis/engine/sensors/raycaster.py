@@ -312,14 +312,10 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         sensors_pos.copy_(offsets_pos)
         sensors_quat.copy_(offsets_quat)
         for group in self.solver_groups:
-            pos = group.solver.get_links_pos(links_idx=group.links_idx, copy=None)
-            quat = group.solver.get_links_quat(links_idx=group.links_idx, copy=None)
-            if group.solver.n_envs == 0:
-                pos = pos[None]
-                quat = quat[None]
-            cols = group.sensor_cols
-            sensors_pos[:, cols, :] = transform_by_trans_quat(offsets_pos[:, cols, :], pos, quat)
-            sensors_quat[:, cols, :] = transform_quat_by_quat(offsets_quat[:, cols, :], quat)
+            pos, quat = group.get_links_pose()
+            items_idx = group.items_idx
+            sensors_pos[:, items_idx, :] = transform_by_trans_quat(offsets_pos[:, items_idx, :], pos, quat)
+            sensors_quat[:, items_idx, :] = transform_quat_by_quat(offsets_quat[:, items_idx, :], quat)
         if gs.use_zerocopy:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()

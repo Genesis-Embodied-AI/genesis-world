@@ -33,7 +33,6 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             enable_mujoco_compatibility=enable_mujoco_compatibility,
         ),
         vis_options=gs.options.VisOptions(
-            split_envs=False,
             rendered_envs_idx=(0,),
         ),
         viewer_options=gs.options.ViewerOptions(

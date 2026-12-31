@@ -45,7 +45,7 @@ class ForceField(RBC):
         self._is_active[None] = False
 
     @qd.func
-    def func_get_acc(self, pos, vel, t, i_p):
+    def func_get_acc(self, i_p: int, pos: qd.types.vector(3), vel: qd.types.vector(3), t: float):
         acc = qd.Vector.zero(gs.qd_float, 3)
         if self._is_active[None]:
             acc = self._func_get_acc(pos, vel, t, i_p)
@@ -450,16 +450,16 @@ class ForceFields:
 
     @qd.func
     def func_add_acc(
-        self, acc: qd.types.vector(3), pos: qd.types.vector(3), vel: qd.types.vector(3), t: float, i_p: int
+        self, i_p: int, pos: qd.types.vector(3), vel: qd.types.vector(3), acc: qd.types.vector(3), t: float
     ):
         """
         Return an acceleration plus those of the force fields at a point, added one field after the other.
 
-        `pos` and `vel` are the position and the velocity of the point at time `t`, `i_p` the index of the point among
-        the particles of the solver, -1 for a point of no particle.
+        `i_p` is the index of the point among the particles of the solver, -1 for a point of no particle, `pos` and
+        `vel` its position and its velocity at time `t`.
         """
         for i_ff in qd.static(range(len(self.fields))):
-            acc += self.fields[i_ff].func_get_acc(pos, vel, t, i_p)
+            acc += self.fields[i_ff].func_get_acc(i_p, pos, vel, t)
         return acc
 
 

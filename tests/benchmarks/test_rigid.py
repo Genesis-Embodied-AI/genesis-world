@@ -13,7 +13,7 @@ import quadrants as qd
 
 import genesis as gs
 
-from ..utils.assets import get_git_commit_timestamp, get_hf_dataset
+from ..utils.assets import get_git_commit_timestamp
 from ..utils.misc import pprint_oneline
 
 STEP_DT = 0.01
@@ -347,11 +347,10 @@ def make_g1_fall(n_envs, solver=None, gjk=None, accessors=False, **scene_kwargs)
     )
 
     scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="unitree_g1/*")
     robot = scene.add_entity(
         gs.morphs.MJCF(
             **get_file_morph_options(
-                file=f"{asset_path}/unitree_g1/g1_29dof_rev_1_0.xml",
+                file="urdf/unitree_g1/g1_29dof_rev_1_0.xml",
                 pos=(0, 0, 1.0),
             )
         ),
@@ -456,8 +455,7 @@ def make_double_smplx(n_envs, solver=None, gjk=None, **scene_kwargs):
     )
 
     scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="smplx_humanoid/*")
-    smplx_xml = f"{asset_path}/smplx_humanoid/smplx_humanoid.xml"
+    smplx_xml = "xml/smplx_humanoid/smplx_humanoid.xml"
     robots = [
         scene.add_entity(
             gs.morphs.MJCF(
@@ -574,9 +572,6 @@ def make_shadow_hand_cubes(n_envs, solver=None, gjk=None, sparse_solve=None, **s
 
 
 def make_dex_hand(n_envs, solver=None, gjk=None, **scene_kwargs):
-    shadow_hand_path = Path(get_hf_dataset(pattern="shadow_hand/*"))
-    dex_path = Path(get_hf_dataset(pattern="dex/*"))
-
     WRIST_STIFFNESS = 20
     FINGER_FORCE = 0.6
     DRILL_STIFFNESS = 20
@@ -636,29 +631,26 @@ def make_dex_hand(n_envs, solver=None, gjk=None, **scene_kwargs):
 
     hands = []
     for cfg in hand_configs:
-        urdf_path = str(shadow_hand_path / "shadow_hand" / cfg["urdf"])
         hand = scene.add_entity(
             gs.morphs.URDF(
-                file=urdf_path,
+                file=f"urdf/shadow_hand_dex/{cfg['urdf']}",
                 pos=cfg["pos"],
                 quat=cfg["quat"],
             ),
         )
         hands.append(hand)
 
-    table_path = str(dex_path / "dex" / "table.glb")
     scene.add_entity(
         gs.morphs.Mesh(
-            file=table_path,
+            file="meshes/dex/table.glb",
             pos=(0.1, 0.0, 0.485403),
             euler=(0, 0, 90),
             fixed=True,
         )
     )
-    drill_path = str(dex_path / "dex" / "drill_1.glb")
     drill = scene.add_entity(
         gs.morphs.Mesh(
-            file=drill_path,
+            file="meshes/dex/drill_1.glb",
             pos=(0.15, 0.1, 0.87),
             euler=(90, 0, 225),
         )
@@ -730,7 +722,7 @@ def make_convexify(n_envs, solver=None, gjk=None, **scene_kwargs):
     # 80 auto-decomposed objects (mug/donut/cup/apple, CoACD) stacked in a 4x4x5 staggered grid that collapses
     # into the tank -- exercises the convex-decomposition collision path at a high contact count.
     assets = (("mug_1", "output.xml"), ("donut_0", "output.xml"), ("cup_2", "model.xml"), ("apple_15", "model.xml"))
-    asset_files = {name: f"{get_hf_dataset(pattern=f'{name}/*')}/{name}/{xml}" for name, xml in assets}
+    asset_files = {name: f"xml/{name}/{xml}" for name, xml in assets}
     for i in range(80):
         gx, gy, gz = i % 4, (i // 4) % 4, i // 16
         name = assets[(gx + gy + gz) % len(assets)][0]
@@ -776,10 +768,9 @@ def make_nonconvex_spacecraft(n_envs, solver=None, gjk=None, **scene_kwargs):
     )
 
     # Non-watertight, non-convex spacecraft hull (convexify disabled) with a grid of boxes settling against it.
-    asset_path = get_hf_dataset(pattern="spacecraft.obj")
     scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/spacecraft.obj",
+            file="meshes/spacecraft.obj",
             pos=(-0.4, 0.0, -4.0),
             euler=(90.0, 0.0, 0.0),
             scale=3.0,
@@ -869,23 +860,18 @@ def _build_table_bussing_scene(n_envs, solver=None, gjk=None, **scene_kwargs):
 
     # work_table.glb bakes its part layout into glTF node transforms; the non-uniform scale (matching the original
     # digital twin) is applied by the mesh morph, lifting the tabletop well above the plane so the clutter settles.
-    table_path = get_hf_dataset(pattern="work_table.glb")
     scene.add_entity(
-        gs.morphs.Mesh(
-            file=f"{table_path}/work_table.glb", scale=(1.14, 1.0, 1.445), pos=(0.597, 0.0, 0.0), fixed=True
-        ),
+        gs.morphs.Mesh(file="meshes/work_table.glb", scale=(1.14, 1.0, 1.445), pos=(0.597, 0.0, 0.0), fixed=True),
     )
 
-    robot_path = get_hf_dataset(pattern="dual_arms_primitives.urdf")
     robot = scene.add_entity(
-        gs.morphs.URDF(file=f"{robot_path}/dual_arms_primitives.urdf", pos=(0.0, 0.0, 1.13), fixed=True),
+        gs.morphs.URDF(file="urdf/dual_arms_primitives.urdf", pos=(0.0, 0.0, 1.13), fixed=True),
     )
 
-    twin_path = get_hf_dataset(pattern="table_bussing/**/*")
     for k, (kind, rel, euler, spot) in enumerate(OBJECTS):
         pos = spot if len(spot) == 3 else (*spot, DROP_Z + 0.04 * k)
         morph = gs.morphs.URDF if kind == "urdf" else gs.morphs.Mesh
-        scene.add_entity(morph(file=f"{twin_path}/table_bussing/{rel}", pos=pos, euler=euler))
+        scene.add_entity(morph(file=f"urdf/table_bussing/{rel}", pos=pos, euler=euler))
 
     time_start = time.time()
     scene.build(n_envs=n_envs)

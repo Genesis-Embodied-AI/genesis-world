@@ -28,7 +28,8 @@ def kernel_solve_adjoint_u(
     restricted to the active rows.
     The gradient g sums the one of the acceleration and the direct one of the constraint forces: efc_force is
     -D * (J qacc - aref) on an active row and a constant otherwise, so g += J^T * (-D * dL/defc_force). The total force
-    the solve writes sums J^T * efc_force (see kernel_resolve_post), so dL/defc_force first takes J * dL/dforce.
+    the solve writes sums J^T * efc_force (see kernel_resolve_post), so dL/defc_force first takes J * dL/dforce, while its
+    direct dependence on J is accounted for in kernel_compute_gradients.
     """
     B = constraint_state.bw_u.shape[1]
     n_dofs = constraint_state.bw_u.shape[0]
@@ -40,9 +41,6 @@ def kernel_solve_adjoint_u(
         for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
             i_row = i_chunk_ * N_LANES + tid
             if i_row < n_rows and constraint_state.is_active[i_row, i_b] != 0:
-                # The total force depends on the Jacobian too, which is left out: midpoint integration reads it on
-                # free links of frictionloss rows at most, of constant Jacobian
-                # (see 'RigidSolver._constraint_force_grad')
                 efc_force_grad = constraint_state.efc_force.grad[i_row, i_b]
                 for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -62,7 +60,7 @@ def kernel_solve_adjoint_u(
         is_newton and rigid_config.enable_tiled_island_seed and not rigid_config.has_scalar_seed_factor
     )
     if qd.static(is_newton):
-        solver.func_group_rows_by_island(island_state, constraint_state, rigid_config)
+        solver.func_group_rows_by_island(island_state, constraint_state, rigid_info, rigid_config)
         if qd.static(is_tiled_newton):
             solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
             solver.func_island_tiled_factor_solve_all(
@@ -205,7 +203,8 @@ def kernel_compute_gradients(
 
     Specifically, the gradients are computed as follows:
     - M_grad = -u * qacc^T
-    - jac_grad = -[u * y^T + qacc * (D \odot (Ju))^T] (y = D \odot Jaref, Jaref = Jqacc - aref)
+    - jac_grad = -[u * y^T + qacc * (D \odot (Ju))^T] + dL/dforce * efc_force^T
+      (y = D \odot Jaref, Jaref = Jqacc - aref)
     - aref_grad = Ju \odot D
     - efc_D_grad = -Ju \odot (Jqacc - aref)
     - force_grad = u
@@ -224,7 +223,6 @@ def kernel_compute_gradients(
             dyn_state.dofs.qf_smooth.grad[i_d, i_b] + u + dyn_state.dofs.force.grad[i_d, i_b]
         )
         dyn_state.dofs.acc.grad[i_d, i_b] = 0.0
-        dyn_state.dofs.force.grad[i_d, i_b] = 0.0
 
         # M is symmetric and only entries inside its mass blocks can vary.
         for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
@@ -258,12 +256,21 @@ def kernel_compute_gradients(
                 aref_grad = constraint_state.efc_D[i_row, i_b] * Ju_force
                 constraint_state.aref_grad[i_row, i_b] = aref_grad if is_active else gs.qd_float(0.0)
                 constraint_state.efc_D_grad[i_row, i_b] = -Ju_force * Jaref if is_active else gs.qd_float(0.0)
-                # J: -[u * y^T + qacc * (D \odot (Ju))^T]
+                # J: -[u * y^T + qacc * (D \odot (Ju))^T], plus dL/dforce * efc_force from the total force, which a row
+                # of constant force has too
+                efc_force = constraint_state.efc_force[i_row, i_b]
                 for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                    jac_grad = -(constraint_state.bw_u[i_d, i_b] * y + constraint_state.qacc[i_d, i_b] * aref_grad)
-                    constraint_state.jac_grad[i_row, i_d, i_b] = jac_grad if is_active else gs.qd_float(0.0)
+                    jac_grad = efc_force * dyn_state.dofs.force.grad[i_d, i_b]
+                    if is_active:
+                        jac_grad = (
+                            jac_grad - constraint_state.bw_u[i_d, i_b] * y - constraint_state.qacc[i_d, i_b] * aref_grad
+                        )
+                    constraint_state.jac_grad[i_row, i_d, i_b] = jac_grad
                 constraint_state.efc_force.grad[i_row, i_b] = gs.qd_float(0.0)
+
+    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.force))):
+        dyn_state.dofs.force.grad[i_d, i_b] = 0.0
 
 
 # ---------------------------------------------------------------------------

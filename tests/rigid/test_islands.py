@@ -262,15 +262,35 @@ def test_partition_track_changes(show_viewer, n_envs):
 
 
 @pytest.mark.required("sparse")
-@pytest.mark.parametrize("noslip_iterations", [0, 5])
+@pytest.mark.parametrize(
+    "friction_cone, noslip_iterations, use_hibernation",
+    [
+        (gs.friction_cone.pyramidal, 0, False),
+        (gs.friction_cone.pyramidal, 5, False),
+        (gs.friction_cone.elliptic, 0, False),
+        (gs.friction_cone.elliptic, 0, True),
+    ],
+)
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_solve_correctness(show_viewer, noslip_iterations, n_envs):
-    # Islands of different make-up (a two-box stack, a welded pair, a lone box) are solved side by side, each on its own
-    # block of the Hessian, and the noslip pass refines the island-solved accelerations. The ground truth is the rest
-    # state statics dictate: the heights of the boxes, the weld offset and a vanishing velocity.
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_solve_correctness(show_viewer, friction_cone, noslip_iterations, use_hibernation, n_envs):
+    # Islands of different sizes (a tall stack, a two-box stack, a welded pair, a lone box) are solved side by side,
+    # each on its own block of the Hessian and with its own iteration count, and the noslip pass refines the solved
+    # accelerations. The ground truth is Newton's second law, which only a converged solve satisfies, while the stacks
+    # land then once the tall one is pushed alone, and the rest state in between: the heights of the boxes, the weld
+    # offset and a vanishing velocity.
+    DT = 0.01
+    GRAVITY = -9.81
+    N_LEVELS = 6
     scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, GRAVITY),
+        ),
         rigid_options=gs.options.RigidOptions(
             noslip_iterations=noslip_iterations,
+            friction_cone=friction_cone,
+            use_hibernation=use_hibernation,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.0, -4.0, 2.5),
@@ -279,47 +299,51 @@ def test_solve_correctness(show_viewer, noslip_iterations, n_envs):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    box_bottom = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.05),
-        )
+    boxes_pos = (
+        *((-1.0, 0.0, 0.05 + 0.102 * i) for i in range(N_LEVELS)),
+        (0.0, 0.0, 0.05),
+        (0.0, 0.0, 0.16),
+        (2.0, 0.0, 0.05),
+        (1.0, 0.0, 0.05),
+        (1.3, 0.0, 0.05),
     )
-    box_top = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.16),
+    boxes = [
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=pos,
+            )
         )
-    )
-    box_weld_a = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(1.0, 0.0, 0.05),
-        )
-    )
-    box_weld_b = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(1.3, 0.0, 0.05),
-        )
-    )
-    box_alone = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(2.0, 0.0, 0.05),
-        )
-    )
+        for pos in boxes_pos
+    ]
     scene.build(n_envs=n_envs)
+    solver = scene.rigid_solver
+    box_weld_a, box_weld_b = boxes[-2:]
+    mass = boxes[0].get_mass()
 
-    scene.rigid_solver.add_weld_constraint(box_weld_a.base_link_idx, box_weld_b.base_link_idx)
-    for _ in range(45):
+    solver.add_weld_constraint(box_weld_a.base_link_idx, box_weld_b.base_link_idx)
+    for i in range(50):
+        if i == 45:
+            heights = torch.stack([torch.atleast_1d(box.get_pos()[..., 2]) for box in boxes])
+            heights_ref = [*(0.05 + 0.1 * i_level for i_level in range(N_LEVELS)), 0.05, 0.15, 0.05, 0.05, 0.05]
+            assert_allclose(heights, np.array(heights_ref)[:, None], tol=5e-3)
+            weld_offset = box_weld_b.get_pos() - box_weld_a.get_pos()
+            assert_allclose(weld_offset, [0.3, 0.0, 0.0], tol=5e-3)
+            assert (solver.get_dofs_velocity().abs() < 1e-4).all()
+            boxes[N_LEVELS - 1].set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+        momentum_prev = mass * torch.stack([box.get_dofs_velocity()[..., :3] for box in boxes])
         scene.step()
-    boxes = (box_bottom, box_top, box_weld_a, box_weld_b, box_alone)
-    heights = torch.stack([torch.atleast_1d(box.get_pos()[..., 2]) for box in boxes])
-    assert_allclose(heights, np.array([0.05, 0.15, 0.05, 0.05, 0.05])[:, None], tol=5e-3)
-    weld_offset = box_weld_b.get_pos() - box_weld_a.get_pos()
-    assert_allclose(weld_offset, [0.3, 0.0, 0.0], tol=5e-3)
-    assert (scene.rigid_solver.get_dofs_velocity().abs() < 1e-4).all()
+        momentum = mass * torch.stack([box.get_dofs_velocity()[..., :3] for box in boxes])
+        forces = torch.stack([box.get_links_net_contact_force()[..., 0, :] for box in boxes])
+        residual = (momentum - momentum_prev) / DT - forces
+        residual[..., 2] -= mass * GRAVITY
+        # The force of the weld is internal to the pair
+        residual[-2] += residual[-1]
+        assert_allclose(residual[:-1] / (N_LEVELS * mass * -GRAVITY), 0.0, tol=1e-3)
+    entities_idx = [box.idx for box in boxes]
+    is_asleep = qd_to_numpy(solver.dyn_state.entities.is_hibernated, entities_idx)
+    assert not is_asleep[:N_LEVELS].any()
+    assert_equal(is_asleep[N_LEVELS:], use_hibernation)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
@@ -387,7 +411,7 @@ def test_monolith_seed_oversaturated(show_viewer, monkeypatch):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    # Four spaced free boxes: 24 dofs (cooperative-eligible at n_dofs >= 16, but disabled here by the faked saturation)
+    # Four spaced free boxes: 24 dofs (cooperative-eligible, but disabled here by the faked saturation)
     # that fit the shared tile, four independent islands - the shared-fitting case where the in-kernel seed gates off.
     boxes = [
         scene.add_entity(

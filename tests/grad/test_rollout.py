@@ -340,8 +340,8 @@ def test_closed_loop_policy_autograd(grad_revolute, precision, show_viewer):
 @pytest.mark.required
 def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_viewer):
     # A proportional-derivative (PD) controller written with the getters feeds the configuration and velocity it reads
-    # back into the control forces, and the loss reads link poses and dof positions: the gradient of its gains follows
-    # both. The dof positions are derived from the configuration as forward kinematics does, for every joint type.
+    # back into the control forces, and the loss reads the other quantities the state gives: the gradient of its gains
+    # follows both. The dof positions are derived from the configuration as forward kinematics does, for every joint type.
     HORIZON = 30
     pair = make_diff_scene_pair(
         grad_free_with_hinge_ball_slide, n_envs=2, gravity=(0.0, 0.0, -1.0), show_viewer=show_viewer
@@ -349,6 +349,9 @@ def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_vie
     velocity = np.linspace(-0.8, 0.9, 11) * np.array([[1.0], [-0.7]])
     params = np.array([3.0, 0.4, 0.5, 0.3])
     joints_dofs, base_rotation_dofs = slice(6, 11), slice(3, 6)
+    # The springs of the joints store an energy of their own
+    for entity in (pair.entity_ana, pair.entity_fd):
+        entity.set_dofs_stiffness(0.5, joints_dofs)
 
     # In a differentiable scene, the getters track gradients and give the values the solver holds
     reads = []
@@ -369,6 +372,14 @@ def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_vie
                 "links_quat": entity.get_links_quat(),
                 "pos": entity.get_pos(),
                 "quat": entity.get_quat(),
+                "links_root_COM": scene.rigid_solver.get_links_root_COM(),
+                "joint_anchor_pos": entity.joints[-1].get_anchor_pos(),
+                "joint_anchor_axis": entity.joints[-1].get_anchor_axis(),
+                "geom_pos": entity.geoms[-1].get_pos(),
+                "geom_pos_relative": entity.geoms[-1].get_pos(relative=True),
+                "geom_quat": entity.geoms[-1].get_quat(),
+                "kinetic_energy": scene.rigid_solver.get_kinetic_energy(),
+                "potential_energy": entity.get_potential_energy(),
             }
         )
     for name, value in reads[0].items():
@@ -391,22 +402,33 @@ def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_vie
             force = kp * (amplitude * np.sin(0.2 * i_step) - position) - kd * entity.get_dofs_velocity(joints_dofs)
             entity.control_dofs_force(force, joints_dofs)
             scene.step()
-        return (entity.get_links_pos()[:, 1:] ** 2).sum() + (entity.get_dofs_position(base_rotation_dofs) ** 2).sum()
-
-    params_ana = torch.tensor(params, dtype=gs.tc_float, device=gs.device, requires_grad=True)
-    rollout(pair.scene_ana, pair.entity_ana, params_ana).backward()
+        joint, geom = entity.joints[-1], entity.geoms[-1]
+        return (
+            (entity.get_links_pos()[:, 1:] ** 2).sum() + (entity.get_dofs_position(base_rotation_dofs) ** 2).sum(),
+            # The accelerations are orders of magnitude larger than the other quantities
+            1e-6 * (entity.get_links_acc_ang() ** 2).sum()
+            + (scene.rigid_solver.get_links_root_COM() ** 2).sum()
+            + (joint.get_anchor_pos() ** 2).sum()
+            + joint.get_anchor_axis().sum()
+            + (geom.get_pos() ** 2).sum()
+            + geom.get_quat().sum()
+            + scene.rigid_solver.get_total_energy().sum(),
+        )
 
     eps = 1e-5 if precision == "64" else 1e-2
-    fd_grad = np.zeros_like(params)
+    fd_grads = np.zeros((2, len(params)))
     for i in range(len(params)):
-        losses = []
         for sign in (+1, -1):
             perturbed = params.copy()
             perturbed[i] += sign * eps
-            losses.append(float(rollout(pair.scene_fd, pair.entity_fd, perturbed)))
-        fd_grad[i] = (losses[0] - losses[1]) / (2.0 * eps)
-    assert (np.abs(fd_grad) > 1e-4).all()
-    assert_allclose(params_ana.grad, fd_grad, tol=2e-10 if precision == "64" else 1e-4)
+            losses = rollout(pair.scene_fd, pair.entity_fd, perturbed)
+            fd_grads[:, i] += [sign * float(loss) / (2.0 * eps) for loss in losses]
+    assert (np.abs(fd_grads) > 1e-4).all()
+    # The energies and the accelerations bend more under the perturbations than the poses do
+    for i_loss, loss_tol in enumerate((2e-10, 1e-9) if precision == "64" else (1e-4, 1e-3)):
+        params_ana = torch.tensor(params, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+        rollout(pair.scene_ana, pair.entity_ana, params_ana)[i_loss].backward()
+        assert_allclose(params_ana.grad, fd_grads[i_loss], tol=loss_tol, err_msg=f"loss {i_loss}")
 
 
 @pytest.mark.required
