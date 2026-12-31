@@ -11,7 +11,9 @@ import genesis.utils.misc as miscu
 import genesis.utils.particle as pu
 from genesis.engine.render_context import ParticlesPhysics, StaticMeshBatch
 from genesis.engine.state_change import StateChange, Tracker
-from genesis.utils.misc import BuildableMixin
+from genesis.options.renderers import RayTracer as RayTracerOptions
+
+from .base_renderer import CameraImages, Renderer
 
 try:
     sys.path.append(os.path.join(miscu.get_src_dir(), "ext/LuisaRender/build/bin"))
@@ -134,8 +136,12 @@ def _get_luisa_thin_lens(fov: float, res: tuple[int, int], lens: "gs.options.Thi
     return 1000.0 * luisa_focal_len, lens.aperture * luisa_focal_len / lens.focal_len
 
 
-class Raytracer(BuildableMixin):
-    def __init__(self, options, vis_options):
+class Raytracer(Renderer[RayTracerOptions]):
+    def __init__(self, visualizer, options, vis_options):
+        super().__init__(visualizer, options, vis_options)
+        self.visualizer = visualizer
+        self.scene = visualizer.scene
+        self.sim = self.scene.sim
         self.logging_level = options.logging_level
         self.state_limit = options.state_limit
         self.tracing_depth = options.tracing_depth
@@ -226,11 +232,8 @@ class Raytracer(BuildableMixin):
         )
 
     @gs.assert_unbuilt
-    def build(self, scene):
+    def build(self):
         # Note that surfaces and entities added after building may not be included in LuisaRender
-        self.scene = scene
-        self.sim = scene.sim
-        self.visualizer = scene.visualizer
         self._trackers = [solver.changelog.track(*StateChange) for solver in self.sim.active_solvers]
         if self.rendered_envs_idx is None:
             self.rendered_envs_idx = list(range(max(self.scene.n_envs, 1)))
@@ -238,7 +241,7 @@ class Raytracer(BuildableMixin):
         self._scene = LuisaRenderPy.create_scene()
         self._scene.init(
             LuisaRenderPy.Render(
-                name=str(scene.uid),
+                name=str(self.scene.uid),
                 spectrum=LuisaRenderPy.SRGBSpectrum(),
                 integrator=LuisaRenderPy.WavePathIntegrator(
                     log_level=logging_class[self.logging_level],
@@ -523,6 +526,8 @@ class Raytracer(BuildableMixin):
             gs.raise_exception(
                 "The RayTracer renders pinhole cameras alone. Render a fisheye camera with the Rasterizer."
             )
+        # The rasterizer renders every image but the colors
+        self.visualizer.rasterizer.add_camera(camera)
 
         if isinstance(camera.lens, gs.options.ThinLens):
             luisa_focal_len, luisa_aperture = _get_luisa_thin_lens(camera.fov, camera.res, camera.lens)
@@ -569,6 +574,7 @@ class Raytracer(BuildableMixin):
 
         self._scene.update_camera(self._cameras[camera_name], camera.denoise)
         self.camera_updated = True
+        self.visualizer.rasterizer.update_camera(camera)
 
     def reset(self):
         self._t = -1
@@ -644,10 +650,18 @@ class Raytracer(BuildableMixin):
         self.camera_updated = False
 
     @gs.assert_built
-    def render_camera(self, camera):
-        b = self._scene.render_frame(camera=self._cameras[str(camera.uid)])
-        img = np.frombuffer(b, dtype=np.uint8).reshape(camera.res[1], camera.res[0], 4)[:, :, :3]
-        return img
+    def render_camera(self, camera, rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False):
+        images = CameraImages(rgb=None, depth=None, segmentation=None, normal=None)
+        if depth or segmentation or normal:
+            images = self.visualizer.rasterizer.render_camera(
+                camera, rgb=False, depth=depth, segmentation=segmentation, normal=normal
+            )
+        if rgb:
+            self.update_scene()
+            b = self._scene.render_frame(camera=self._cameras[str(camera.uid)])
+            img = np.frombuffer(b, dtype=np.uint8).reshape(camera.res[1], camera.res[0], 4)[:, :, :3]
+            images = images._replace(rgb=img)
+        return images
 
     def destroy(self):
         self._trackers.clear()

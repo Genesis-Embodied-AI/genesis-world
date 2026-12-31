@@ -15,7 +15,7 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-def test_lazy_sensor_discovery(show_viewer, tmp_path):
+def test_lazy_sensor_discovery(sensor_types_registry, show_viewer, tol, tmp_path, monkeypatch):
     from genesis.engine.sensors.camera import RasterizerCameraSensor
     from genesis.engine.sensors.contact_force import ContactSensor
     from genesis.engine.sensors.depth_camera import DepthCameraSensor
@@ -33,7 +33,16 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
     pkg_dir = tmp_path / "fake_sensor_plugin"
     pkg_dir.mkdir()
 
-    (pkg_dir / "__init__.py").write_text("")
+    (pkg_dir / "__init__.py").write_text(
+        textwrap.dedent(
+            """\
+        from genesis.options.sensors.options import SensorOptions
+
+        class PackageSensorOptions(SensorOptions["PackageSensor"]):
+            pass
+        """
+        )
+    )
 
     (pkg_dir / "options.py").write_text(
         textwrap.dedent(
@@ -65,6 +74,7 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
         import genesis as gs
         from genesis.engine.sensors.base_sensor import FieldSpec, Sensor, SensorArray
 
+        from . import PackageSensorOptions
         from .options import FakeSensorOptions
 
 
@@ -78,6 +88,14 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
 
         class FakeSensor(Sensor[FakeSensorOptions, FakeSensorArray]):
             pass
+
+
+        class PackageSensorArray(FakeSensorArray, SensorArray[PackageSensorOptions]):
+            pass
+
+
+        class PackageSensor(Sensor[PackageSensorOptions, PackageSensorArray]):
+            pass
         """
         )
     )
@@ -86,7 +104,7 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
     (pkg_dir / "optional.py").write_text("import fake_sensor_plugin_missing_dependency\n")
     (pkg_dir / "broken.py").write_text("raise AttributeError('broken plugin module')\n")
 
-    sys.path.insert(0, str(tmp_path))
+    monkeypatch.syspath_prepend(tmp_path)
     try:
         # Import ONLY the options module (not the sensor module)
         options_mod = importlib.import_module("fake_sensor_plugin.options")
@@ -96,30 +114,48 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
         assert FakeSensorOptions not in SensorManager.SENSOR_TYPES_MAP
 
         # Trigger lazy discovery via resolve
-        sensor_cls = SensorManager._resolve_sensor_cls(FakeSensorOptions)
+        sensor_cls = SensorManager.SENSOR_TYPES_MAP.lookup(FakeSensorOptions)
         assert sensor_cls.__name__ == "FakeSensor"
+        package_options_cls = importlib.import_module("fake_sensor_plugin").PackageSensorOptions
+        assert SensorManager.SENSOR_TYPES_MAP.lookup(package_options_cls).__name__ == "PackageSensor"
 
         # Now it should be registered
         assert SensorManager.SENSOR_TYPES_MAP[FakeSensorOptions] is sensor_cls
 
         # A sensor class defined nowhere is reported along with the sibling modules lacking a dependency
         with pytest.raises(gs.GenesisException, match="fake_sensor_plugin.optional"):
-            SensorManager._resolve_sensor_cls(options_mod.MissingSensorOptions)
+            SensorManager.SENSOR_TYPES_MAP.lookup(options_mod.MissingSensorOptions)
 
         # Verify it works end-to-end with a scene, the options holding a native object that cannot be copied
         scene = gs.Scene(show_viewer=show_viewer)
-        scene.add_entity(gs.morphs.Plane())
+        box = scene.add_entity(
+            gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                fixed=True,
+            ),
+        )
         sensor = scene.add_sensor(FakeSensorOptions(assets=(options_mod.FakeAsset(),)))
+
+        # A subclass of a sensor class stating no options leaves its base in charge of them, and a subclass of an
+        # options class goes where its base goes
+        class SilentIMUSensor(IMUSensor):
+            def read(self, *args, **kwargs):
+                return None
+
+        class CustomIMU(gs.sensors.IMU):
+            pass
+
+        imu = box.add_sensor(CustomIMU())
         scene.build()
         scene.step()
         data = sensor.read()
         assert data.shape[-1] == 1
+        assert_allclose(imu.read().lin_acc, (0.0, 0.0, 9.81), tol=tol)
+        assert_equal(scene.read_sensors()[gs.sensors.types.IMU].lin_acc[..., 0, :], imu.read().lin_acc)
     finally:
-        sys.path.remove(str(tmp_path))
         for mod_name in list(sys.modules):
             if mod_name.startswith("fake_sensor_plugin"):
                 del sys.modules[mod_name]
-        SensorManager.SENSOR_TYPES_MAP.pop(FakeSensorOptions, None)
 
 
 @pytest.mark.required

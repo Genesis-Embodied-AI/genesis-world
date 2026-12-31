@@ -137,7 +137,7 @@ def lidded_box_and_slider_mjcf():
     return ET.tostring(mjcf, encoding="unicode")
 
 
-def build_planes_scene(planes_surface, *, plane_size, camera_pos, camera_res, split_envs, show_viewer):
+def build_planes_scene(planes_surface, *, plane_size, camera_pos, camera_res, show_viewer, debug=False):
     """Return an unbuilt scene of a fixed plane per surface, with a camera looking straight down at them.
 
     The planes stand side by side along the x axis, centered on the origin, a quarter of their width apart. The scene is
@@ -152,7 +152,6 @@ def build_planes_scene(planes_surface, *, plane_size, camera_pos, camera_res, sp
         vis_options=gs.options.VisOptions(
             shadow=False,
             ambient_light=(1.0, 1.0, 1.0),
-            split_envs=split_envs,
         ),
         show_viewer=show_viewer,
     )
@@ -174,5 +173,6 @@ def build_planes_scene(planes_surface, *, plane_size, camera_pos, camera_res, sp
         res=camera_res,
         fov=40.0,
         GUI=show_viewer,
+        debug=debug,
     )
     return scene, planes, camera

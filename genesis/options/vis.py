@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, InstanceOf, StrictBool, model_validator
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -24,6 +24,7 @@ from genesis.utils.serialization import ignore_invalid_load
 
 from . import lights
 from .options import Options
+from .viewer_plugins import ImGuiOverlay, ViewerPluginOptions
 
 
 if TYPE_CHECKING:
@@ -86,6 +87,11 @@ class ViewerOptions(Options):
         the next refresh of the viewer, which a step triggers. A script calling setters without stepping then leaves
         the window as it is, unresponsive to input when the window has no thread of its own (see ``run_in_thread``).
         Defaults to True.
+    plugins : tuple[ViewerPluginOptions, ...], optional
+        The plugins to attach to the viewer, each given by its options, e.g. ``gs.viewer_plugins.MouseInteraction()``.
+        They are attached every time the scene is loaded from a file, unlike those attached afterwards with
+        ``scene.viewer.add_plugin``. ``gs.viewer_plugins.ImGuiOverlay`` configures the panel of `enable_gui`, which it
+        turns on. Default is none.
     """
 
     res: PositiveVec2IType | None = None
@@ -103,6 +109,7 @@ class ViewerOptions(Options):
     enable_default_keybinds: StrictBool = True
     enable_gui: StrictBool = False
     update_on_setters: StrictBool = True
+    plugins: Annotated[tuple[InstanceOf[ViewerPluginOptions], ...], Field(strict=False)] = ()
     # Deprecated alias for refresh_rate, resolved in model_post_init.
     max_FPS: PositiveInt | None = None
 
@@ -115,6 +122,10 @@ class ViewerOptions(Options):
                 gs.raise_exception("'max_FPS' is deprecated and replaced by 'refresh_rate'; set only one of them.")
             gs.logger.warning("'max_FPS' is deprecated and will be removed; it now maps to 'refresh_rate'.")
             self.refresh_rate = self.max_FPS
+        if any(isinstance(plugin, ImGuiOverlay) for plugin in self.plugins):
+            if not self.enable_gui and "enable_gui" in self.model_fields_set:
+                gs.raise_exception("'enable_gui' must be True when 'plugins' holds 'ImGuiOverlay'.")
+            self.enable_gui = True
         if not self.enable_gui:
             return
         # The GUI overlay renders its own controls and captures keyboard input, so the help-text overlay and default
@@ -307,16 +318,11 @@ class VisOptions(Options):
         Whether a plane mirrors the scene in the rasterizer, as much as the reflectance of its surface gives and blurred
         by its roughness. It costs one more render of the scene per frame of each camera. Defaults to False.
     split_envs : bool
-        Whether the cameras render each environment in its own world, split from the others, or all the environments
-        as if they shared one scene, laid out side by side as the interactive viewer shows them. Split, a camera returns
-        one image per rendered environment, stacked along a leading dimension, each drawn from the same viewpoint and
-        lit by the lights of its environment, at the cost of one render per environment. Merged, a camera returns one
-        image of the whole grid from a viewpoint bound to one environment, which is cheaper and shows the environments
-        next to each other, each lit by its own lights. The shadows of a light whose pose varies across the environments
-        get coarser as the square root of their number there, and so do those of a point, spot or area light as soon as
-        ``env_spacing`` moves the environments apart. This is only an option for Rasterizer, and applies to the scene
-        cameras, those showing the debug representation included. Camera sensors and BatchRender always render the
-        environments split. Defaults to False.
+        Whether the debug cameras render each environment apart, as the other cameras do, or all of them in one image,
+        laid out side by side as the interactive viewer shows them. Apart, a camera returns one image per rendered
+        environment, at the cost of one render for each, or that of the environment it is bound to. In one image, it is
+        cheaper and shows the environments next to each other, with coarser shadows (see ``Scene.add_light``). Defaults
+        to False.
     background_color : tuple of float, shape (3,)
         The color of the scene background.
     ambient_light : tuple of float, shape (3,)
@@ -344,8 +350,9 @@ class VisOptions(Options):
         Deprecated: use ``n_support_neighbors`` of ``MPMVisOptions`` or ``PBDVisOptions``, the ``vis`` options of the
         MPM and PBD solvers.
     rendered_envs_idx : list, optional
-        Indices of the environments that will be rendered. If not provided, all the environments will be considered.
-        Defaults to None.
+        Indices of the environments that the interactive viewer and the cameras render. Every camera bound to no
+        environment returns one image for each, which gets slow and takes memory with many environments. None renders
+        all of them. Defaults to None.
     n_rendered_envs : int, optional
         This option is deprecated. Please use `rendered_envs_idx` instead.
     """

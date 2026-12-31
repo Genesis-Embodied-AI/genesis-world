@@ -53,7 +53,7 @@ class MeshPointSelectorPlugin(RaycasterViewerPlugin):
         output_file: str = "out/selected_points.csv",
         use_visual_geom: bool = False,
     ) -> None:
-        super().__init__(use_visual_geom)
+        super().__init__(use_visual_geom=use_visual_geom)
         self.sphere_radius = sphere_radius
         self.sphere_color = sphere_color
         self.hover_color = hover_color

@@ -1,5 +1,5 @@
-from collections.abc import Iterator
 import math
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,7 +13,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 from genesis.engine.boundaries import func_impose_cube_boundary
-from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin, SimulatorState
+from genesis.engine.solvers.base_solver import SimulatorInfo, SimulatorState, func_get_time
 from genesis.engine.solvers.fem_solver import SURFACES, VERTICES, FEMInfo, FEMState
 from genesis.engine.solvers.mpm_solver import (
     MPMInfo,
@@ -30,7 +30,7 @@ from genesis.engine.solvers.particle_solver import (
 )
 from genesis.engine.solvers.pbd_solver import PBDInfo, PBDState
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
-from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
+from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench, kernel_flush_external_wrenches
 from genesis.engine.solvers.rigid.data import (
     EntitiesInfo,
     GeomsInfo,
@@ -52,7 +52,6 @@ from genesis.engine.solvers.sph_solver import (
 )
 from genesis.grad.bridge import reversed_with
 from genesis.options.solvers import LegacyCouplerOptions
-from genesis.repr_base import RBC
 from genesis.utils.data import (
     ENVS,
     WORKERS,
@@ -82,8 +81,6 @@ from genesis.utils.geom import (
     qd_transform_by_trans_quat,
 )
 from genesis.utils.misc import (
-    BatchedMixin,
-    BuildableMixin,
     get_gpu_core_count,
     qd_from_torch,
     qd_to_numpy,
@@ -109,7 +106,10 @@ from genesis.utils.simt import (
     qd_block_sum,
     qd_segmented_sum,
     qd_slot_neighbors,
+    requires_deterministic_accumulation,
 )
+
+from .base_coupler import Coupler
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_geom import RigidGeom
@@ -406,7 +406,7 @@ def clip_triangles(tris_verts_pos: np.ndarray, tris_verts_dist: np.ndarray) -> n
     return np.concatenate([parts_verts_pos[is_kept] for is_kept, parts_verts_pos in clipped_parts])
 
 
-class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
+class LegacyCoupler(Coupler[LegacyCouplerOptions]):
     """
     This class handles all the coupling between different solvers. LegacyCoupler will be deprecated in the future.
     """
@@ -415,13 +415,18 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
     # yields (see 'CheckpointMixin').
     is_checkpointable = True
 
+    @property
+    def is_active(self) -> bool:
+        # The rigid solver alone needs nothing from the coupler, which updates the grid of the MPM solver and the surface
+        # of the FEM entities even where they are alone
+        return any(solver.is_active for solver in (self.mpm_solver, self.sph_solver, self.pbd_solver, self.fem_solver))
+
     # ------------------------------------------------------------------------------------
     # --------------------------------- Initialization -----------------------------------
     # ------------------------------------------------------------------------------------
 
     def __init__(self, simulator: "Simulator", options: "LegacyCouplerOptions") -> None:
-        self.sim = simulator
-        self.options = options
+        super().__init__(simulator, options)
 
         self.rigid_solver = self.sim.rigid_solver
         self.mpm_solver = self.sim.mpm_solver
@@ -586,9 +591,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         if self.legacy_coupler_config.has_rigid_mpm and self.mpm_solver.enable_CPIC:
             kernel_reset_mpm_rigid_normal(self.sim.sanitize_envs_idx(None), self.mpm_solver.mpm_state)
         self._is_built = True
-
-    def destroy(self) -> None:
-        self._is_built = False
 
     def _build_sph_boundaries(
         self,
@@ -1180,11 +1182,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             self.sph_solver.set_particles_active(particles_is_active if self.n_envs > 0 else particles_is_active[0])
         return has_rigid_sph, has_fixed_rigid_sph
 
-    def reset(self, envs_idx=None) -> None:
-        # The MPM particles keep the rigid normals they saw in their state, which 'set_state' writes back before the
-        # restart, so the restart leaves them as restored.
-        pass
-
     # ------------------------------------------------------------------------------------
     # ------------------------------ PBD particles on links -------------------------------
     # ------------------------------------------------------------------------------------
@@ -1208,7 +1205,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def preprocess(self) -> None:
+    def preprocess(self, i_substep: int) -> None:
         if self.sph_solver.sph_config.has_boundary:
             # The substep of the liquid starts here instead of in 'SPHSolver.substep_pre_coupling'
             self.sph_solver.apply_emissions()
@@ -1257,7 +1254,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 # The rigid solver consumes external forces in its pre-coupling step. Solve against the current boundary
                 # velocities and apply the reaction before the links advance, all in the same substep.
                 boundaries_acc = self.sph_boundaries.links_gravity if self.legacy_coupler_config.has_rigid_sph else None
-                self.sph_solver.advance_velocity(i_b_start, n_envs, boundaries_acc)
+                self.sph_solver.advance_velocity(i_b_start, n_envs, i_substep, boundaries_acc)
                 if self.legacy_coupler_config.has_rigid_sph and self._has_world_grid:
                     kernel_sph_crossings(
                         i_b_start,
@@ -1296,7 +1293,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 # Flush the exact sums before rigid integration so they act at the same time as forces applied directly
                 # to links.
                 if self.legacy_coupler_config.is_external_wrench_exact:
-                    self.rigid_solver.flush_external_wrenches(i_b_start, n_envs)
+                    kernel_flush_external_wrenches(i_b_start, n_envs, self.rigid_solver.dyn_state.links)
 
                 if self.legacy_coupler_config.has_fixed_rigid_sph:
                     kernel_sweep_sph_walls(
@@ -1329,7 +1326,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                                 first=i_iter == 0,
                             )
                             if self.legacy_coupler_config.is_external_wrench_exact:
-                                self.rigid_solver.flush_external_wrenches(i_b_start, n_envs)
+                                kernel_flush_external_wrenches(i_b_start, n_envs, self.rigid_solver.dyn_state.links)
                 kernel_copy_from_reordered(i_b_start, n_envs, self.sph_solver.sph_state)
 
         # preprocess for MPM CPIC
@@ -1344,16 +1341,18 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.collider.sdf.sdf_info,
             )
 
-    def couple(self) -> None:
+    def couple(self, i_substep: int) -> None:
         # MPM <-> all others
         if self.mpm_solver.is_active:
             kernel_mpm_grid_update(
+                i_substep,
                 self.sim.sim_state,
                 self.mpm_solver.mpm_state,
                 self.sph_solver.sph_state,
                 self.pbd_solver.pbd_state,
                 self.rigid_solver.dyn_state.geoms,
                 self.rigid_solver.dyn_state.links,
+                self.sim.sim_info,
                 self.mpm_solver.mpm_info,
                 self.sph_solver.sph_info,
                 self.pbd_solver.pbd_info,
@@ -1403,6 +1402,13 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.collider.sdf.sdf_info,
                 self.legacy_coupler_info,
                 self.legacy_coupler_config,
+            )
+
+    def postprocess(self, i_substep: int) -> None:
+        # The rigid geoms push the MPM particles up to the end of the substep of the MPM solver, with CPIC
+        if self.legacy_coupler_config.has_rigid_mpm and requires_deterministic_accumulation():
+            kernel_flush_external_wrenches(
+                i_b_start=0, n_envs=self.n_envs_, links_state=self.rigid_solver.dyn_state.links
             )
 
     @property
@@ -1559,12 +1565,14 @@ def func_mpm_cell_vel_after_exchange_with_particles(
 @reversed_with(is_backward=True)
 @qd.kernel
 def kernel_mpm_grid_update(
+    i_substep: int,
     sim_state: SimulatorState,
     mpm_state: MPMState,
     sph_state: SPHState,
     pbd_state: PBDState,
     geoms_state: GeomsState,
     links_state: LinksState,
+    sim_info: SimulatorInfo,
     mpm_info: MPMInfo,
     sph_info: SPHInfo,
     pbd_info: PBDInfo,
@@ -1595,8 +1603,9 @@ def kernel_mpm_grid_update(
             mass_mpm = mass_cell / mpm_info.particle_volume_scale[None]
 
             # External force fields, each one integrated on its own
+            t = func_get_time(i_b, i_substep, sim_state, sim_info)
             for i_ff in qd.static(range(len(force_fields.fields))):
-                acc = force_fields.fields[i_ff].func_get_acc(pos, vel_mpm, sim_state.t[i_b], -1)
+                acc = force_fields.fields[i_ff].func_get_acc(i_p=-1, pos=pos, vel=vel_mpm, t=t)
                 vel_mpm += acc * mpm_info.substep_dt[None]
 
             #################### MPM <-> Rigid ####################

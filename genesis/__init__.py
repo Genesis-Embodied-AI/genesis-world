@@ -643,6 +643,7 @@ from .options import sensors
 from .options import renderers
 from .options import surfaces
 from .options import textures
+from .options import viewer_plugins
 
 from .datatypes import List
 

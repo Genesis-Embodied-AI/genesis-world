@@ -84,6 +84,7 @@ class HoverEnv:
                 lookat=(0, 0, 0.5),
                 fov=30,
                 GUI=True,
+                env_idx=0,
             )
 
         # add drone

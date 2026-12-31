@@ -8,6 +8,7 @@ import torch
 
 import genesis as gs
 from genesis.utils.misc import BuildableMixin
+from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     from .base_recorder import Recorder, RecorderOptions
@@ -23,7 +24,8 @@ class RecorderManager(BuildableMixin):
         The simulation time step.
     """
 
-    RECORDER_TYPES_MAP = {}
+    # The recorder class of each class of recorder options, as 'Recorder.__init_subclass__' records it
+    RECORDER_TYPES_MAP: Registry["RecorderOptions", "Recorder"] = Registry()
 
     def __init__(self, step_dt: float):
         self._step_dt = step_dt
@@ -50,8 +52,7 @@ class RecorderManager(BuildableMixin):
         recorder : Recorder
             The created recorder object.
         """
-        recorder_cls = RecorderManager.RECORDER_TYPES_MAP[type(rec_options)]
-        recorder = recorder_cls(self, rec_options, data_func)
+        recorder = RecorderManager.RECORDER_TYPES_MAP.create(rec_options, self, data_func=data_func)
         self._recorders.append(recorder)
         return recorder
 
@@ -165,11 +166,3 @@ class RecorderManager(BuildableMixin):
     @property
     def is_recording(self) -> bool:
         return self._is_recording
-
-
-def register_recording(options_cls: type["RecorderOptions"]):
-    def _impl(recorder_cls: type["Recorder"]):
-        RecorderManager.RECORDER_TYPES_MAP[options_cls] = recorder_cls
-        return recorder_cls
-
-    return _impl

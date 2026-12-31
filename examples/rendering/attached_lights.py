@@ -25,7 +25,6 @@ import numpy as np
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.vis.keybindings import Key, KeyAction, Keybind
-from genesis.vis.viewer_plugins import MouseInteractionPlugin
 
 DPOS = 0.004
 DROT = 0.02
@@ -112,13 +111,14 @@ def main():
     box.base_link.attach_light(box_light, pos=(0.0, 0.0, BALL_HEIGHT))
 
     if args.vis:
-        scene.viewer.add_plugin(MouseInteractionPlugin())
+        scene.viewer.add_plugin(gs.viewer_plugins.MouseInteraction())
     cam = None
     if args.record:
         cam = scene.add_camera(
             res=(1280, 720),
             pos=CAMERA_POS,
             lookat=CAMERA_LOOKAT,
+            debug=True,
         )
     scene.build(n_envs=args.num_envs, env_spacing=(2.0, 2.0))
     if args.record:
