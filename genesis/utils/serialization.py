@@ -2,8 +2,9 @@
 
 A file holds JavaScript Object Notation (JSON) and arrays, and what each value in it is comes from the type the
 loader expects: the caller says what it exported and what it is loading, and the declared types of the descriptions
-and options take it from there. So a file holds no module path, no import, and no code, and a class name appears only
-where a declared type has subclasses and the file must say which one.
+and options take it from there. So a file holds no import and no code: a value records its bare class name only where
+a declared type has subclasses, and a class reference records its qualified name so subclasses sharing a short name
+stay distinct.
 """
 
 import dataclasses

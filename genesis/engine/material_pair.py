@@ -28,6 +28,12 @@ class MaterialPairDescription:
                 gs.raise_exception(f"A material pair takes rigid materials or material classes, got {side!r}.")
         if not isinstance(self.options, RigidContact):
             gs.raise_exception(f"A pair of rigid materials takes 'gs.options.RigidContact', got {self.options!r}.")
+        if (
+            self.options.friction is None
+            and self.options.friction_torsional is None
+            and self.options.friction_rolling is None
+        ):
+            gs.raise_exception("gs.options.RigidContact sets no field. Give at least one coefficient.")
 
     @property
     def sides_key(self) -> frozenset:
