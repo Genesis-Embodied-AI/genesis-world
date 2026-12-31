@@ -1848,7 +1848,7 @@ class RigidEntityDescription(KinematicEntityDescription):
                 i_p + (0 if isinstance(patch.selectors[-1], gs.indices.Link) else len(patches))
                 for i_p, patch in enumerate(patches)
             ]
-            # Resolve per-geom materials in rank order so a finer str patch renames the material in effect
+            # Resolve per-geom materials in rank order, merging explicitly set fields when keeping the material class
             geoms_material = [entity_material] * len(cg_infos)
             material_patches = sorted(
                 (
@@ -1864,8 +1864,10 @@ class RigidEntityDescription(KinematicEntityDescription):
                 for i_g in np.flatnonzero(is_selected):
                     if mat_value is None:
                         geoms_material[i_g] = entity_material
-                    elif isinstance(mat_value, str):
-                        geoms_material[i_g] = geoms_material[i_g].model_copy(update={"name": mat_value})
+                    elif isinstance(geoms_material[i_g], type(mat_value)):
+                        update = mat_value.model_dump(include=mat_value.model_fields_set)
+                        if update:
+                            geoms_material[i_g] = geoms_material[i_g].model_copy(update=update)
                     else:
                         geoms_material[i_g] = mat_value
 

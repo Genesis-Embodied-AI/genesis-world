@@ -5,7 +5,7 @@ from typing import Annotated, Self
 
 import numpy as np
 
-from pydantic import ConfigDict, Field, StrictBool, StrictStr, model_validator
+from pydantic import ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
 from genesis.engine.materials.rigid import Rigid
@@ -43,12 +43,12 @@ class Geom(_FrozenOptions):
 
     Parameters
     ----------
-    material : gs.materials.Rigid | str | None, optional
-        The material of the selected collision geoms. Given as a ``gs.materials.Rigid``, it replaces the entity's
-        material for those geoms (fields left None keep what the asset states, else the solver default); entity-level
-        coupling and gravity-compensation fields cannot be set on it. Given as a string, it sets only the material
-        ``name`` of the selected geoms without overwriting any other material field. Given as None, the geoms keep the
-        entity's material.
+    material : gs.materials.Rigid | None, optional
+        The material of the selected collision geoms. When the geom's current material is an instance of the given
+        material's class, only the fields set explicitly on the given material are updated on it (a field given as None
+        takes the value of the asset, else the solver default); otherwise the given material replaces it. Entity-level
+        coupling and gravity-compensation fields cannot be set on it. Given as None, the geoms revert to the entity's
+        material.
     visualize_contact : bool | None, optional
         Whether the force and the normal of the contacts of the geoms are drawn as arrows, markers that the interactive
         viewer and the debug cameras draw, a contact being drawn when either geom of the pair shows it.
@@ -56,7 +56,7 @@ class Geom(_FrozenOptions):
         Given as None, it takes the ``visualize_contact`` of the entity spec.
     """
 
-    material: Rigid | Annotated[StrictStr, Field(min_length=1)] | None = None
+    material: Rigid | None = None
     visualize_contact: StrictBool | None = None
 
     @model_validator(mode="after")

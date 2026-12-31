@@ -368,7 +368,25 @@ class _GeomSetters(_PartSelection[SpecT]):
 
     def set_material(self, material: materials.Rigid | str | None) -> Self:
         """Set the material (or only the material name) of the selected collision geoms (see ``gs.options.Geom``)."""
+        if isinstance(material, str):
+            material = materials.Rigid(name=material)
         return self._set((Geom(material=material),))
+
+    def set_rho(self, rho: float | None) -> Self:
+        """Set the density of the selected collision geoms (see ``gs.materials.Rigid.rho``)."""
+        return self._set((Geom(material=materials.Rigid(rho=rho)),))
+
+    def set_friction(self, friction: float | None) -> Self:
+        """Set the sliding friction coefficient of the selected collision geoms (see ``gs.materials.Rigid.friction``)."""
+        return self._set((Geom(material=materials.Rigid(friction=friction)),))
+
+    def set_friction_torsional(self, friction_torsional: float | None) -> Self:
+        """Set the torsional friction coefficient of the selected collision geoms."""
+        return self._set((Geom(material=materials.Rigid(friction_torsional=friction_torsional)),))
+
+    def set_friction_rolling(self, friction_rolling: float | None) -> Self:
+        """Set the rolling friction coefficient of the selected collision geoms."""
+        return self._set((Geom(material=materials.Rigid(friction_rolling=friction_rolling)),))
 
     def set_visualize_contact(self, visualize_contact: bool) -> Self:
         """Set whether the contacts of the selected collision geoms are drawn as markers (see ``gs.options.Geom``)."""
@@ -559,13 +577,9 @@ class Rigid(Spec["RigidEntity"]):
         2. Between two selections of one level, the later call applies. The three calls here select links, so the thumb
            ends at 1.0::
 
-               spec.select(gs.indices.Link.subtree("hand")).select(gs.indices.Link.named("thumb")).set_material(
-                   gs.materials.Rigid(friction=2.0)
-               )
-               spec.select(gs.indices.Link.subtree("hand") & gs.indices.Link.named("thumb")).set_material(
-                   gs.materials.Rigid(friction=3.0)
-               )
-               spec.select(gs.indices.Link.subtree("hand")).set_material(gs.materials.Rigid(friction=1.0))
+               spec.select(gs.indices.Link.subtree("hand")).select(gs.indices.Link.named("thumb")).set_friction(2.0)
+               spec.select(gs.indices.Link.subtree("hand") & gs.indices.Link.named("thumb")).set_friction(3.0)
+               spec.select(gs.indices.Link.subtree("hand")).set_friction(1.0)
 
         A selection that holds no geom of the entity, or of one of its heterogeneous variants, raises in ``add_entity``.
         """
