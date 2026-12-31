@@ -79,25 +79,26 @@ def qd_vec_to_skew(vec):
 
 
 @qd.func
-def qd_append_row_to_triangular(tri, row):
-    """
-    Update an upper triangular factor R of a symmetric matrix R^T R by the outer product of a row with itself.
+def qd_append_rows_to_triangular(tri, rows):
+    """Update an upper triangular factor R with nonnegative diagonal to factor R^T R + rows^T rows.
 
-    The factor returned, of R^T R + row^T row, comes from Givens rotations of the rows of both, which subtract nothing
-    from the diagonal and hold for a singular R.
+    Column i already vanishes below the diagonal of R. A Householder reflection of its diagonal entry and the appended
+    column zeros the latter. Flip the resulting row of R to keep a positive pivot. A zero column requires no reflection.
     """
     DIM = qd.static(tri.n)
-    tri_new, rest = tri, row
+    result, rest = tri, rows
     for i in qd.static(range(DIM)):
-        norm = qd.sqrt(tri_new[i, i] ** 2 + rest[i] ** 2)
-        # A NaN norm takes the branch, so that it spreads to the factor
+        a = result[i, i]
+        column = rest[:, i]
+        norm = qd.sqrt(a**2 + column.norm_sqr())
         if not norm <= 0.0:
-            cos, sin = tri_new[i, i] / norm, rest[i] / norm
-            for j in qd.static(range(i, DIM)):
-                entry = tri_new[i, j]
-                tri_new[i, j] = cos * entry + sin * rest[j]
-                rest[j] = cos * rest[j] - sin * entry
-    return tri_new
+            result[i, i] = norm
+            for j in qd.static(range(i + 1, DIM)):
+                entry = result[i, j]
+                top = (a * entry + column.dot(rest[:, j])) / norm
+                rest[:, j] = rest[:, j] - column * ((top + entry) / (norm + a))
+                result[i, j] = top
+    return result
 
 
 @qd.func

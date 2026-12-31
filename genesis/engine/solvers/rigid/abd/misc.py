@@ -162,6 +162,9 @@ class MASS_MAT_ASSEMBLY(IntEnum):
     NONE = 2
     """Neither, the mass matrix and its factor being updated."""
 
+    DIAGONAL = 3
+    """Assemble only the diagonal needed by island convergence, keeping the factor in tree form."""
+
 
 # The status bits are combined on the host at every substep, where the plain integer arithmetic of an IntEnum is
 # cheaper than that of an IntFlag.
