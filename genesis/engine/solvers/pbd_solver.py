@@ -1,5 +1,5 @@
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
@@ -210,6 +210,8 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
         self.pbd_state: PBDState | None = None
         self.pbd_info: PBDInfo | None = None
         self.pbd_config: PBDConfig | None = None
+        self._attach_particles_to_link: Callable[[torch.Tensor, torch.Tensor, int], None] | None = None
+        self._detach_particles: Callable[[torch.Tensor, torch.Tensor], None] | None = None
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
@@ -473,6 +475,15 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
         )
         kernel_set_particles_free(particles_idx, envs_idx, is_free=False, pbd_state=self.pbd_state)
 
+    def set_link_attachment(
+        self,
+        attach: Callable[[torch.Tensor, torch.Tensor, int], None],
+        detach: Callable[[torch.Tensor, torch.Tensor], None],
+    ) -> None:
+        """Register the coupler callbacks that attach and detach particles on rigid links."""
+        self._attach_particles_to_link = attach
+        self._detach_particles = detach
+
     @gs.assert_built
     @mutates(differentiable=False)
     def fix_particles_to_link(self, link_idx, particles_idx=None, envs_idx=None):
@@ -486,30 +497,23 @@ class PBDSolver(ParticleSolver, Solver[PBDOptions]):
             Global index of the rigid link.
         particles_idx, envs_idx : see 'fix_particles'.
         """
-        # Local import breaks the cycle with 'legacy_coupler', which imports PBD state and info structs
-        from genesis.engine.couplers.legacy_coupler import LegacyCoupler
-
-        if not isinstance(self._sim.coupler, LegacyCoupler):
-            gs.raise_exception(
-                f"Attaching PBD particles to a rigid link requires LegacyCoupler, got {type(self._sim.coupler).__name__}."
-            )
+        if self._attach_particles_to_link is None:
+            gs.raise_exception("Attaching PBD particles to a rigid link requires active rigid-PBD coupling.")
         _, particles_idx, envs_idx = self._sanitize_io_variables(
             None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
         )
-        self._sim.coupler.attach_pbd_particles_to_link(particles_idx, envs_idx, link_idx)
+        self._attach_particles_to_link(particles_idx, envs_idx, link_idx)
 
     @gs.assert_built
     @mutates(differentiable=False)
     def release_particles(self, particles_idx=None, envs_idx=None):
         """Release some particles fixed in place or to a rigid link, which move freely again (see 'fix_particles')."""
-        from genesis.engine.couplers.legacy_coupler import LegacyCoupler
-
         _, particles_idx, envs_idx = self._sanitize_io_variables(
             None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
         )
         kernel_set_particles_free(particles_idx, envs_idx, is_free=True, pbd_state=self.pbd_state)
-        if isinstance(self._sim.coupler, LegacyCoupler):
-            self._sim.coupler.detach_pbd_particles(particles_idx, envs_idx)
+        if self._detach_particles is not None:
+            self._detach_particles(particles_idx, envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

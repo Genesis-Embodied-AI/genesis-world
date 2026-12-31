@@ -115,7 +115,7 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol):
     assert_allclose(rigid_box.get_pos(), (0.5, 0.0, 0.5), tol=tol)
     assert_allclose(pbd_particle.get_particles_pos(), pbd_pos_init, tol=tol)
 
-    with pytest.raises(gs.GenesisException, match="ConveyorCoupler"):
+    with pytest.raises(gs.GenesisException, match="rigid-PBD"):
         pbd_particle.fix_particles_to_link(rigid_box.base_link_idx)
 
     pbd_particle.release_particles()
