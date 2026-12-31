@@ -1761,15 +1761,19 @@ def stiff_contact_chain():
     return mjcf
 
 
-def _build_chain_impact(is_forked):
+def _build_chain_impact(n_lower, n_upper, *, is_forked=False):
     mjcf = ET.Element("mujoco")
     defaults = ET.SubElement(mjcf, "default")
     ET.SubElement(defaults, "geom", friction="1 0 0", condim="3", solimp="0.9999 0.9999 0.001 0.5 2")
     world = ET.SubElement(mjcf, "worldbody")
     ET.SubElement(world, "geom", type="plane", size="0 0 1")
     # Either two chains cross or a single free bar lands across the two tips of a fork
-    lower = ("-0.24 -0.075 0.0055", "0.02 0 0", 8 if is_forked else 12)
-    upper = ("-0.075 -0.105 0.0165", "0 0.06 0", 1) if is_forked else ("-0.075 -0.24 0.0165", "0 0.02 0", 12)
+    x = -0.02 * n_lower - (0.08 if is_forked else 0.0)
+    lower = (f"{x} -0.075 0.0055", "0.02 0 0", n_lower)
+    if is_forked:
+        upper = ("-0.075 -0.105 0.0165", "0 0.06 0", n_upper)
+    else:
+        upper = (f"-0.075 {-0.02 * n_upper} 0.0165", "0 0.02 0", n_upper)
     for root, offset, n_links in (lower, upper):
         body = world
         for i in range(n_links):
@@ -1789,12 +1793,18 @@ def _build_chain_impact(is_forked):
 
 @pytest.fixture(scope="session")
 def crossed_chains():
-    return _build_chain_impact(is_forked=False)
+    return _build_chain_impact(12, 12)
+
+
+@pytest.fixture(scope="session")
+def long_crossed_chains():
+    # A 60-dof chain and a 36-dof chain put the impact at the former 96-dof dense fallback boundary
+    return _build_chain_impact(19, 11)
 
 
 @pytest.fixture(scope="session")
 def forked_chain():
-    return _build_chain_impact(is_forked=True)
+    return _build_chain_impact(18, 1, is_forked=True)
 
 
 @pytest.fixture(scope="session")

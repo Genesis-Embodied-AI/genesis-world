@@ -97,6 +97,18 @@ def qd_block_ballot(predicate):
 
 
 @qd.func
+def qd_block_mask_rank(mask: qd.u32):
+    """Count the lanes before this one and the total in a mask from qd_block_ballot.
+
+    The first count is the destination of a selected lane when compacting the block in lane order. Counting bits
+    avoids a full prefix sum when each lane contributes at most one entry.
+    """
+    i_lane = qd.simt.subgroup.invocation_id() % 32
+    before = mask & ((qd.u32(1) << qd.u32(i_lane)) - qd.u32(1))
+    return qd.cast(qd.math.popcnt(before), gs.qd_int), qd.cast(qd.math.popcnt(mask), gs.qd_int)
+
+
+@qd.func
 def qd_block_all(predicate):
     """Whether a predicate holds on every one of the 32 lanes of a block, every lane of the block receiving the answer.
 

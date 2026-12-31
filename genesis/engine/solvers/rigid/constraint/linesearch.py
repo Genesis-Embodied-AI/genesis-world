@@ -33,6 +33,7 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, Ri
 
 from . import solver as constraint_solver
 from .data import ConstraintState
+from .island import func_is_tree_island
 
 # ======================================================================================================================
 # ================================================== Island item lists ================================================
@@ -459,7 +460,7 @@ def func_ls_state_empty():
     """Return an idle per-island line-search register state (phase -1, before func_ls_state_init)."""
     return qd.Struct(
         phase=-1,
-        ls_result=0,
+        has_step=False,
         n_alphas=0,
         alphas=qd.Vector.zero(gs.qd_float, 3),
         pt1=func_ls_point_zero(),
@@ -496,7 +497,7 @@ def func_ls_state_init(
     which a cone row changes regime (see func_row_alpha_terms): past it the model no longer describes the cost, and a
     trial far beyond it costs the search a bisection back to the kink.
 
-    Sets ls.phase (3 with ls.ls_result = 1 for a vanishing search direction), ls.gtol, ls.base_1, ls.base_2,
+    Sets ls.phase (3 for a vanishing search direction), ls.gtol, ls.base_1, ls.base_2,
     ls.pt0_dcost, ls.pt0_d2cost, ls.kink0, ls.n_alphas and ls.alphas[0].
     """
     EPS = rigid_info.EPS[None]
@@ -519,10 +520,7 @@ def func_ls_state_init(
     ls.base_1 = sums_dofs.linear + sums_rows.eq_linear
     ls.base_2 = sums_dofs.quad + sums_rows.eq_quad
     ls.pt0_dcost = sums_dofs.linear + sums_rows.linear
-    if qd.static(
-        rigid_config.use_convex_tree_cone
-        or (rigid_config.enable_tree_hessian and rigid_config.enable_signorini_contact)
-    ):
+    if qd.static(rigid_config.enable_tree_hessian and not rigid_config.enable_mujoco_compatibility):
         # A small angle between the direction and the level set can make the norm-based tolerance larger than the
         # starting slope. A rejected first trial would then certify zero as a minimizer. Also require a reduction of the
         # directional derivative.
@@ -533,7 +531,6 @@ def func_ls_state_init(
     ls.pt0_d2cost = pt0_d2cost
     ls.kink0 = kink0
     ls.phase = 0
-    ls.ls_result = 0
     ls.n_alphas = 1
     alpha_0 = qd.min(-ls.pt0_dcost / pt0_d2cost, kink0)
     is_stopped = search_norm < EPS
@@ -550,7 +547,6 @@ def func_ls_state_init(
                 is_stopped = True
     if is_stopped:
         ls.phase = 3
-        ls.ls_result = 1
         alpha_0 = 0.0
     ls.alphas[0] = alpha_0
 
@@ -609,7 +605,6 @@ def func_ls_state_advance(
     alphas_next = qd.Vector.zero(gs.qd_float, 3)
     alpha_accepted = gs.qd_float(0.0)
     cost_accepted = gs.qd_float(0.0)
-    ls_result = 0
     is_done = False
     is_walking = False
 
@@ -628,8 +623,6 @@ def func_ls_state_advance(
             ls.pt1.d2cost = ls.pt0_d2cost
             ls.pt1.kink = ls.kink0
         if qd.abs(ls.pt1.dcost) < ls.gtol:
-            if qd.abs(ls.pt1.alpha) < EPS:
-                ls_result = 2
             alpha_accepted = ls.pt1.alpha
             cost_accepted = ls.pt1.cost
             is_done = True
@@ -668,10 +661,10 @@ def func_ls_state_advance(
             pt1_status, pt1_alpha_next = constraint_solver.func_update_bracket_no_eval_local(ls.pt1, candidates)
             pt2_status, pt2_alpha_next = constraint_solver.func_update_bracket_no_eval_local(ls.pt2, candidates)
             if pt1_status == 0 and pt2_status == 0:
-                if costs[2] >= 0.0:
-                    ls_result = 7
-                alpha_accepted = ls.alphas[2]
-                cost_accepted = costs[2]
+                # Both brackets stalled. Keep the midpoint only if it improves on the starting point.
+                if costs[2] < 0.0:
+                    alpha_accepted = ls.alphas[2]
+                    cost_accepted = costs[2]
                 is_done = True
             elif ls.n_ls_iters < max_ls_iters:
                 alphas_next[0] = pt1_alpha_next
@@ -679,15 +672,11 @@ def func_ls_state_advance(
                 alphas_next[2] = func_bracket_third_candidate(ls.pt1, ls.pt2)
             else:
                 if ls.pt1.cost <= ls.pt2.cost and ls.pt1.cost < 0.0:
-                    ls_result = 4
                     alpha_accepted = ls.pt1.alpha
                     cost_accepted = ls.pt1.cost
                 elif ls.pt2.cost <= ls.pt1.cost and ls.pt2.cost < 0.0:
-                    ls_result = 4
                     alpha_accepted = ls.pt2.alpha
                     cost_accepted = ls.pt2.cost
-                else:
-                    ls_result = 5
                 is_done = True
 
     if is_walking:
@@ -702,12 +691,10 @@ def func_ls_state_advance(
             ls.n_alphas = 1
             ls.phase = 1
         elif ls.n_ls_iters >= max_ls_iters:
-            ls_result = 3
             alpha_accepted = ls.pt1.alpha
             cost_accepted = ls.pt1.cost
             is_done = True
         elif ls.is_pt2_updated == 0:
-            ls_result = 6
             alpha_accepted = ls.pt1.alpha
             cost_accepted = ls.pt1.cost
             is_done = True
@@ -732,21 +719,27 @@ def func_ls_state_advance(
                     alphas_next[0] = root
     improvement = -cost_accepted
     if is_done:
-        # Status 7: both brackets stalled and the midpoint does not improve on alpha = 0. Reject the step
-        if ls_result == 7:
-            alpha_accepted = 0.0
-            improvement = 0.0
         ls.phase = 3
+        # A step fraction below machine epsilon can still change a stiff contact force by O(1). Apply any nonzero
+        # step of a native pyramidal tree solve and check the new gradient before declaring a stall.
+        if qd.static(
+            rigid_config.enable_tree_hessian
+            and not rigid_config.enable_elliptic_friction
+            and not rigid_config.enable_mujoco_compatibility
+        ):
+            ls.has_step = qd.abs(alpha_accepted) > 0.0
+        else:
+            ls.has_step = qd.abs(alpha_accepted) >= EPS
         if qd.static(rigid_config.use_convex_tree_cone):
             # A short step can enter a much stiffer region. Return the iterate whose gradient satisfied the test, before
             # the step changes the contact forces.
             if improvement > 0.0 and improvement < ls.stop_tol:
-                alpha_accepted = 0.0
+                ls.has_step = False
                 improvement = 0.0
+        if ls.has_step:
+            ls.alpha_accepted = alpha_accepted
+        ls.improvement = improvement
     ls.alphas = alphas_next
-    ls.alpha_accepted = alpha_accepted
-    ls.improvement = improvement
-    ls.ls_result = ls_result
 
 
 @qd.func
@@ -759,15 +752,21 @@ def func_exit_criteria(grad_sq: float, improvement: float, tol_scaled: float):
 
 @qd.func
 def func_exit_decision(
-    terms: qd.template(), improvement: float, inertia: float, rigid_info: RigidInfo, rigid_config: qd.template()
+    i_island: int,
+    i_b: int,
+    terms: qd.template(),
+    inertia: float,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     """Convergence test of one island from its exit terms (see func_dof_exit_terms) and its last line search.
 
-    A flat gradient or stalled improvement stops a convex solve. An exact Newton model can also stop on a small
-    decrement. The upper bounds in a tree solve of elliptic contacts can underestimate the available improvement, so use
-    the accepted cost, model decrease and gradient there. Signorini requires both a flat gradient and a small decrement.
-    Conjugate gradient (CG) also returns the Hager-Zhang conjugate coefficient.
+    A partial solve by conjugate gradient (CG) can underestimate the Newton decrement, so only a dense convex solve
+    stops on a small decrement alone. An elliptic tree solve checks for a stall in the line search. Signorini requires
+    both a flat gradient and a small decrement. CG also returns the Hager-Zhang conjugate coefficient.
     """
+    improvement = constraint_state.island.ls_improvement[i_island, i_b]
     tol_scaled = inertia * rigid_info.tolerance[None]
     descent = terms.descent
     is_flat, is_stalled = func_exit_criteria(terms.grad_sq, improvement, tol_scaled)
@@ -781,7 +780,12 @@ def func_exit_decision(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_mujoco_compatibility
     ):
         # TODO: Remove the MuJoCo compatibility gate once on MuJoCo 3.11, which carries this criterion natively
-        is_improved = is_improved and qd.max(0.5 * descent, 0.0) >= tol_scaled
+        if func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+            # A change of active set can cut the step short. Keep iterating if even the lower bound on the primal-dual
+            # gap g^T M^-1 g / 2 exceeds the tolerance, using lambda_max(M) <= trace(M).
+            is_improved = not is_flat and (not is_stalled or 0.5 * terms.grad_sq >= inertia * tol_scaled)
+        else:
+            is_improved = is_improved and qd.max(0.5 * descent, 0.0) >= tol_scaled
     cg_beta = gs.qd_float(0.0)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
         d_dot_dgrad = terms.d_dot_dgrad
@@ -975,7 +979,7 @@ def func_search_island(
                             kinks[i] = su.qd_block_min(kinks[i])
             func_ls_state_advance(ls, sums_alphas, kinks, rigid_info, rigid_config)
         # A null step converges the island; otherwise its dofs and rows take the step
-        if qd.abs(ls.alpha_accepted) < rigid_info.EPS[None]:
+        if not ls.has_step:
             if tid == 0:
                 constraint_state.island.is_improved[i_island, i_b] = False
         else:
@@ -1053,7 +1057,7 @@ def func_exit_island(
             is_improved = not func_certify_decision(terms, inertia, rigid_info, rigid_config)
         else:
             is_improved, cg_beta = func_exit_decision(
-                terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
+                i_island, i_b, terms, inertia, constraint_state, rigid_info, rigid_config
             )
         if tid == 0:
             constraint_state.island.is_improved[i_island, i_b] = is_improved
@@ -1568,13 +1572,12 @@ def func_linesearch_islands_coop_per_env(
 
         # The owner records its island's search, a null step converging the island; then the chunk's step is applied
         if ls.phase == 3:
-            if qd.abs(ls.alpha_accepted) < rigid_info.EPS[None]:
-                ls.alpha_accepted = 0.0
+            if not ls.has_step:
                 constraint_state.island.is_improved[i_island, i_b] = False
             constraint_state.island.ls_improvement[i_island, i_b] = ls.improvement
         sh_ls.alpha_accepted[tid] = ls.alpha_accepted
         qd.simt.block.sync()
-        if su.qd_block_any(ls.alpha_accepted != 0.0):
+        if su.qd_block_any(ls.has_step):
             is_moved = True
             i_d_ = tid
             while i_d_ < i_d_end - i_d_start:
@@ -1687,7 +1690,7 @@ def func_exit_islands_coop_per_env(
                 is_improved = not func_certify_decision(terms, inertia, rigid_info, rigid_config)
             else:
                 is_improved, cg_beta = func_exit_decision(
-                    terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
+                    i_island, i_b, terms, inertia, constraint_state, rigid_info, rigid_config
                 )
             constraint_state.island.is_improved[i_island, i_b] = is_improved
         qd.simt.block.sync()

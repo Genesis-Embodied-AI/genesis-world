@@ -69,6 +69,7 @@ from genesis.utils.misc import (
     DeprecationError,
     assign_indexed_tensor,
     broadcast_tensor,
+    get_gpu_block_shared_memory_bytes,
     get_gpu_core_count,
     get_gpu_cores_per_unit,
     get_gpu_shared_tile_sizes,
@@ -790,17 +791,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 )
         sparse_solve = sparse_solve and gs.backend == gs.cpu
 
+        is_newton = self._options.constraint_solver == gs.constraint_solver.Newton
+        is_elliptic = self._options.friction_cone == gs.friction_cone.elliptic
+        is_fp32 = gs.qd_float == qd.f32
+
         # Under the elliptic cone any middle-zone contact invalidates the Cholesky factor every Newton iteration, so
         # a contact-dense solve rebuilds it nearly every iteration; persisting the cone-free assembled Hessian turns
         # each rebuild into an envelope copy (see the nt_H declaration in constraint/data.py for the packed storage).
         # Confined to the CPU per-island skyline path that owns per-iteration rebuilds, the GPU arms rebuilding through
         # the tiled assembly.
-        enable_cone_free_hessian_reuse = (
-            self._options.friction_cone == gs.friction_cone.elliptic
-            and gs.backend == gs.cpu
-            and sparse_solve
-            and self._options.constraint_solver == gs.constraint_solver.Newton
-        )
+        enable_cone_free_hessian_reuse = is_elliptic and gs.backend == gs.cpu and sparse_solve and is_newton
 
         # The tiled per-island seed (see enable_tiled_island_seed in rigid/data.py) replaces a per-env thread walking
         # O(n^3) dependent loads, slower than the whole Newton iteration above the core count. The cooperative solve
@@ -867,31 +867,31 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     n_lane_steps = n_lanes * (-(-levels_n_links // n_lanes)).sum() * self.n_envs_
                     enable_level_sweep &= bool(n_lane_steps <= groups_n_links.max() * get_gpu_core_count())
 
-        # The factorization along the kinematic trees (see func_factor_mass_tree_aba in abd/forward_dynamics.py)
-        # takes one thread per tree, while the lanes of a block share the dense one on GPU. The bound is the chain
-        # length from which it is faster over a motion that includes impacts, higher on GPU with the pyramidal cone,
-        # which converges in fewer iterations. The backward pass reverses the dense factorization alone. With Newton, the
-        # constraint forces are derived again after the solve (see func_resolve_post), which would overwrite those of a
-        # coupler solving the rigid constraints itself.
+        # A dense factor runs one block per island, the tree factor one lane. On a large GPU the dense factor wins
+        # on short chains when the batch cannot fill one warp per compute unit. A wider coupled system fills a dense
+        # tile sooner, while the tree factor only needs the paths of its active coupling rows.
+        n_gpu_units = max(get_gpu_core_count() // get_gpu_cores_per_unit(), 1)
         max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
-        chain_dofs_min = 30 if gs.backend == gs.cpu or self._options.friction_cone == gs.friction_cone.elliptic else 60
+        chain_dofs_min = 30
+        is_large_batch = self.n_envs_ >= 32 * n_gpu_units
+        if gs.backend != gs.cpu and not is_elliptic:
+            chain_dofs_min = 60
+            if is_fp32 and is_newton and (is_large_batch or self.n_dofs >= 96):
+                chain_dofs_min = 36
+        # The backward pass reverses only the dense factorization. The tree Newton solve recomputes constraint forces
+        # after the solve (see func_resolve_post), which would overwrite those supplied by a custom coupler.
         enable_tree_factor = (
             max_chain_dofs >= chain_dofs_min
             and not self._requires_grad
-            and not (
-                self._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE
-                and self._options.constraint_solver == gs.constraint_solver.Newton
-            )
+            and not (self._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE and is_newton)
         )
-        enable_tree_hessian = enable_tree_factor and self._options.constraint_solver == gs.constraint_solver.Newton
-        # The dense factor pays off on short coupled chains on GPU alone, where the lanes of a block share it while
-        # a tree takes one thread. Its slowest steps dominate a batch sooner in fp32, especially with the elliptic cone.
+        enable_tree_hessian = enable_tree_factor and is_newton
+
+        # A dense fallback requires explicit contact Jacobians even when no island uses it. Sharing a small coupled
+        # island across GPU lanes offsets that cost in double precision.
         coupled_dense_dofs_max = 0
-        if enable_tree_hessian and gs.backend != gs.cpu:
-            if self._options.friction_cone == gs.friction_cone.elliptic:
-                coupled_dense_dofs_max = 0 if gs.qd_float == qd.f32 else 160
-            else:
-                coupled_dense_dofs_max = 96 if gs.qd_float == qd.f32 else 240
+        if enable_tree_hessian and gs.backend != gs.cpu and not is_fp32:
+            coupled_dense_dofs_max = 160 if is_elliptic else 240
         # An island holds at most every dof of the scene
         dense_island_dofs_max = min(self.n_dofs, coupled_dense_dofs_max) if enable_tree_hessian else self.n_dofs
 
@@ -904,7 +904,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             batch_dofs_info=self._options.batch_dofs_info,
             batch_joints_info=self._options.batch_joints_info,
             enable_mujoco_compatibility=self._enable_mujoco_compatibility,
-            enable_elliptic_friction=self._options.friction_cone == gs.friction_cone.elliptic,
+            enable_elliptic_friction=is_elliptic,
             enable_signorini_contact=self._contact_resolution == gs.contact_resolution.signorini,
             enable_torsional_friction=self._options.enable_torsional_friction,
             enable_rolling_friction=self._options.enable_rolling_friction,
@@ -932,9 +932,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         )
 
         # The monolith is faster on CPU. Only Newton supports a differentiable decomposed solve.
-        if gs.backend == gs.cpu or (
-            self._requires_grad and self._options.constraint_solver != gs.constraint_solver.Newton
-        ):
+        if gs.backend == gs.cpu or (self._requires_grad and not is_newton):
             rigid_config["prefer_decomposed_solver"] = 0
 
         # Per-DOF mass-block bounds (see dofs_mass_block_start in rigid/data.py), computed here because the tiled
@@ -987,6 +985,24 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     (size for size in shared_tile_sizes if size >= max_block_dofs), default=shared_tile_sizes[-1]
                 )
 
+                if (
+                    enable_tree_hessian
+                    and enable_cooperative_constraint_kernels
+                    and is_fp32
+                    and not is_elliptic
+                    and not self._enable_mujoco_compatibility
+                    and not self._options.noslip_iterations
+                ):
+                    # The projection holds up to half as many coupled rows as dofs. Use twice the largest square tile
+                    # for wide islands and half a tile to let several blocks run together on short chains. Both widths
+                    # span whole warps. Outside performance mode one kernel serves every scene size on the device.
+                    tile_size = shared_tile_sizes[-1]
+                    small_dofs, large_dofs = (-(-n // 32) * 32 for n in (tile_size // 2, 2 * tile_size))
+                    rigid_config["tree_projection_dofs"] = (
+                        small_dofs if not is_generic and self.n_dofs <= small_dofs else large_dofs
+                    )
+                    rigid_config["tree_shared_words"] = get_gpu_block_shared_memory_bytes() // 4
+
                 # The cooperative per-island solve stages one island's tile in shared memory, in size classes (see
                 # island_tile_cap_first in rigid/data.py): the last cap is the shared tile of the largest island that
                 # uses the dense factor, or the largest one where its dofs exceed it. An island holds at least one tree,
@@ -1034,14 +1050,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     and not self._requires_grad
                 )
 
-                n_gpu_units = max(get_gpu_core_count() // get_gpu_cores_per_unit(), 1)
                 # Route above-cap Newton solves to the wave-batched multi-block path when envs alone undersaturate the
                 # GPU or total dofs exceed 4x the tile cap (where zero-tile skipping and coalesced TRSV beat the dense
                 # single-warp path).
                 has_above_cap_newton = (
-                    dense_island_dofs_max > island_tile_cap_last
-                    and enable_cooperative_constraint_kernels
-                    and self._options.constraint_solver == gs.constraint_solver.Newton
+                    dense_island_dofs_max > island_tile_cap_last and enable_cooperative_constraint_kernels and is_newton
                 )
                 enable_multiblock_island_factor = has_above_cap_newton and (
                     self.n_envs_ <= n_gpu_units or dense_island_dofs_max > 4 * island_tile_cap_last
@@ -1064,7 +1077,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 # Without the multi-block above-cap path, one thread block assembles and factors an island above the
                 # last cap for the Newton solver, at a cost growing with the cube of its dof count.
                 if (
-                    self._options.constraint_solver == gs.constraint_solver.Newton
+                    is_newton
                     and dense_island_dofs_max > 4 * island_tile_cap_last
                     and not enable_multiblock_island_factor
                 ):
@@ -1093,21 +1106,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 if gs.use_deterministic_algorithms and rigid_config.get("prefer_decomposed_solver", -1) == -1:
                     rigid_config["prefer_decomposed_solver"] = 1
 
-        # Jacobi equilibration of the Newton system (see nt_jacobi in constraint/data.py): every factor, incremental
-        # update and solve of every arm rides the scaled coordinates; the reference behaviour keeps the raw factor.
-        # Enabled when the model's mass-diagonal spread bound (_jacobi_mass_spread_bound) exceeds what the working
-        # precision's Cholesky factor conditions accurately; the double-precision threshold carries the mantissa
-        # headroom over single, past any scene built from physical units. In a tree solve, equilibrate every fp32
-        # dense fallback so the choice of factor at runtime needs no model-dependent specialization.
-        mass_spread_threshold = 1e4 if gs.qd_float == qd.f32 else 5e12
+        # Jacobi equilibration of the dense Newton system (see nt_jacobi in constraint/data.py) limits the spread of
+        # the mass diagonal to what the Cholesky factor resolves in the working precision. Only fp64 tree solves can
+        # fall back to a dense factor, which keeps the raw coordinates as in MuJoCo compatibility mode.
+        mass_spread_threshold = 1e4 if is_fp32 else 5e12
         rigid_config["enable_jacobi_equilibration"] = (
             not self._enable_mujoco_compatibility
-            and rigid_config["solver_type"] == gs.constraint_solver.Newton
-            and (
-                gs.qd_float == qd.f32 and coupled_dense_dofs_max > 0
-                if enable_tree_hessian
-                else self._jacobi_mass_spread_bound() > mass_spread_threshold
-            )
+            and is_newton
+            and not enable_tree_hessian
+            and self._jacobi_mass_spread_bound() > mass_spread_threshold
         )
         self.rigid_config = RigidConfig(**rigid_config)
         # Whether a fresh mass matrix spares a substep its assembly, which the substep then asks for (see

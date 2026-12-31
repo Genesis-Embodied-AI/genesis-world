@@ -20,6 +20,7 @@ from genesis.engine.solvers.rigid.abd.forward_dynamics import (
     func_link_last_dof,
     func_load_inertia_sqrt,
     func_load_link_inertia_sqrt,
+    func_parent_offset,
     func_pass_link_force,
     func_reduce_tree,
     func_solve_mass_per_env,
@@ -2316,65 +2317,75 @@ def _func_cone_slip_metric(rows_jaref, T: float, tangent, cone: qd.template()):
 
 @qd.func
 def _func_tree_row_sqrt(
-    i_row: int, i_b: int, nef: int, ncone: int, constraint_state: ConstraintState, rigid_config: qd.template()
+    i_row: int,
+    i_b: int,
+    nef: int,
+    constraint_state: ConstraintState,
+    rigid_config: qd.template(),
+    row_stride: int,
+    max_rows: qd.template(),
 ):
-    """Return the block size, whether it contributes curvature and the factor W.
+    """Return the number of contributing rows, whether the block has curvature and its square-root factor.
 
-    Each block contributes J^T W^T W J. A saturated frictionloss row exerts force but contributes no curvature. A cone
-    head accounts for its whole block, so its trailing rows return zero size.
+    Each block contributes J^T W^T W J. A saturated frictionloss row exerts force but contributes no curvature.
+    The edges of a friction pyramid share a support. Their diagonal weights vanish independently on inactive rows.
 
     At a sliding convex contact the cost is D_n (T - x)^2 / (2 (1 + mu^2)), with normal residual x and norm T of the
     friction-scaled tangent. Factor the outer product of the gap Jacobian and the tangential curvature separately. See
     _func_cone_slip_metric for the bound used under compression. MuJoCo compatibility keeps the exact Hessian. Neither
     model changes the force or the cost.
     """
-    CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
     n_rows = 0
     has_curvature = False
-    W = qd.Matrix.zero(gs.qd_float, CONE_DIM, CONE_DIM)
-    if i_row < nef or i_row >= ncone:
-        if constraint_state.is_active[i_row, i_b]:
+    W = qd.Matrix.zero(gs.qd_float, max_rows, max_rows)
+    is_diagonal = True
+    if qd.static(rigid_config.enable_elliptic_friction):
+        is_diagonal = row_stride == 1
+    if is_diagonal:
+        if i_row < nef:
             n_rows = 1
-            has_curvature = True
-            W[0, 0] = qd.sqrt(constraint_state.efc_D[i_row, i_b])
-        elif i_row < nef:
-            n_rows = 1
+        for j in qd.static(range(1 if rigid_config.enable_elliptic_friction else max_rows)):
+            if j < row_stride:
+                if constraint_state.is_active[i_row + j, i_b]:
+                    n_rows = row_stride
+                    has_curvature = True
+                    W[j, j] = qd.sqrt(constraint_state.efc_D[i_row + j, i_b])
     elif qd.static(rigid_config.enable_elliptic_friction):
-        if (i_row - nef) % CONE_DIM == 0:
-            cone = _func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
-            zone, _, T = _func_cone_zone(cone.jaref, cone, rigid_config)
-            if zone != 0:
-                n_rows = CONE_DIM
-                has_curvature = True
-                if qd.static(rigid_config.enable_signorini_contact):
-                    _rows_force, _cost, cone_H = _func_disc_middle(cone.jaref, cone, rigid_config)
+        CONE_DIM = qd.static(rigid_config.rows_per_contact)
+        cone = _func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
+        zone, _, T = _func_cone_zone(cone.jaref, cone, rigid_config)
+        if zone != 0:
+            n_rows = CONE_DIM
+            has_curvature = True
+            if qd.static(rigid_config.enable_signorini_contact):
+                _rows_force, _cost, cone_H = _func_disc_middle(cone.jaref, cone, rigid_config)
+                for i in qd.static(range(CONE_DIM)):
+                    W[i, i] = qd.sqrt(cone_H[qd.static(_tri_idx(i, i, CONE_DIM))])
+            else:
+                if zone == 1:
                     for i in qd.static(range(CONE_DIM)):
-                        W[i, i] = qd.sqrt(cone_H[qd.static(_tri_idx(i, i, CONE_DIM))])
+                        W[i, i] = qd.sqrt(cone.efc_D[i])
                 else:
-                    if zone == 1:
-                        for i in qd.static(range(CONE_DIM)):
-                            W[i, i] = qd.sqrt(cone.efc_D[i])
-                    else:
-                        friction = cone.friction[1:CONE_DIM]
-                        tangent = friction * cone.jaref[1:CONE_DIM] / T
-                        weight_n = qd.sqrt(cone.efc_D[0] / (1.0 + cone.mu**2))
-                        # The first row differentiates the gap. In the tangent space the remaining factor has eigenvalue
-                        # a perpendicular to the slip u and b along it.
-                        W[0, 0] = weight_n
-                        W[0, 1:CONE_DIM] = -weight_n * friction * tangent
-                        a = qd.sqrt((T - cone.jaref[0]) / T)
-                        diff = a
-                        if qd.static(not rigid_config.enable_mujoco_compatibility):
-                            if cone.jaref[0] < 0.0:
-                                a_sq, normal_sq, gamma, delta = _func_cone_slip_metric(cone.jaref, T, tangent, cone)
-                                a = qd.sqrt(a_sq)
-                                normal_sqrt = qd.sqrt(normal_sq)
-                                W[1:CONE_DIM, 0] = weight_n * normal_sqrt * tangent
-                                diff = delta / (a + gamma * normal_sqrt)
-                        factor = -diff * tangent.outer_product(tangent)
-                        for i in qd.static(range(CONE_DIM - 1)):
-                            factor[i, i] = factor[i, i] + a
-                            W[i + 1, 1:CONE_DIM] = weight_n * friction * factor[i, :]
+                    friction = cone.friction[1:CONE_DIM]
+                    tangent = friction * cone.jaref[1:CONE_DIM] / T
+                    weight_n = qd.sqrt(cone.efc_D[0] / (1.0 + cone.mu**2))
+                    # The first row differentiates the gap. In the tangent space the remaining factor has eigenvalue
+                    # a perpendicular to the slip u and b along it.
+                    W[0, 0] = weight_n
+                    W[0, 1:CONE_DIM] = -weight_n * friction * tangent
+                    a = qd.sqrt((T - cone.jaref[0]) / T)
+                    diff = a
+                    if qd.static(not rigid_config.enable_mujoco_compatibility):
+                        if cone.jaref[0] < 0.0:
+                            a_sq, normal_sq, gamma, delta = _func_cone_slip_metric(cone.jaref, T, tangent, cone)
+                            a = qd.sqrt(a_sq)
+                            normal_sqrt = qd.sqrt(normal_sq)
+                            W[1:CONE_DIM, 0] = weight_n * normal_sqrt * tangent
+                            diff = delta / (a + gamma * normal_sqrt)
+                    factor = -diff * tangent.outer_product(tangent)
+                    for i in qd.static(range(CONE_DIM - 1)):
+                        factor[i, i] = factor[i, i] + a
+                        W[i + 1, 1:CONE_DIM] = weight_n * friction * factor[i, :]
     return n_rows, has_curvature, W
 
 
@@ -2384,7 +2395,7 @@ def _func_append_tree_block(
     i_b: int,
     i_side_free: int,
     links_dof_idx: qd.types.vector(2, dtype=qd.i32),
-    weight: float,
+    weight: qd.template(),
     W: qd.template(),
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -2411,7 +2422,8 @@ def _func_append_tree_block(
                 if has_curvature:
                     block = W @ forces
                     if i_side == i_side_free:
-                        block = weight * block
+                        for j in qd.static(range(CONE_DIM)):
+                            block[j, :] = weight[j] * block[j, :]
                     tri_sqrt = func_load_inertia_sqrt(i_d, i_b, rigid_info.dofs_aba_inertia_sqrt)
                     tri_sqrt = gu.qd_append_rows_to_triangular(tri_sqrt, block)
                     func_store_inertia_sqrt(i_d, i_b, tri_sqrt, rigid_info.dofs_aba_inertia_sqrt)
@@ -2575,6 +2587,237 @@ def _func_add_translation_modes(
 
 
 @qd.func
+def _func_tree_coupling_rows(
+    i_b: int,
+    i_row_start: int,
+    i_lane: int,
+    i_warp: int,
+    sh: qd.template(),
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    n_rows: int,
+    n_dofs: int,
+    panel_words: qd.template(),
+):
+    """Count active rows between moving links, recording their indices on the cooperative pass.
+
+    A row expressed on several joints has no pair of link wrenches. Leave the entire island to conjugate gradient in
+    that case or when the rows do not fit. Both passes read the same active set and need no per-island workspace.
+    """
+    MAX_DOFS = qd.static(rigid_config.tree_projection_dofs)
+    MAX_COUPLED = qd.static(MAX_DOFS // 2)
+    N_LANES = qd.static(32 if isinstance(sh, qd.Struct) else 1)
+    n_coupled = 0
+    is_supported = True
+    for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
+        i_row_ = i_chunk_ * N_LANES + i_lane
+        i_row = -1
+        is_coupled = False
+        if i_row_ < n_rows:
+            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+            if constraint_state.is_active[i_row, i_b]:
+                links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+                is_coupled = qd.min(links_dof_idx[0], links_dof_idx[1]) >= 0
+                if qd.max(links_dof_idx[0], links_dof_idx[1]) < 0 and constraint_state.jac_n_dofs[i_row, i_b] > 1:
+                    is_supported = False
+        if qd.static(N_LANES == 1):
+            if is_coupled:
+                n_coupled = n_coupled + 1
+        else:
+            mask = su.qd_block_ballot(is_coupled)
+            i_rank, n_chunk = su.qd_block_mask_rank(mask)
+            if is_coupled and n_coupled + i_rank < MAX_COUPLED:
+                sh.rows_idx[i_warp, n_coupled + i_rank] = i_row
+            n_coupled = n_coupled + n_chunk
+    if qd.static(N_LANES > 1):
+        is_supported = su.qd_block_all(is_supported)
+
+    width = -(-n_dofs // 32) * 32
+    is_supported = is_supported and n_coupled <= MAX_COUPLED
+    if qd.static((MAX_COUPLED + 1) * (MAX_DOFS + 1) > panel_words):
+        # Only ancestors of the moving links occur in the reduced rows. If the panel overflows, pack those dofs
+        # first. Once a path meets a marked dof its remaining ancestors are already marked too.
+        if is_supported and (n_coupled + 1) * (width + 1) > panel_words:
+            used = qd.Vector.zero(qd.u32, MAX_DOFS // 32)
+            n_used = 0
+            for i_row_ in range(n_rows):
+                i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+                links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+                if constraint_state.is_active[i_row, i_b] and qd.min(links_dof_idx[0], links_dof_idx[1]) >= 0:
+                    for i_side in range(2):
+                        i_d = links_dof_idx[i_side]
+                        for _ in range(n_dofs):
+                            if i_d < 0:
+                                break
+                            i_slot = island_state.dofs_slot_idx[i_d, i_b]
+                            i_word = i_slot // 32
+                            mask = qd.u32(1) << qd.u32(i_slot % 32)
+                            if (used[i_word] & mask) != 0:
+                                break
+                            used[i_word] = used[i_word] | mask
+                            n_used = n_used + 1
+                            i_d = rigid_info.dofs_parent_idx[i_d]
+            width = -(-n_used // 32) * 32
+            is_supported = (n_coupled + 1) * (width + 1) <= panel_words
+            if qd.static(N_LANES > 1):
+                n_before = 0
+                for i_word in range(MAX_DOFS // 32):
+                    is_used = (used[i_word] & (qd.u32(1) << qd.u32(i_lane))) != 0
+                    i_rank, n_word = su.qd_block_mask_rank(used[i_word])
+                    sh.dofs_idx[i_warp, i_word * 32 + i_lane] = n_before + i_rank if is_used else -1
+                    n_before = n_before + n_word
+    return n_coupled if is_supported else -1, width
+
+
+@qd.func
+def _func_project_tree_rows(
+    i_island: int,
+    i_b: int,
+    i_lane: int,
+    i_warp: int,
+    i_base: int,
+    sh: qd.template(),
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    n_rows: int,
+    width: int,
+):
+    """Apply the remaining contact curvature to a factored Newton system with a Householder projection.
+
+    Let P = L^T D L be the tree factor without the coupled rows U. The Hessian is P + U^T U. In coordinates scaled by
+    sqrt(D) L the system becomes (I + Z Z^T) x = b, with Z = D^-1/2 L^-T U^T and b = D^-1/2 L^-T grad. The tree sweep
+    left D^-1/2 b in cg_grad_prev. One lane applies the same reduction to each row of U, walking only its ancestors.
+
+    Project the vector [0, b] onto the orthogonal complement of the columns of I stacked above Z. Its lower part is
+    x. Orthogonal reflections avoid both normal equations and a subtraction of nearly equal inverse products.
+    """
+    N_LANES = qd.static(32)
+    N_TILES = qd.static(rigid_config.tree_projection_dofs // N_LANES)
+    stride = width + 1
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    for i_chunk_ in range(((n_rows + 1) * stride + N_LANES - 1) // N_LANES):
+        i_entry = i_chunk_ * N_LANES + i_lane
+        if i_entry < (n_rows + 1) * stride:
+            sh.Z[i_base + i_entry] = 0.0
+    su.qd_warp_sync(rigid_config.backend)
+    for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
+        i_d_ = i_chunk_ * N_LANES + i_lane
+        if i_d_ < n_dofs:
+            i_slot = i_d_
+            if width < n_dofs:
+                i_slot = sh.dofs_idx[i_warp, i_d_]
+            if i_slot >= 0:
+                i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+                pivot = rigid_info.dofs_aba_pivot[i_d, i_b]
+                sh.Z[i_base + n_rows * stride + i_slot] = qd.sqrt(pivot) * constraint_state.cg_grad_prev[i_d, i_b]
+
+    for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
+        i_row_ = i_chunk_ * N_LANES + i_lane
+        if i_row_ < n_rows:
+            i_row = sh.rows_idx[i_warp, i_row_]
+            links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+            i_d_a, i_d_b = links_dof_idx[0], links_dof_idx[1]
+            weight = qd.sqrt(constraint_state.efc_D[i_row, i_b])
+            force_a = weight * constraint_state.rows_force[i_row, 0, i_b]
+            force_b = weight * constraint_state.rows_force[i_row, 1, i_b]
+            for _ in range(n_dofs):
+                # Visit each dof once, summing the two reactions where the ancestor paths meet
+                i_d = qd.max(i_d_a, i_d_b)
+                if i_d < 0:
+                    break
+                force = force_a
+                if i_d_b > i_d_a:
+                    force = force_b
+                elif i_d_b == i_d_a:
+                    force = force_a + force_b
+                    i_d_b = -1
+                dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+                joint_force = dof_vel.dot(force[:3]) + dof_ang.dot(force[3:6])
+                pivot = rigid_info.dofs_aba_pivot[i_d, i_b]
+                i_slot = island_state.dofs_slot_idx[i_d, i_b]
+                if width < n_dofs:
+                    i_slot = sh.dofs_idx[i_warp, i_slot]
+                sh.Z[i_base + i_row_ * stride + i_slot] = joint_force * qd.rsqrt(pivot)
+                force = force - rigid_info.dofs_aba_force[i_d, i_b] * (joint_force / pivot)
+                i_d_parent = rigid_info.dofs_parent_idx[i_d]
+                if i_d_parent >= 0:
+                    offset = func_parent_offset(i_d, i_d_parent, i_b, dyn_state, rigid_info)
+                    force[3:6] = force[3:6] + offset.cross(force[:3])
+                if i_d == i_d_a:
+                    i_d_a, force_a = i_d_parent, force
+                else:
+                    i_d_b, force_b = i_d_parent, force
+    su.qd_warp_sync(rigid_config.backend)
+
+    # Each reflector acts on a unit diagonal and the remaining column z below it. The unprocessed columns and the
+    # right-hand side have a zero at that diagonal. Apply the reflectors, drop the upper part of the transformed
+    # right-hand side, then apply them in reverse. Both passes therefore need only the lower block of each reflector.
+    for i_pass in range(2 * n_rows):
+        is_forward = i_pass < n_rows
+        i_row_ = i_pass if is_forward else 2 * n_rows - 1 - i_pass
+        z = qd.Vector.zero(gs.qd_float, N_TILES)
+        for j in qd.static(range(N_TILES)):
+            if j * N_LANES < width:
+                z[j] = sh.Z[i_base + i_row_ * stride + j * N_LANES + i_lane]
+        scale = gs.qd_float(0.0)
+        if is_forward:
+            norm_sq = 1.0 + su.qd_block_sum(z.norm_sqr())
+            scale = 1.0 / (norm_sq + qd.sqrt(norm_sq))
+            if i_lane == 0:
+                sh.scale[i_warp, i_row_] = scale
+        else:
+            scale = sh.scale[i_warp, i_row_]
+        j_row_start = i_row_ + 1 if is_forward else n_rows
+        for j_row_ in range(j_row_start, n_rows + 1):
+            v = qd.Vector.zero(gs.qd_float, N_TILES)
+            for j in qd.static(range(N_TILES)):
+                if j * N_LANES < width:
+                    v[j] = sh.Z[i_base + j_row_ * stride + j * N_LANES + i_lane]
+            v = v - z * (scale * su.qd_block_sum(z.dot(v)))
+            for j in qd.static(range(N_TILES)):
+                if j * N_LANES < width:
+                    sh.Z[i_base + j_row_ * stride + j * N_LANES + i_lane] = v[j]
+        su.qd_warp_sync(rigid_config.backend)
+
+    for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
+        i_d_ = i_chunk_ * N_LANES + i_lane
+        if i_d_ < n_dofs:
+            i_slot = i_d_
+            if width < n_dofs:
+                i_slot = sh.dofs_idx[i_warp, i_d_]
+            if i_slot >= 0:
+                i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+                pivot = rigid_info.dofs_aba_pivot[i_d, i_b]
+                constraint_state.cg_grad_prev[i_d, i_b] = sh.Z[i_base + n_rows * stride + i_slot] * qd.rsqrt(pivot)
+    su.qd_warp_sync(rigid_config.backend)
+
+    # The trees are independent again
+    i_t_start = island_state.tree_slices.start[i_island, i_b]
+    n_trees = island_state.tree_slices.n_items[i_island, i_b]
+    for i_chunk_ in range((n_trees + N_LANES - 1) // N_LANES):
+        i_t_ = i_chunk_ * N_LANES + i_lane
+        if i_t_ < n_trees:
+            i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
+            func_expand_tree(
+                i_t,
+                i_b,
+                constraint_state.cg_grad_prev,
+                constraint_state.Mgrad,
+                dyn_state,
+                constraint_state=None,
+                dyn_info=None,
+                rigid_info=rigid_info,
+                rigid_config=None,
+            )
+
+
+@qd.func
 def func_solve_island_trees(
     i_island: int,
     i_b: int,
@@ -2584,6 +2827,7 @@ def func_solve_island_trees(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    panel_words: qd.template() = 0,
 ):
     """Compute one island's Newton direction, factoring the system along its kinematic trees.
 
@@ -2592,10 +2836,15 @@ def func_solve_island_trees(
 
     Without the coupling of the links that a row acts on, this Hessian has the structure of the mass matrix, so the
     articulated-body algorithm (ABA) factors it as well. This factor solves the system by itself where no active row
-    couples anything. Otherwise it preconditions conjugate gradient on H, which stops when the preconditioned residual
-    norm falls to pcg_tolerance times its initial value or after n_dofs iterations.
+    couples anything. A small set of coupled rows can be restored by a direct projection (see _func_project_tree_rows).
+    Otherwise the factor preconditions conjugate gradient on H, which stops when the preconditioned residual norm falls
+    to pcg_tolerance times its initial value or after n_dofs iterations.
     """
-    CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
+    # Factor the four edges of a friction pyramid together. With extra friction axes, keep the scalar updates to
+    # bound the size of the register block by that of the largest elliptic cone.
+    is_grouped = qd.static(rigid_config.use_link_contact_rows and rigid_config.rows_per_contact == 4)
+    MAX_ROWS = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction or is_grouped else 1)
+    is_scaled = qd.static(not rigid_config.enable_signorini_contact and not rigid_config.enable_mujoco_compatibility)
     i_t_start = island_state.tree_slices.start[i_island, i_b]
     n_trees = island_state.tree_slices.n_items[i_island, i_b]
     n_dofs = island_state.dof_slices.n_items[i_island, i_b]
@@ -2635,18 +2884,36 @@ def func_solve_island_trees(
     i_row_cross_start = n_rows
     i_row_cross_end = 0
     is_coupled = False
-    # Cone rows are consecutive in the island list. Mixed lists also visit the scalar rows
-    row_stride = 1
-    if qd.static(rigid_config.enable_elliptic_friction):
-        if nef == 0 and ncone == constraint_state.n_rows[i_b]:
-            row_stride = CONE_DIM
+    has_joint_rows = False
     i_pass_start = -1
     if n_trees == 1:
         i_t_long = -1
-    elif qd.static(rigid_config.use_convex_tree_cone):
+    elif qd.static(is_scaled):
         # The reduced preconditioner scales cross-tree rows during assembly. Check first whether an active row prevents
         # exact elimination of the largest tree, even if it comes after the rows that would be scaled.
         i_pass_start = -2
+    is_projected = False
+    if qd.static(panel_words > 0):
+        MAX_DOFS = qd.static(rigid_config.tree_projection_dofs)
+        if n_dofs <= MAX_DOFS:
+            n_coupled, _width = _func_tree_coupling_rows(
+                i_b,
+                i_row_start,
+                i_lane=0,
+                i_warp=0,
+                sh=None,
+                island_state=island_state,
+                constraint_state=constraint_state,
+                rigid_info=rigid_info,
+                rigid_config=rigid_config,
+                n_rows=n_rows,
+                n_dofs=n_dofs,
+                panel_words=panel_words,
+            )
+            if n_coupled >= 0:
+                i_t_long = -1
+                i_pass_start = -1
+                is_projected = n_coupled > 0
     i_d_cut = i_d_long_end
     acc_cut = qd.Vector.zero(gs.qd_float, 6)
     rz_init = gs.qd_float(0.0)
@@ -2810,9 +3077,23 @@ def func_solve_island_trees(
         is_cross_only = is_condensed and not is_lift
         i_row_lo = i_row_cross_start if is_cross_only else 0
         i_row_hi = i_row_cross_end if is_cross_only else n_rows
-        for i_block in range((i_row_hi - i_row_lo) // row_stride):
-            i_row_ = i_row_lo + i_block * row_stride
+        # Island lists preserve row order. Every edge of a contact acts on the same pair of links, so the entire
+        # block belongs to this island. In link space only contacts leave the dof list empty. A travel limit of a
+        # screw has two link forces too, but its explicit Jacobian keeps it separate.
+        i_row_next = i_row_lo
+        for _ in range(i_row_hi - i_row_lo):
+            i_row_ = i_row_next
+            if i_row_ >= i_row_hi:
+                break
             i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
+            row_stride = 1
+            if qd.static(rigid_config.enable_elliptic_friction):
+                if nef <= i_row and i_row < ncone:
+                    row_stride = MAX_ROWS
+            elif qd.static(is_grouped):
+                if i_row >= nef and constraint_state.jac_n_dofs[i_row, i_b] == 0:
+                    row_stride = MAX_ROWS
+            i_row_next = i_row_ + row_stride
             links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
             is_first_long = i_d_long_start <= links_dof_idx[0] and links_dof_idx[0] < i_d_long_end
             is_second_long = i_d_long_start <= links_dof_idx[1] and links_dof_idx[1] < i_d_long_end
@@ -2827,7 +3108,7 @@ def func_solve_island_trees(
                 is_skipped = i_d < i_d_explicit_start or i_d >= i_d_explicit_end
             if not is_skipped:
                 n_rows_block, has_curvature, W = _func_tree_row_sqrt(
-                    i_row, i_b, nef, ncone, constraint_state, rigid_config
+                    i_row, i_b, nef, constraint_state, rigid_config, row_stride, MAX_ROWS
                 )
                 if i_pass < 0 and has_curvature and func_is_coupled_row(i_row, i_b, links_dof_idx, constraint_state):
                     is_coupled = True
@@ -2840,33 +3121,41 @@ def func_solve_island_trees(
                         i_d_explicit_start = qd.min(i_d_explicit_start, i_d)
                         i_d_explicit_end = qd.max(i_d_explicit_end, i_d + 1)
                         i_row_cross_start = qd.min(i_row_cross_start, i_row_)
-                        i_row_cross_end = i_row_ + row_stride
+                        i_row_cross_end = i_row_next
                 if i_pass == -1 and n_rows_block > 0:
+                    if has_curvature and qd.max(links_dof_idx[0], links_dof_idx[1]) < 0:
+                        has_joint_rows = True
                     i_side_free = -1
-                    weight = gs.qd_float(1.0)
-                    if qd.static(rigid_config.use_convex_tree_cone):
-                        if (
-                            i_t_long >= 0
-                            and not is_fixed
-                            and i_side_long >= 0
-                            and i_row >= nef
-                            and i_row < ncone
-                            and has_curvature
-                        ):
+                    weight = qd.Vector([1.0 for _ in qd.static(range(MAX_ROWS))])
+                    if qd.static(is_scaled):
+                        is_scaled_row = i_row >= nef
+                        if qd.static(rigid_config.enable_elliptic_friction):
+                            is_scaled_row = row_stride > 1
+                        if i_t_long >= 0 and not is_fixed and i_side_long >= 0 and is_scaled_row and has_curvature:
                             i_side_free = 1 - i_side_long
                             i_d = links_dof_idx[i_side_long]
                             i_l = rigid_info.dofs_link_idx[i_d]
                             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                            # In the preconditioner on B alone, take the geometric mean of the normal stiffness D with
-                            # fixed support and D / (1 + w D) for free support of inverse weight w. This minimizes the
-                            # larger multiplicative error.
+                            # In the preconditioner on B, let the support translate with inverse mass w. Eliminating
+                            # that translation gives stiffness D / (1 + w D ||f||^2) for a row of force f. The geometric
+                            # mean with the fixed-support stiffness D minimizes the larger multiplicative error. A cone
+                            # uses its unit normal for the block, a pyramid the force of each active row.
                             invweight = dyn_info.links.invweight[I_l][0]
-                            if is_compact:
-                                support_w = support_w + invweight
-                                n_supports = n_supports + 1
-                            ratio = qd.sqrt(1.0 + invweight * constraint_state.efc_D[i_row, i_b])
-                            weight = qd.rsqrt(ratio)
-                            max_ratio = qd.max(max_ratio, ratio)
+                            if qd.static(rigid_config.enable_elliptic_friction):
+                                if is_compact:
+                                    support_w = support_w + invweight
+                                    n_supports = n_supports + 1
+                                ratio = qd.sqrt(1.0 + invweight * constraint_state.efc_D[i_row, i_b])
+                                weight = weight * qd.rsqrt(ratio)
+                                max_ratio = qd.max(max_ratio, ratio)
+                            else:
+                                for j in qd.static(range(MAX_ROWS)):
+                                    if W[j, j] > 0.0:
+                                        lin_dir = constraint_state.rows_force[i_row + j, i_side_long, i_b][:3]
+                                        invweight_row = invweight * lin_dir.norm_sqr()
+                                        ratio = qd.sqrt(1.0 + invweight_row * constraint_state.efc_D[i_row + j, i_b])
+                                        weight[j] = qd.rsqrt(ratio)
+                                        max_ratio = qd.max(max_ratio, ratio)
                     _func_append_tree_block(
                         i_row,
                         i_b,
@@ -2877,7 +3166,7 @@ def func_solve_island_trees(
                         constraint_state,
                         rigid_info,
                         n_rows_block,
-                        has_curvature,
+                        has_curvature=has_curvature and (not is_projected or is_fixed),
                     )
                 elif i_pass >= 0 and has_curvature:
                     p_dot_Hp = p_dot_Hp + _func_apply_tree_block(
@@ -2896,11 +3185,11 @@ def func_solve_island_trees(
         if i_pass == -1:
             func_fold_island_force(i_island, i_b, constraint_state.grad, dyn_state, island_state, rigid_info, i_t_chain)
 
-            # With only cones, no joint row needs a dof past the last cross-tree contact and branch. Save the
-            # articulated inertia at the next link to account for the whole tail in each lift. Its dofs need only one
+            # With only link loads, the last cross-tree contact and branch bound the dofs needed for the lift.
+            # Save the articulated inertia at the next link to account for the whole tail. Its dofs need only one
             # forward sweep after convergence.
             is_condensed = i_t_long >= 0 and i_row_cross_end > 0
-            if is_condensed and row_stride > 1:
+            if is_condensed and not has_joint_rows:
                 for i_d in range(i_d_explicit_end, i_d_long_end):
                     if func_has_link_inertia(i_d, rigid_info):
                         i_d_cut = i_d
@@ -2930,6 +3219,9 @@ def func_solve_island_trees(
                     i_d_small_start = rigid_info.trees_dof_start[i_t]
                     rz_tree = rz_tree / max_ratio
                 rz_init = rz_init + rz_tree
+            if is_projected:
+                # Leave the reduced gradient for the cooperative solve
+                break
             if is_condensed:
                 # The reduced system has at most this many conjugate directions. If they are exhausted, spend the
                 # remaining iterations on the full residual.
@@ -2973,7 +3265,17 @@ def func_solve_islands_trees(
 
     See func_solve_island_trees.
     """
-    # Each lane solves a whole island. Small blocks distribute the long chains across more multiprocessors.
+    MAX_DOFS = qd.static(rigid_config.tree_projection_dofs)
+    MAX_COUPLED = qd.static(MAX_DOFS // 2)
+    N_WARPS = qd.static(4)
+    # Reserve one dof map, a row index and a scale per coupled row, and a size per warp. The remaining words hold
+    # the panels, each padded to an odd stride so lanes reaching the same dof in different rows use different banks.
+    N_RESERVED = qd.static(N_WARPS * (MAX_DOFS + 2 * MAX_COUPLED + 1))
+    N_AVAILABLE = qd.static(rigid_config.tree_shared_words - N_RESERVED if MAX_DOFS > 0 else 0)
+    # One full panel leaves room for several smaller ones
+    N_REQUIRED = qd.static((MAX_COUPLED + 1) * (MAX_DOFS + 1))
+    PANEL_WORDS = qd.static(N_AVAILABLE if N_AVAILABLE < N_REQUIRED else N_REQUIRED)
+    # Each lane factors one island
     qd.loop_config(name="solve_islands_trees", block_dim=32)
     for i_island, i_b in qd.ndrange(*constraint_state.island.is_improved.shape):
         if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
@@ -2987,7 +3289,86 @@ def func_solve_islands_trees(
                     dyn_info,
                     rigid_info,
                     rigid_config,
+                    PANEL_WORDS,
                 )
+
+    if qd.static(PANEL_WORDS > 0):
+        N_LANES = qd.static(32)
+        B = constraint_state.grad.shape[1]
+        n_slots = constraint_state.island.is_improved.shape[0]
+        BLOCK_DIM = qd.static(N_WARPS * N_LANES)
+        qd.loop_config(name="project_tree_rows", block_dim=BLOCK_DIM)
+        for i_chunk_, tid in qd.ndrange((B * n_slots + N_WARPS - 1) // N_WARPS, BLOCK_DIM):
+            i_warp, i_lane = tid // N_LANES, tid % N_LANES
+            i_ib = i_chunk_ * N_WARPS + i_warp
+            i_b, i_island = i_ib % B, i_ib // B
+            sh = qd.Struct(
+                sizes=qd.simt.block.SharedArray((N_WARPS,), gs.qd_int),
+                Z=qd.simt.block.SharedArray((PANEL_WORDS,), gs.qd_float),
+                dofs_idx=qd.simt.block.SharedArray((N_WARPS, MAX_DOFS), gs.qd_int),
+                rows_idx=qd.simt.block.SharedArray((N_WARPS, MAX_COUPLED), gs.qd_int),
+                scale=qd.simt.block.SharedArray((N_WARPS, MAX_COUPLED), gs.qd_float),
+            )
+            n_coupled, width = 0, 0
+            if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
+                if (
+                    constraint_state.island.is_improved[i_island, i_b]
+                    and constraint_state.island.is_tree[i_island, i_b]
+                ):
+                    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+                    if n_dofs <= MAX_DOFS:
+                        i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+                        n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+                        n_coupled, width = _func_tree_coupling_rows(
+                            i_b,
+                            i_row_start,
+                            i_lane,
+                            i_warp,
+                            sh,
+                            island_state,
+                            constraint_state,
+                            rigid_info,
+                            rigid_config,
+                            n_rows,
+                            n_dofs,
+                            PANEL_WORDS,
+                        )
+            if i_lane == 0:
+                sh.sizes[i_warp] = (n_coupled + 1) * (width + 1) if n_coupled > 0 else 0
+            qd.simt.block.sync()
+            # Most islands need only a few rows. Pack their panels side by side, starting a new round only
+            # when the next one would overflow. This leaves the whole block available to a single wide panel.
+            i_round = 0
+            i_start = 0
+            i_round_solve = 0
+            i_base = 0
+            for j_warp in qd.static(range(N_WARPS)):
+                size = sh.sizes[j_warp]
+                if i_start + size > PANEL_WORDS:
+                    i_round = i_round + 1
+                    i_start = 0
+                if i_warp == j_warp:
+                    i_round_solve = i_round
+                    i_base = i_start
+                i_start = i_start + size
+            for i_round_ in range(i_round + 1):
+                if i_round_ == i_round_solve and n_coupled > 0:
+                    _func_project_tree_rows(
+                        i_island,
+                        i_b,
+                        i_lane,
+                        i_warp,
+                        i_base,
+                        sh,
+                        dyn_state,
+                        island_state,
+                        constraint_state,
+                        rigid_info,
+                        rigid_config,
+                        n_coupled,
+                        width,
+                    )
+                qd.simt.block.sync()
 
 
 @qd.func
@@ -3116,13 +3497,12 @@ def func_update_gradient_per_island(
     On a tree island this starts the Hessian factor with the link inertias and joint diagonals. The row assembly and
     reverse pass of func_solve_island_trees finish the gradient. A dense island needs the whole gradient here.
     """
-    # The accepted step already updated the contact forces. A stalled line search terminates without using either the
-    # new gradient or the next Newton direction.
+    # Only the MuJoCo compatibility path stops on a small decrease alone, before computing the new gradient
     is_stalled = False
     is_tree = True
     if qd.static(rigid_config.coupled_dense_dofs_max > 0):
         is_tree = func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
-    if qd.static(not rigid_config.enable_signorini_contact and not rigid_config.use_convex_tree_cone):
+    if qd.static(rigid_config.enable_mujoco_compatibility and not rigid_config.enable_signorini_contact):
         if is_tree:
             tol_scaled = island_state.inertia[i_island, i_b] * rigid_info.tolerance[None]
             improvement = constraint_state.island.ls_improvement[i_island, i_b]
