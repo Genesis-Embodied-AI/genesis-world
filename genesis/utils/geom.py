@@ -82,9 +82,8 @@ def qd_vec_to_skew(vec):
 def qd_append_rows_to_triangular(tri, rows):
     """Update an upper triangular factor R with nonnegative diagonal to factor R^T R + rows^T rows.
 
-    Column i already vanishes below the diagonal of R. A Householder reflection of its
-    diagonal entry and the appended column zeros the latter. Flip the resulting row of
-    R to keep a positive pivot. A zero column requires no reflection.
+    Column i already vanishes below the diagonal of R. A Householder reflection of its diagonal entry and the appended
+    column zeros the latter. Flip the resulting row of R to keep a positive pivot. A zero column requires no reflection.
     """
     DIM = qd.static(tri.n)
     result, rest = tri, rows

@@ -1757,23 +1757,40 @@ def stiff_contact_chain():
     return mjcf
 
 
-@pytest.fixture(scope="session")
-def crossed_chains():
+def _build_chain_impact(is_forked):
     mjcf = ET.Element("mujoco")
     defaults = ET.SubElement(mjcf, "default")
     ET.SubElement(defaults, "geom", friction="1 0 0", condim="3", solimp="0.9999 0.9999 0.001 0.5 2")
     world = ET.SubElement(mjcf, "worldbody")
     ET.SubElement(world, "geom", type="plane", size="0 0 1")
-    for root, offset in (("-0.24 -0.075 0.0055", "0.02 0 0"), ("-0.075 -0.24 0.0165", "0 0.02 0")):
+    # Either two chains cross or a single free bar lands across the two tips of a fork
+    lower = ("-0.24 -0.075 0.0055", "0.02 0 0", 8 if is_forked else 12)
+    upper = ("-0.075 -0.105 0.0165", "0 0.06 0", 1) if is_forked else ("-0.075 -0.24 0.0165", "0 0.02 0", 12)
+    for root, offset, n_links in (lower, upper):
         body = world
-        for i in range(12):
+        for i in range(n_links):
             body = ET.SubElement(body, "body", pos=root if i == 0 else offset)
             if i == 0:
                 ET.SubElement(body, "freejoint")
             else:
                 ET.SubElement(body, "joint", type="ball", damping="0.001")
             ET.SubElement(body, "geom", type="capsule", fromto=f"0 0 0 {offset}", size="0.005", mass="0.004")
+        if is_forked and n_links > 1:
+            for y in (-0.015, 0.015):
+                tip = ET.SubElement(body, "body", pos=f"0.02 {y} 0")
+                ET.SubElement(tip, "joint", type="ball", damping="0.001")
+                ET.SubElement(tip, "geom", type="capsule", fromto="0 0 0 0.02 0 0", size="0.005", mass="0.004")
     return mjcf
+
+
+@pytest.fixture(scope="session")
+def crossed_chains():
+    return _build_chain_impact(is_forked=False)
+
+
+@pytest.fixture(scope="session")
+def forked_chain():
+    return _build_chain_impact(is_forked=True)
 
 
 @pytest.fixture(scope="session")

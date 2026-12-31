@@ -968,7 +968,7 @@ def _func_add_contact_row(
                 omega = omega + dyn_state.links.cd_ang[i_lb, i_b]
             jac_qvel = jac_qvel + omega.dot(ang_dir)
     else:
-        # Ancestors share a root center of mass. Factor the angular projection using (w x r) . n = w . (r x n).
+        # Ancestors share a root center of mass. Factor the angular projection using (w x r) . n = w . (r x n)
         offset_a = contact.pos - dyn_state.links.root_COM[i_la, i_b]
         offset_b = gs.qd_vec3(0.0, 0.0, 0.0)
         if i_lb >= 0:
@@ -976,8 +976,8 @@ def _func_add_contact_row(
         direction_ang_a = offset_a.cross(lin_dir) + ang_dir
         direction_ang_b = offset_b.cross(lin_dir) + ang_dir
 
-        # Shared ancestors contribute equal contact velocities. Walk in descending link order until
-        # the two paths meet, visiting each dof of the row once.
+        # Shared ancestors contribute equal contact velocities. Walk in descending link order until the two paths meet,
+        # visiting each dof of the row once.
         for _ in range(dyn_state.links.pos.shape[0]):
             if i_la == i_lb:
                 break
@@ -1023,19 +1023,20 @@ def _func_add_contact_constraints_per_row(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Build all contact constraints with one GPU thread per friction-basis row.
+    """Build the rows of the live contacts, with one warp or one thread per environment.
 
-    Per-friction threading: rows_per_contact times more threads than the legacy path; adjacent lanes vary the row
-    i_c_ * rows_per_contact + i_row_ of the contact segment so within a warp adjacent threads write adjacent i_row
-    values. One block per env strides the rows of its live contacts, an env holding a small share of the contact
-    capacity.
+    In a cooperative solve, consecutive lanes write consecutive rows of one environment. Otherwise each thread visits
+    all rows of one environment, so a warp writes consecutive environments.
     """
     B = dyn_state.dofs.ctrl_mode.shape[1]
     ROWS_PER_CONTACT = qd.static(rigid_config.rows_per_contact)
-    BLOCK_DIM = qd.static(32 if rigid_config.enable_cooperative_constraint_kernels else 1)
+    is_cooperative = qd.static(rigid_config.enable_cooperative_constraint_kernels)
+    BLOCK_DIM = qd.static(32 if is_cooperative else 1)
 
     qd.loop_config(
-        name="add_contact_constraints", block_dim=BLOCK_DIM, serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL
+        name="add_contact_constraints",
+        block_dim=qd.static(BLOCK_DIM if is_cooperative else None),
+        serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL,
     )
     for i_b, tid in qd.ndrange(B, BLOCK_DIM):
         # The live contacts are the ones after the kept contacts of the sleepers (see n_contacts_hibernated in
@@ -2266,41 +2267,40 @@ def func_compute_envelope_per_island(
 def _func_cone_slip_metric(rows_jaref, T: float, tangent, cone: qd.template()):
     """Bound the joint change of pressure and slip angle in the quadratic model of sliding contact.
 
-    In friction-scaled coordinates write x for the normal residual, y for the tangent, T = |y|,
-    gamma = -x/T and u = y/T. With d = dx + gamma u.dy and b the component of dy perpendicular
-    to u, add normal_sq d^2 + (a_sq - 1 - gamma) |b|^2 to the exact curvature. At the polar
-    boundary this gives the sticking Hessian. Return delta = a_sq - slope^2 normal_sq directly
-    so the square root needs no subtraction of nearly equal terms.
+    In friction-scaled coordinates write x for the normal residual, y for the tangent, T = |y|, gamma = -x/T and u =
+    y/T. With d = dx + gamma u.dy and b the component of dy perpendicular to u, add normal_sq d^2 + (a_sq - 1 - gamma)
+    |b|^2 to the exact curvature. At the polar boundary this gives the sticking Hessian. Return delta = a_sq - slope^2
+    normal_sq directly so the square root needs no subtraction of nearly equal terms.
 
-    Without a preceding step use the global diagonal bound with least trace. Otherwise model the
-    next change in mu^2 gamma and slip direction over the range of the last step. The line search
-    still evaluates the original objective, including trials outside this range.
+    Without a preceding step use the global diagonal bound with least trace. Otherwise model the next change in mu^2
+    gamma and slip direction over the range of the last step. The line search still evaluates the original objective,
+    including trials outside this range.
     """
     CONE_DIM = qd.static(rows_jaref.n)
     gamma = -rows_jaref[0] / T
     mu_sq = cone.mu**2
     ratio = mu_sq * gamma
-    # Of the global bounds, take the one with least trace in the scaled contact coordinates.
+    # Of the global bounds, take the one with least trace in the scaled contact coordinates
     slope = qd.max(gamma, 1.0 / qd.max(mu_sq, qd.sqrt(CONE_DIM - 1.0)))
     a_sq = 1.0 + slope
     normal_sq = 1.0 / slope
     delta = gs.qd_float(1.0)
     dy = cone.friction[1:CONE_DIM] * cone.step[1:CONE_DIM]
     dx = cone.step[0]
-    prev = cone.friction[1:CONE_DIM] * (rows_jaref[1:CONE_DIM] - cone.step[1:CONE_DIM])
-    S = prev.norm()
+    y_prev = cone.friction[1:CONE_DIM] * (rows_jaref[1:CONE_DIM] - cone.step[1:CONE_DIM])
+    S = y_prev.norm()
     if (qd.abs(dx) > 0.0 or dy.norm_sqr() > 0.0) and S > 0.0 and ratio < 1.0:
-        # The norm remainder |y + dy| - T - u.dy is bounded by kappa |b| over the
-        # observed chord, where kappa = across / along. Split the product with d by
-        # Young's inequality, minimizing the trace added to the normal and tangent blocks.
-        along = (prev + S * tangent).norm()
+        # The norm remainder |y + dy| - T - u.dy is bounded by kappa |b| over the observed chord, where kappa = across /
+        # along. Split the product with d by Young's inequality, minimizing the trace added to the normal and tangent
+        # blocks.
+        along = (y_prev + S * tangent).norm()
         across = qd.sqrt(S / T) * dy.norm()
         tilt = qd.sqrt((CONE_DIM - 2.0) / (1.0 + gamma**2)) * across
         if gamma * tilt < along:
             share = tilt / along
             angle = gamma * share
-            # The positive part of the change past the polar boundary (ratio = 1)
-            # is at most fraction times the full change over this interval.
+            # The positive part of the change past the polar boundary (ratio = 1) is at most fraction times the full
+            # change over this interval.
             width = qd.max(ratio * S, qd.abs(mu_sq * (rows_jaref[0] - dx) + ratio * S))
             fraction = gs.qd_float(0.0)
             if width > (1.0 - ratio) * S:
@@ -2320,13 +2320,13 @@ def _func_tree_row_sqrt(
 ):
     """Return the block size, whether it contributes curvature and the factor W.
 
-    Each block contributes J^T W^T W J. A saturated frictionloss row exerts force but contributes
-    no curvature. A cone head accounts for its whole block, so its trailing rows return zero size.
+    Each block contributes J^T W^T W J. A saturated frictionloss row exerts force but contributes no curvature. A cone
+    head accounts for its whole block, so its trailing rows return zero size.
 
-    At a sliding convex contact the cost is D_n (T - x)^2 / (2 (1 + mu^2)), with normal residual x
-    and norm T of the friction-scaled tangent. Factor the outer product of the gap Jacobian and the
-    tangential curvature separately. See _func_cone_slip_metric for the bound used under compression.
-    MuJoCo compatibility keeps the exact Hessian. Neither model changes the force or the cost.
+    At a sliding convex contact the cost is D_n (T - x)^2 / (2 (1 + mu^2)), with normal residual x and norm T of the
+    friction-scaled tangent. Factor the outer product of the gap Jacobian and the tangential curvature separately. See
+    _func_cone_slip_metric for the bound used under compression. MuJoCo compatibility keeps the exact Hessian. Neither
+    model changes the force or the cost.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
     n_rows = 0
@@ -2357,24 +2357,24 @@ def _func_tree_row_sqrt(
                     else:
                         friction = cone.friction[1:CONE_DIM]
                         tangent = friction * cone.jaref[1:CONE_DIM] / T
-                        normal = qd.sqrt(cone.efc_D[0] / (1.0 + cone.mu**2))
-                        # The first row differentiates the gap. In the tangent space the remaining
-                        # factor has eigenvalue a perpendicular to the slip u and b along it.
-                        W[0, 0] = normal
-                        W[0, 1:CONE_DIM] = -normal * friction * tangent
+                        weight_n = qd.sqrt(cone.efc_D[0] / (1.0 + cone.mu**2))
+                        # The first row differentiates the gap. In the tangent space the remaining factor has eigenvalue
+                        # a perpendicular to the slip u and b along it.
+                        W[0, 0] = weight_n
+                        W[0, 1:CONE_DIM] = -weight_n * friction * tangent
                         a = qd.sqrt((T - cone.jaref[0]) / T)
                         diff = a
                         if qd.static(not rigid_config.enable_mujoco_compatibility):
                             if cone.jaref[0] < 0.0:
                                 a_sq, normal_sq, gamma, delta = _func_cone_slip_metric(cone.jaref, T, tangent, cone)
                                 a = qd.sqrt(a_sq)
-                                q = qd.sqrt(normal_sq)
-                                W[1:CONE_DIM, 0] = normal * q * tangent
-                                diff = delta / (a + gamma * q)
+                                normal_sqrt = qd.sqrt(normal_sq)
+                                W[1:CONE_DIM, 0] = weight_n * normal_sqrt * tangent
+                                diff = delta / (a + gamma * normal_sqrt)
                         factor = -diff * tangent.outer_product(tangent)
                         for i in qd.static(range(CONE_DIM - 1)):
                             factor[i, i] = factor[i, i] + a
-                            W[i + 1, 1:CONE_DIM] = normal * friction * factor[i, :]
+                            W[i + 1, 1:CONE_DIM] = weight_n * friction * factor[i, :]
     return n_rows, has_curvature, W
 
 
@@ -2383,8 +2383,8 @@ def _func_append_tree_block(
     i_row: int,
     i_b: int,
     i_side_free: int,
-    weight: float,
     links_dof_idx: qd.types.vector(2, dtype=qd.i32),
+    weight: float,
     W: qd.template(),
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -2393,8 +2393,8 @@ def _func_append_tree_block(
 ):
     """Add the forces and diagonal blocks of one constraint to the tree factors.
 
-    On each side the other link stands still. A joint-only row acts directly on the joint diagonal.
-    W has one column per row of the block, padded to the largest block in the scene.
+    On each side the other link stands still. A joint-only row acts directly on the joint diagonal. W has one column per
+    row of the block, padded to the largest block in the scene.
     """
     CONE_DIM = qd.static(W.n)
     if links_dof_idx[0] >= 0 or links_dof_idx[1] >= 0:
@@ -2443,8 +2443,8 @@ def _func_apply_tree_block(
 ) -> float:
     """Apply one block of the Hessian to the search direction and return its energy.
 
-    An off-diagonal product reads the motion on one side and subtracts the reaction on the other. The full
-    product measures relative motion and sends forces only to the dofs still in the iterative solve.
+    An off-diagonal product reads the motion on one side and subtracts the reaction on the other. The full product
+    measures relative motion and sends forces only to the dofs still in the iterative solve.
     """
     CONE_DIM = qd.static(W.n)
     curvature = gs.qd_float(0.0)
@@ -2458,8 +2458,8 @@ def _func_apply_tree_block(
         i_d = links_dof_idx[i_side]
         if i_d >= 0 and (not is_cross_only or is_on_long == (i_side == i_side_long)):
             acc = rigid_info.dofs_link_acc[i_d, i_b]
-            # The linear parts of the two wrenches are opposites. Form their
-            # relative acceleration before projecting onto the row direction.
+            # The linear parts of the two wrenches are opposites. Form their relative acceleration before projecting
+            # onto the row direction.
             if qd.static(i_side == 0):
                 if not is_cross_only and links_dof_idx[1] >= 0:
                     first_linear_acc = acc[0:3]
@@ -2498,24 +2498,24 @@ def _func_apply_tree_block(
 def _func_add_translation_modes(
     i_d_start: int,
     i_b: int,
-    n_dofs: int,
     invweight: float,
     dyn_state: DynState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
+    n_dofs: int,
 ):
-    """Add the response to a common translation of the supports to the first reduced CG direction.
+    """Correct the first reduced conjugate gradient (CG) direction for a common translation of the supports.
 
-    The small tree's preconditioner P holds each contact fixed on the other side. This overestimates
-    the stiffness when both sides move together. Let Z be its response to a translation of all supports,
-    and G = I / invweight + Z^T diag(M) Z the mass of these three modes, approximating the other side's
-    mass by the reciprocal mean inverse weight of the contacting links. Add Z G^-1 Z^T to P^-1. This
-    positive correction changes the first direction alone, leaving both H and the residual test intact.
+    The small tree's preconditioner P holds each contact fixed on the other side. This overestimates the stiffness when
+    both sides move together. Let Z be its response to a translation of all supports, and G = I / invweight + Z^T
+    diag(M) Z the mass of these three modes, approximating the other side's mass by the reciprocal mean inverse weight
+    of the contacting links. Add Z G^-1 Z^T to P^-1. This positive correction changes the first direction alone, leaving
+    both H and the residual test intact.
 
-    With P = L^T D L, the linear part of the articulated force already gives the reduced response to
-    translating the contacts and the links. Subtract the link momentum in the reverse sweep to obtain
-    L Z in basis, then solve for Z in motion. Accumulate the square root of invweight G as the rows
-    become available. One spatial block bounds the number of dofs kept in registers.
+    With P = L^T D L, the linear part of the articulated force already gives the reduced response to translating the
+    contacts and the links. Subtract the link momentum in the reverse sweep to obtain L Z in basis, then solve for Z in
+    motion. Accumulate the square root of invweight G as the rows become available. One spatial block bounds the number
+    of dofs kept in registers.
     """
     basis = qd.Matrix.zero(gs.qd_float, 6, 3)
     support_metric = qd.Matrix.identity(gs.qd_float, 3)
@@ -2527,7 +2527,7 @@ def _func_add_translation_modes(
             i_d = i_d_start + i
             i_l = rigid_info.dofs_link_idx[i_d]
             force = rigid_info.dofs_aba_force[i_d, i_b]
-            pivot_b = rigid_info.dofs_aba_pivot[i_d, i_b]
+            pivot = rigid_info.dofs_aba_pivot[i_d, i_b]
             arm = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
             torque = force[3:6] + arm.cross(force[:3])
             response = qd.Vector.zero(gs.qd_float, 3)
@@ -2535,7 +2535,7 @@ def _func_add_translation_modes(
                 mass_vel = dyn_state.links.crb_mass[i_l, i_b] * dyn_state.dofs.cdof_vel[
                     i_d, i_b
                 ] - dyn_state.links.crb_pos[i_l, i_b].cross(dyn_state.dofs.cdof_ang[i_d, i_b])
-                response = (mass_vel - basis[i, :]) / pivot_b
+                response = (mass_vel - basis[i, :]) / pivot
             j_d = rigid_info.dofs_parent_idx[i_d]
             for j_ in range(i):
                 if j_d < 0:
@@ -2550,11 +2550,11 @@ def _func_add_translation_modes(
                     response = response + projection * motion[j, :]
                 j_d = rigid_info.dofs_parent_idx[j_d]
             if i_sweep == 0:
-                direction = force[:3] / pivot_b - response
+                direction = force[:3] / pivot - response
                 basis[i, :] = direction
-                moment_r = moment_r + (pivot_b * constraint_state.cg_grad_prev[i_d, i_b]) * direction
+                moment_r = moment_r + (pivot * constraint_state.cg_grad_prev[i_d, i_b]) * direction
             else:
-                row_z = basis[i, :] - response / pivot_b
+                row_z = basis[i, :] - response / pivot
                 motion[i, :] = row_z
                 scaling = qd.sqrt(invweight * rigid_info.mass_mat[i_d, i_d, i_b])
                 support_metric = gu.qd_append_rows_to_triangular(support_metric, qd.Matrix.rows([scaling * row_z]))
@@ -2568,9 +2568,9 @@ def _func_add_translation_modes(
         for j in qd.static(range(k + 1, 3)):
             y[k] = y[k] - support_metric[k, j] * y[j]
         y[k] = y[k] / support_metric[k, k]
-    for local in range(n_dofs):
-        i_d = i_d_start + local
-        constraint_state.cg_Mgrad_prev[i_d, i_b] = basis[local, :].dot(y)
+    for i_d_ in range(n_dofs):
+        i_d = i_d_start + i_d_
+        constraint_state.cg_Mgrad_prev[i_d, i_b] = basis[i_d_, :].dot(y)
     return y.dot(moment_r)
 
 
@@ -2587,13 +2587,13 @@ def func_solve_island_trees(
 ):
     """Compute one island's Newton direction, factoring the system along its kinematic trees.
 
-    Solve H @ Mgrad = grad for the search direction. The curvature H includes tangent upper
-    bounds of the friction terms (see _func_tree_row_sqrt and _func_disc_middle).
+    Solve H @ Mgrad = grad for the search direction. The curvature H includes tangent upper bounds of the friction terms
+    (see _func_tree_row_sqrt and _func_disc_middle).
 
     Without the coupling of the links that a row acts on, this Hessian has the structure of the mass matrix, so the
     articulated-body algorithm (ABA) factors it as well. This factor solves the system by itself where no active row
-    couples anything. Otherwise it preconditions conjugate gradient on H, which stops when the preconditioned
-    residual norm falls to pcg_tolerance times its initial value or after n_dofs iterations.
+    couples anything. Otherwise it preconditions conjugate gradient on H, which stops when the preconditioned residual
+    norm falls to pcg_tolerance times its initial value or after n_dofs iterations.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
     i_t_start = island_state.tree_slices.start[i_island, i_b]
@@ -2606,8 +2606,8 @@ def func_solve_island_trees(
     i_row_end = i_row_start + n_rows
     i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
 
-    # Try eliminating the largest tree from the iterative solve. A chain can also fold the physical
-    # gradient during elimination, as a second force carried in registers along consecutive edges.
+    # Try eliminating the largest tree from the iterative solve. A chain can also fold the physical gradient during
+    # elimination, as a second force carried in registers along consecutive edges.
     i_t_long = -1
     i_d_long_start = -1
     i_d_long_end = -1
@@ -2619,59 +2619,63 @@ def func_solve_island_trees(
             i_d_long_start = rigid_info.trees_dof_start[i_t]
             i_d_long_end = i_d_long_start + n_dofs_tree
     i_t_chain = i_t_long
-    i_explicit_start = i_d_long_end
-    i_explicit_end = i_d_long_start
+    i_d_explicit_start = i_d_long_end
+    i_d_explicit_end = i_d_long_start
     if i_t_long >= 0:
         for i_d in range(i_d_long_start + 1, i_d_long_end):
-            # A nonconsecutive child writes its articulated contribution into the parent factor.
-            i_parent = rigid_info.dofs_parent_idx[i_d]
-            if i_parent != i_d - 1:
+            # A nonconsecutive child writes its articulated contribution into the parent factor
+            i_d_parent = rigid_info.dofs_parent_idx[i_d]
+            if i_d_parent != i_d - 1:
                 i_t_chain = -1
-                i_explicit_start = qd.min(i_explicit_start, i_parent)
-                i_explicit_end = qd.max(i_explicit_end, i_d + 1)
+                i_d_explicit_start = qd.min(i_d_explicit_start, i_d_parent)
+                i_d_explicit_end = qd.max(i_d_explicit_end, i_d + 1)
 
-    if n_trees == 1:
-        i_t_long = -1
     max_ratio = gs.qd_float(1.0)
     rz_first = gs.qd_float(0.0)
-    i_cross_start = n_rows
-    i_cross_end = 0
+    i_row_cross_start = n_rows
+    i_row_cross_end = 0
     is_coupled = False
-    # Cone rows are consecutive in the island list. Mixed lists also visit the scalar rows.
+    # Cone rows are consecutive in the island list. Mixed lists also visit the scalar rows
     row_stride = 1
     if qd.static(rigid_config.enable_elliptic_friction):
         if nef == 0 and ncone == constraint_state.n_rows[i_b]:
             row_stride = CONE_DIM
-    i_cut = i_d_long_end
+    i_pass_start = -1
+    if n_trees == 1:
+        i_t_long = -1
+    elif qd.static(rigid_config.use_convex_tree_cone):
+        # The reduced preconditioner scales cross-tree rows during assembly. Check first whether an active row prevents
+        # exact elimination of the largest tree, even if it comes after the rows that would be scaled.
+        i_pass_start = -2
+    i_d_cut = i_d_long_end
     acc_cut = qd.Vector.zero(gs.qd_float, 6)
     rz_init = gs.qd_float(0.0)
 
-    # Let A be the block of the largest tree, B the rest, and C the coupling from B to A.
-    # Eliminate A once for its gradient and pass the reaction to B. Each subsequent direction p
-    # on B lifts to (-A^-1 C p, p). Its full energy equals p^T (B - C^T A^-1 C) p. Evaluate it as
-    # a sum of squares since the two terms can nearly cancel. The residual on A vanishes, but
-    # the relative tolerance still uses the norm of the original gradient on both blocks.
+    # Let A be the block of the largest tree, B the rest, and C the coupling from B to A. Eliminate A once for its
+    # gradient and pass the reaction to B. Each subsequent direction p on B lifts to (-A^-1 C p, p). Its full energy
+    # equals p^T (B - C^T A^-1 C) p. Evaluate it as a sum of squares since the two terms can nearly cancel. The residual
+    # on A vanishes, but the relative tolerance still uses the norm of the original gradient on both blocks.
     relative_tol_sq = rigid_info.pcg_tolerance[None] ** 2
     is_condensed = False
-    recompute = False
+    is_recomputing = False
     is_refining = False
     step_norm = gs.qd_float(0.0)
     drift = gs.qd_float(0.0)
     n_iters = 0
-    dimension = n_dofs
+    n_dofs_solve = n_dofs
     rz_prev = gs.qd_float(0.0)
     p_dot_Hp = gs.qd_float(0.0)
     alpha = gs.qd_float(0.0)
-    # A reduced tree fitting one spatial block can keep the three translation modes in registers.
+    # A reduced tree fitting one spatial block can keep the three translation modes in registers
     is_compact = False
     if qd.static(rigid_config.use_convex_tree_cone):
         is_compact = n_trees == 2 and n_dofs - (i_d_long_end - i_d_long_start) <= 6
-    i_small_start = -1
+    i_d_small_start = -1
     support_w = gs.qd_float(0.0)
-    support_count = 0
-    # Pass -1 assembles the factors. Subsequent passes apply them, alternating the two
-    # blocks of a reduced solve or visiting all trees together for a full solve.
-    for i_pass in range(-1, 2 * n_dofs + 2):
+    n_supports = 0
+    # Pass -1 assembles the factors. Subsequent passes apply them, alternating the two blocks of a reduced solve or
+    # visiting all trees together for a full solve.
+    for i_pass in range(i_pass_start, 2 * n_dofs + 2):
         if not is_condensed and n_iters >= n_dofs:
             break
         is_on_long = is_condensed and i_pass % 2 == 0
@@ -2679,22 +2683,22 @@ def func_solve_island_trees(
         is_lift = is_on_long and not is_initial
         if i_pass >= 0:
             sweep = qd.Struct(
-                i_explicit_start=i_explicit_start,
-                i_explicit_end=i_explicit_end,
-                i_cut=i_cut,
+                i_d_explicit_start=i_d_explicit_start,
+                i_d_explicit_end=i_d_explicit_end,
+                i_d_cut=i_d_cut,
                 alpha=alpha,
                 beta=gs.qd_float(0.0),
                 is_condensed=is_condensed,
-                recompute=recompute,
-                use_solution=False,
+                is_recomputing=is_recomputing,
+                is_expanding_solution=False,
                 acc_error=qd.Vector.zero(gs.qd_float, 6),
                 p_dot_p=gs.qd_float(0.0),
                 r_dot_p=gs.qd_float(0.0),
                 is_coupled=is_coupled and not is_initial,
                 is_on_long=is_on_long,
-                has_direction=n_iters > 0 and not recompute,
+                has_direction=n_iters > 0 and not is_recomputing,
             )
-            recompute = False
+            is_recomputing = False
             rz = rz_first
             if i_pass > 0:
                 rz = gs.qd_float(0.0)
@@ -2714,9 +2718,9 @@ def func_solve_island_trees(
             if not is_on_long:
                 r_dot_Hp = gs.qd_float(0.0)
                 if sweep.has_direction and is_condensed:
-                    # In exact arithmetic a line minimization leaves r orthogonal to p. A stiff
-                    # contact can spoil this identity in the lift. Project in the pivot metric
-                    # and use Hestenes-Stiefel to make the next direction conjugate to p.
+                    # In exact arithmetic a line minimization leaves r orthogonal to p. A stiff contact can spoil this
+                    # identity in the lift. Project in the pivot metric and use Hestenes-Stiefel to make the next
+                    # direction conjugate to p.
                     shift = sweep.r_dot_p / sweep.p_dot_p
                     p_norm = qd.sqrt(sweep.p_dot_p)
                     step_norm = step_norm + alpha * p_norm
@@ -2725,8 +2729,8 @@ def func_solve_island_trees(
                     for i_t_ in range(n_trees):
                         i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
                         if i_t != i_t_long:
-                            i_d_start_tree = rigid_info.trees_dof_start[i_t]
-                            for i_d in range(i_d_start_tree, i_d_start_tree + rigid_info.trees_n_dofs[i_t]):
+                            i_d_tree_start = rigid_info.trees_dof_start[i_t]
+                            for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
                                 r = (
                                     constraint_state.cg_grad_prev[i_d, i_b]
                                     - shift * constraint_state.cg_Mgrad_prev[i_d, i_b]
@@ -2735,51 +2739,49 @@ def func_solve_island_trees(
                                 dr = rigid_info.dofs_aba_pivot[i_d, i_b] * r
                                 rz = rz + dr * r
                                 r_dot_Hp = r_dot_Hp + dr * constraint_state.mv[i_d, i_b]
-                if is_coupled and (rz <= relative_tol_sq * rz_init or n_iters >= dimension):
-                    if is_condensed and i_cut < i_d_long_end:
-                        # The reverse sweeps of the lifts left the original reduced gradient past the cut intact.
+                if is_coupled and (rz <= relative_tol_sq * rz_init or n_iters >= n_dofs_solve):
+                    if is_condensed and i_d_cut < i_d_long_end:
+                        # The reverse sweeps of the lifts left the original reduced gradient past the cut intact
                         acc = acc_cut
-                        for i_d in range(i_cut + 1, i_d_long_end):
+                        for i_d in range(i_d_cut + 1, i_d_long_end):
                             p = constraint_state.cg_grad_prev[i_d, i_b]
                             x, acc = func_expand_dof(i_d, i_b, p, acc, dyn_state, rigid_info)
                             constraint_state.Mgrad[i_d, i_b] = x
-                    # Undo the projections in the stopping test by adding the norms of the
-                    # removed components. Check the full residual if the remaining margin
-                    # squared cannot be resolved at the scale of ||g - H x||². In the
-                    # original block norm P, H <= 2 P and ||A^-1 C p||_A <= ||p||_P by
-                    # Cauchy-Schwarz on the coupling rows. Each lift thus has length at
-                    # most sqrt(2) ||p||_P. Allow sqrt(max_ratio) for each change of
-                    # metric, both for the step lengths and for the Hessian product.
+                    # Undo the projections in the stopping test by adding the norms of the removed components. Check the
+                    # full residual if the remaining margin squared cannot be resolved at the scale of ||g - H x||^2. In
+                    # the original block norm P, H <= 2 P and ||A^-1 C p||_A <= ||p||_P by Cauchy-Schwarz on the
+                    # coupling rows. Each lift thus has length at most sqrt(2) ||p||_P. Allow sqrt(max_ratio) for each
+                    # change of metric, both for the step lengths and for the Hessian product.
                     motion = qd.sqrt(rz_init) + qd.sqrt(2.0 * max_ratio) * step_norm
                     scale = qd.sqrt(rz_first) + 2.0 * qd.sqrt(max_ratio) * motion
                     margin = qd.sqrt(relative_tol_sq * rz_init) - qd.sqrt(rz) - drift
                     defect = scale * qd.sqrt(rigid_info.EPS[None])
-                    must_verify = is_condensed and (margin <= defect or n_iters >= dimension)
-                    # Verify by applying H to the accumulated solution. If a correction
-                    # is needed, restart full PCG on that residual and check each apparent
-                    # convergence again. All passes share the original iteration budget.
-                    if must_verify or (is_refining and not sweep.recompute):
+                    is_verification_needed = is_condensed and (margin <= defect or n_iters >= n_dofs_solve)
+                    # Verify by applying H to the accumulated solution. If a correction is needed, restart full PCG on
+                    # that residual and check each apparent convergence again. All passes share the original iteration
+                    # budget.
+                    if is_verification_needed or (is_refining and not sweep.is_recomputing):
                         is_refining = True
-                        dimension = n_dofs
+                        n_dofs_solve = n_dofs
                         is_condensed = False
-                        recompute = True
-                        sweep.use_solution = True
+                        is_recomputing = True
+                        sweep.is_expanding_solution = True
                     else:
                         break
-                # A restart discards the previous direction. The first condensed direction
-                # can instead start from the common translation of both supports.
-                if sweep.has_direction and not sweep.use_solution:
+                # A restart discards the previous direction. The first condensed direction can instead start from the
+                # common translation of both supports.
+                if sweep.has_direction and not sweep.is_expanding_solution:
                     sweep.beta = -r_dot_Hp / p_dot_Hp if is_condensed else rz / rz_prev
                 if qd.static(rigid_config.use_convex_tree_cone):
-                    if is_compact and is_condensed and i_pass == 1 and support_count > 0:
+                    if is_compact and is_condensed and i_pass == 1 and n_supports > 0:
                         rz = rz + _func_add_translation_modes(
-                            i_small_start,
+                            i_d_small_start,
                             i_b,
-                            dimension,
-                            invweight=support_w / support_count,
+                            invweight=support_w / n_supports,
                             dyn_state=dyn_state,
                             constraint_state=constraint_state,
                             rigid_info=rigid_info,
+                            n_dofs=n_dofs_solve,
                         )
                         sweep.beta = 1.0
                         sweep.has_direction = True
@@ -2800,66 +2802,68 @@ def func_solve_island_trees(
                         rigid_config,
                         sweep,
                     )
-            if is_initial and i_cut < i_d_long_end:
-                acc_cut = rigid_info.dofs_link_acc[i_cut, i_b]
+            if is_initial and i_d_cut < i_d_long_end:
+                acc_cut = rigid_info.dofs_link_acc[i_d_cut, i_b]
             if not is_coupled:
                 break
 
         is_cross_only = is_condensed and not is_lift
-        start = i_cross_start if is_cross_only else 0
-        end = i_cross_end if is_cross_only else n_rows
-        for i_block in range((end - start) // row_stride):
-            i_row_ = start + i_block * row_stride
+        i_row_lo = i_row_cross_start if is_cross_only else 0
+        i_row_hi = i_row_cross_end if is_cross_only else n_rows
+        for i_block in range((i_row_hi - i_row_lo) // row_stride):
+            i_row_ = i_row_lo + i_block * row_stride
             i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
             links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
             is_first_long = i_d_long_start <= links_dof_idx[0] and links_dof_idx[0] < i_d_long_end
             is_second_long = i_d_long_start <= links_dof_idx[1] and links_dof_idx[1] < i_d_long_end
             i_side_long = 0 if is_first_long else (1 if is_second_long else -1)
             is_fixed = qd.min(links_dof_idx[0], links_dof_idx[1]) < 0
-            is_skipped = is_cross_only and (is_fixed or i_side_long < 0)
+            # Only a self-contact in the largest tree or a joint-only coupling can rule out condensation
+            is_internal = (is_first_long and is_second_long) or qd.max(links_dof_idx[0], links_dof_idx[1]) < 0
+            is_skipped = (i_pass == -2 and not is_internal) or (is_cross_only and (is_fixed or i_side_long < 0))
             if is_lift and is_fixed and i_side_long >= 0:
-                # The local factor already includes fixed contacts outside the explicit interval.
+                # The local factor already includes fixed contacts outside the explicit interval
                 i_d = qd.max(links_dof_idx[0], links_dof_idx[1])
-                is_skipped = i_d < i_explicit_start or i_d >= i_explicit_end
+                is_skipped = i_d < i_d_explicit_start or i_d >= i_d_explicit_end
             if not is_skipped:
                 n_rows_block, has_curvature, W = _func_tree_row_sqrt(
                     i_row, i_b, nef, ncone, constraint_state, rigid_config
                 )
+                if i_pass < 0 and has_curvature and func_is_coupled_row(i_row, i_b, links_dof_idx, constraint_state):
+                    is_coupled = True
+                    if is_internal:
+                        i_t_long = -1
+                        if i_pass == -2:
+                            break
+                    elif i_t_long >= 0 and i_side_long >= 0:
+                        i_d = links_dof_idx[i_side_long]
+                        i_d_explicit_start = qd.min(i_d_explicit_start, i_d)
+                        i_d_explicit_end = qd.max(i_d_explicit_end, i_d + 1)
+                        i_row_cross_start = qd.min(i_row_cross_start, i_row_)
+                        i_row_cross_end = i_row_ + row_stride
                 if i_pass == -1 and n_rows_block > 0:
-                    if has_curvature and func_is_coupled_row(i_row, i_b, links_dof_idx, constraint_state):
-                        is_coupled = True
-                        if i_t_long >= 0:
-                            # A row coupling two dofs within A, or a joint-only coupling, defeats the
-                            # exact diagonal factor needed for the reduction. Use full PCG on this island.
-                            if (is_first_long and is_second_long) or is_fixed:
-                                i_t_long = -1
-                            elif i_side_long >= 0:
-                                i_d = links_dof_idx[0] if is_first_long else links_dof_idx[1]
-                                i_explicit_start = qd.min(i_explicit_start, i_d)
-                                i_explicit_end = qd.max(i_explicit_end, i_d + 1)
-                                i_cross_start = qd.min(i_cross_start, i_row_)
-                                i_cross_end = i_row_ + row_stride
                     i_side_free = -1
                     weight = gs.qd_float(1.0)
                     if qd.static(rigid_config.use_convex_tree_cone):
                         if (
-                            not is_fixed
-                            and is_first_long != is_second_long
+                            i_t_long >= 0
+                            and not is_fixed
+                            and i_side_long >= 0
                             and i_row >= nef
                             and i_row < ncone
                             and has_curvature
                         ):
                             i_side_free = 1 - i_side_long
-                            i_d = links_dof_idx[0] if is_first_long else links_dof_idx[1]
+                            i_d = links_dof_idx[i_side_long]
                             i_l = rigid_info.dofs_link_idx[i_d]
                             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                            # In the preconditioner on B alone, take the geometric mean of the normal
-                            # stiffness D with fixed support and D / (1 + w D) for free support of
-                            # inverse weight w. This minimizes the larger multiplicative error.
+                            # In the preconditioner on B alone, take the geometric mean of the normal stiffness D with
+                            # fixed support and D / (1 + w D) for free support of inverse weight w. This minimizes the
+                            # larger multiplicative error.
                             invweight = dyn_info.links.invweight[I_l][0]
                             if is_compact:
                                 support_w = support_w + invweight
-                                support_count = support_count + 1
+                                n_supports = n_supports + 1
                             ratio = qd.sqrt(1.0 + invweight * constraint_state.efc_D[i_row, i_b])
                             weight = qd.rsqrt(ratio)
                             max_ratio = qd.max(max_ratio, ratio)
@@ -2867,15 +2871,15 @@ def func_solve_island_trees(
                         i_row,
                         i_b,
                         i_side_free,
-                        weight,
                         links_dof_idx,
+                        weight,
                         W,
                         constraint_state,
                         rigid_info,
                         n_rows_block,
                         has_curvature,
                     )
-                elif has_curvature:
+                elif i_pass >= 0 and has_curvature:
                     p_dot_Hp = p_dot_Hp + _func_apply_tree_block(
                         i_row,
                         i_b,
@@ -2892,18 +2896,19 @@ def func_solve_island_trees(
         if i_pass == -1:
             func_fold_island_force(i_island, i_b, constraint_state.grad, dyn_state, island_state, rigid_info, i_t_chain)
 
-            # With only cones, no joint row needs a dof past the last cross-tree contact and
-            # branch. Save the articulated inertia at the next link to account for the whole tail
-            # in each lift. Its dofs need only one forward sweep after convergence.
-            if i_t_long >= 0 and i_cross_end > 0 and row_stride > 1:
-                for i_d in range(i_explicit_end, i_d_long_end):
+            # With only cones, no joint row needs a dof past the last cross-tree contact and branch. Save the
+            # articulated inertia at the next link to account for the whole tail in each lift. Its dofs need only one
+            # forward sweep after convergence.
+            is_condensed = i_t_long >= 0 and i_row_cross_end > 0
+            if is_condensed and row_stride > 1:
+                for i_d in range(i_d_explicit_end, i_d_long_end):
                     if func_has_link_inertia(i_d, rigid_info):
-                        i_cut = i_d
+                        i_d_cut = i_d
                         break
             balance_sq = gs.qd_float(0.0)
             for i_t_ in range(n_trees):
                 i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
-                i_d_save = i_cut if i_t == i_t_long and i_cut < i_d_long_end else -1
+                i_d_save = i_d_cut if i_t == i_t_long and i_d_cut < i_d_long_end else -1
                 rz_tree, balance_sq_tree = func_eliminate_tree(
                     i_t,
                     i_b,
@@ -2919,28 +2924,27 @@ def func_solve_island_trees(
                 )
                 balance_sq = balance_sq + balance_sq_tree
                 rz_first = rz_first + rz_tree
-                if rigid_info.trees_dof_start[i_t] != i_d_long_start:
-                    # P / max_ratio <= P_scaled <= P. Use a lower bound for the initial
-                    # squared norm in P^-1 and the P_scaled^-1 norm for the remaining residual.
-                    i_small_start = rigid_info.trees_dof_start[i_t]
+                if is_condensed and i_t != i_t_long:
+                    # P / max_ratio <= P_scaled <= P. Use a lower bound for the initial squared norm in P^-1 and the
+                    # P_scaled^-1 norm for the remaining residual.
+                    i_d_small_start = rigid_info.trees_dof_start[i_t]
                     rz_tree = rz_tree / max_ratio
                 rz_init = rz_init + rz_tree
-            is_condensed = i_t_long >= 0 and i_cross_end > 0
             if is_condensed:
-                # The reduced system has at most this many conjugate directions.
-                # If they are exhausted, spend the remaining iterations on the full residual.
-                dimension = n_dofs - (i_d_long_end - i_d_long_start)
+                # The reduced system has at most this many conjugate directions. If they are exhausted, spend the
+                # remaining iterations on the full residual.
+                n_dofs_solve = n_dofs - (i_d_long_end - i_d_long_start)
             if qd.static(rigid_config.enable_elliptic_friction and not rigid_config.enable_mujoco_compatibility):
-                use_forcing = not is_condensed
+                is_forcing_enabled = not is_condensed
                 if qd.static(rigid_config.enable_signorini_contact):
-                    use_forcing = True
-                if use_forcing and is_coupled and balance_sq > 0.0:
-                    # Inexact Newton forcing for full PCG and the Signorini fixed point.
-                    # As the force balance closes, eta = sqrt(||g|| / scale) makes the
-                    # linear solve error of order ||g||^(3/2), without a dimensional cutoff.
+                    is_forcing_enabled = True
+                if is_forcing_enabled and is_coupled and balance_sq > 0.0:
+                    # Inexact Newton forcing for full PCG and the Signorini fixed point. As the force balance closes,
+                    # eta = sqrt(||g|| / scale) makes the linear solve error of order ||g||^(3/2), without a dimensional
+                    # cutoff.
                     fraction = rz_init / balance_sq
                     relative_tol_sq = qd.min(relative_tol_sq, qd.sqrt(fraction))
-        elif not is_cross_only and not recompute:
+        elif i_pass >= 0 and not is_cross_only and not is_recomputing:
             n_iters = n_iters + 1
             alpha = rz_prev / p_dot_Hp
             for i_t_ in range(n_trees):
@@ -2948,12 +2952,12 @@ def func_solve_island_trees(
                 i_d_tree = rigid_info.trees_dof_start[i_t]
                 i_d_end = i_d_tree + rigid_info.trees_n_dofs[i_t]
                 if is_lift and i_t == i_t_long:
-                    i_d_end = qd.min(i_d_end, i_cut + 1)
+                    i_d_end = qd.min(i_d_end, i_d_cut + 1)
                 for i_d in range(i_d_tree, i_d_end):
                     step = alpha * constraint_state.search[i_d, i_b]
                     constraint_state.Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b] + step
-            if is_lift and i_cut < i_d_long_end:
-                acc_cut = acc_cut + alpha * rigid_info.dofs_link_acc[i_cut, i_b]
+            if is_lift and i_d_cut < i_d_long_end:
+                acc_cut = acc_cut + alpha * rigid_info.dofs_link_acc[i_d_cut, i_b]
 
 
 @qd.func
@@ -3109,12 +3113,11 @@ def func_update_gradient_per_island(
 ):
     """Compute the gradient M @ qacc - qf_smooth - J^T @ efc_force of one island along its kinematic trees.
 
-    On a tree island this starts the Hessian factor with the link inertias and joint diagonals.
-    The row assembly and reverse pass of func_solve_island_trees finish the gradient. A dense island
-    needs the whole gradient here.
+    On a tree island this starts the Hessian factor with the link inertias and joint diagonals. The row assembly and
+    reverse pass of func_solve_island_trees finish the gradient. A dense island needs the whole gradient here.
     """
-    # The accepted step already updated the contact forces. A stalled line search
-    # terminates without using either the new gradient or the next Newton direction.
+    # The accepted step already updated the contact forces. A stalled line search terminates without using either the
+    # new gradient or the next Newton direction.
     is_stalled = False
     is_tree = True
     if qd.static(rigid_config.coupled_dense_dofs_max > 0):
@@ -3127,8 +3130,8 @@ def func_update_gradient_per_island(
     if is_stalled:
         constraint_state.island.is_improved[i_island, i_b] = False
     else:
-        # A sum over a subtree can lose the contribution of its lightest links in fp32.
-        # Form the products with M and J from the motion and force of each link.
+        # A sum over a subtree can lose the contribution of its lightest links in fp32. Form the products with M and J
+        # from the motion and force of each link.
         func_update_island_acc(i_island, i_b, constraint_state.qacc, dyn_state, island_state, rigid_info)
         has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
         i_t_start = island_state.tree_slices.start[i_island, i_b]
@@ -5645,14 +5648,14 @@ def _friction_blocks(rigid_config):
 def _func_cone_zone(rows_jaref, cone: qd.template(), rigid_config: qd.template()):
     """Classify one elliptic contact from its per-row residuals rows_jaref, for the resolution in force.
 
-    Returns (zone, N, T). Under 'convex' these are MuJoCo's three cone zones - 0 = top (dual-cone interior, inactive),
-    1 = bottom (polar cone, plain quadratic), 2 = middle (cone boundary) - with N and T the rescaled normal/tangential
+    Returns (zone, N, T). Under 'convex' these are MuJoCo's three cone zones - 0 = top (dual-cone interior, inactive), 1
+    = bottom (polar cone, plain quadratic), 2 = middle (cone boundary) - with N and T the rescaled normal/tangential
     magnitudes the middle-zone force/cost/Hessian reuses.
 
     Under 'signorini' a contact only ever separates (zone 0) or carries force (zone 2), since friction is bounded
     against the normal force rather than traded against it: N carries the normal force scaling every friction disc,
-    fixed at the current iterate in the tree solve and otherwise given by func_relatch_cone. T is unused as
-    each disc has its own tangential magnitude. A sticking disc is quadratic within zone 2.
+    fixed at the current iterate in the tree solve and otherwise given by func_relatch_cone. T is unused as each disc
+    has its own tangential magnitude. A sticking disc is quadratic within zone 2.
 
     cone is the struct returned by _func_cone_head_load; cone.latch is read under 'signorini'.
     """
@@ -5676,8 +5679,8 @@ def _func_cone_zone(rows_jaref, cone: qd.template(), rigid_config: qd.template()
                 T_sq = T_sq + T_i**2
             T = qd.sqrt(T_sq)
             # A residual on the polar boundary leaves the sign of mu * N + T to rounding, and the two zones supply
-            # different curvature models, so two rigidly rotated copies of one scene take different search directions from
-            # the same iterate. The dense solver assigns this band to the coupled zone. The tree model already
+            # different curvature models, so two rigidly rotated copies of one scene take different search directions
+            # from the same iterate. The dense solver assigns this band to the coupled zone. The tree model already
             # matches the sticking curvature at the boundary. Like MuJoCo it uses the sign directly.
             POLAR_TIE_RATIO = qd.static(1e-3)
             polar_tie_tol = gs.qd_float(0.0)
@@ -5696,10 +5699,10 @@ def _func_cone_head_load(i_row: int, i_b: int, constraint_state: ConstraintState
 
     Returns a struct (efc_D, friction, mu, jaref, latch, step) containing the per-row impedances and friction
     coefficients (sliding on the head and tangent slots, torsion and rolling on their own, see efc_frictionloss in
-    constraint/data.py), the regularized master coefficient mu = friction / sqrt(impratio) (computed as
-    friction * sqrt(efc_D[0] / efc_D[1]) since the friction rows are impratio times stiffer), the per-row residuals,
-    and under 'signorini' the contact's latch, the normal force scaling its friction discs (see cone_latch in
-    constraint/data.py). The step in residual coordinates supplies the radius for _func_cone_slip_metric.
+    constraint/data.py), the regularized master coefficient mu = friction / sqrt(impratio) (computed as friction *
+    sqrt(efc_D[0] / efc_D[1]) since the friction rows are impratio times stiffer), the per-row residuals, and under
+    'signorini' the contact's latch, the normal force scaling its friction discs (see cone_latch in constraint/data.py).
+    The step in residual coordinates supplies the radius for _func_cone_slip_metric.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     rows_efc_D = qd.Vector.zero(gs.qd_float, CONE_DIM)
@@ -5717,8 +5720,8 @@ def _func_cone_head_load(i_row: int, i_b: int, constraint_state: ConstraintState
     mu = friction * qd.sqrt(rows_efc_D[0] / rows_efc_D[1])
     latch = gs.qd_float(0.0)
     if qd.static(rigid_config.enable_tree_hessian and rigid_config.enable_signorini_contact):
-        # The friction radius stays fixed during a search. At each new iterate it must
-        # correspond to the same pressure as the normal force, even on the last iteration.
+        # The friction radius stays fixed during a search. At each new iterate it must correspond to the same pressure
+        # as the normal force, even on the last iteration.
         latch = qd.max(-rows_efc_D[0] * rows_jaref[0], 0.0)
     elif qd.static(rigid_config.use_signorini_latch):
         nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
@@ -5763,21 +5766,20 @@ def _func_disc_middle(rows_jaref, cone: qd.template(), rigid_config: qd.template
     """Force, cost and packed symmetric local Hessian of one elliptic contact under the 'signorini' resolution.
 
     The normal row is a plain unilateral quadratic, active on its own residual. Each friction block (see
-    _friction_blocks) is the Huber of the disc of radius coefficient * cone.latch, the pressure at the start of the
-    line search (see _func_cone_head_load). Its quadratic and conical branches agree in value and slope
-    at saturation. Holding the radius fixed keeps tangential demand from increasing the normal force
-    and makes the local Hessian block-diagonal.
+    _friction_blocks) is the Huber of the disc of radius coefficient * cone.latch, the pressure at the start of the line
+    search (see _func_cone_head_load). Its quadratic and conical branches agree in value and slope at saturation.
+    Holding the radius fixed keeps tangential demand from increasing the normal force and makes the local Hessian
+    block-diagonal.
 
-    Returns (rows_force, cost, cone_H), cone_H packed row-major upper-triangle (see _tri_idx). Both Huber branches
-    are positive semi-definite.
+    Returns (rows_force, cost, cone_H), cone_H packed row-major upper-triangle (see _tri_idx). Both Huber branches are
+    positive semi-definite.
 
-    With tree solves enabled, use the tightest tangent quadratic upper bound of a sliding disc, including
-    on islands factored densely. For slip t, radius r > 0 and impedance D, the cost is the minimum over
-    s >= r / D of (r / 2) (|t|^2 / s + s - r / D). Fixing s at its current minimizer gives the bound,
-    with curvature w = r / s in every direction. Reflecting t across any plane through the origin keeps
-    the cost, so for the displacement d any tangent upper bound must have d^T H d >= -2 w t^T d = w |d|^2.
-    The force is exact. The line search also accounts for changes in pressure along the ray
-    (see func_row_alpha_terms).
+    With tree solves enabled, use the tightest tangent quadratic upper bound of a sliding disc, including on islands
+    factored densely. For slip t, radius r > 0 and impedance D, the cost is the minimum over s >= r / D of (r / 2)
+    (|t|^2 / s + s - r / D). Fixing s at its current minimizer gives the bound, with curvature w = r / s in every
+    direction. Reflecting t across any plane through the origin keeps the cost, so for the displacement d any tangent
+    upper bound must have d^T H d >= -2 w t^T d = w |d|^2. The force is exact. The line search also accounts for changes
+    in pressure along the ray (see func_row_alpha_terms).
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     rows_force = qd.Vector.zero(gs.qd_float, CONE_DIM)
@@ -5808,8 +5810,8 @@ def _func_disc_middle(rows_jaref, cone: qd.template(), rigid_config: qd.template
                 T_hat_i = rows_jaref[i] / T
                 rows_force[i] = -radius * T_hat_i
                 if qd.static(rigid_config.enable_tree_hessian):
-                    # A small coupled island can switch to a dense factor within the tree solver.
-                    # Its direction uses the same fixed-radius bound as the tree factor.
+                    # A small coupled island can switch to a dense factor within the tree solver. Its direction uses the
+                    # same fixed-radius bound as the tree factor.
                     cone_H[qd.static(_tri_idx(i, i, CONE_DIM))] = curvature
                 else:
                     cone_H[qd.static(_tri_idx(i, i, CONE_DIM))] = curvature * (1.0 - T_hat_i**2)
@@ -5835,10 +5837,10 @@ def _func_cone_middle(rows_jaref, N: float, T: float, cone: qd.template(), rigid
 def _func_cone_middle_convex(rows_jaref, N: float, T: float, cone: qd.template(), rigid_config: qd.template()):
     """Middle-zone (cone-boundary) force, cost, and packed symmetric local Hessian for one elliptic contact.
 
-    Returns (rows_force, cost, cone_H): the per-row forces, the coupled cost, and the row-major upper-triangle
-    packing (see _tri_idx) of the analytic second-order-cone projection Hessian of MuJoCo's elliptic cone. Only
-    valid when the contact is in the middle zone (T > 0). In a tree solve, use the same fixed-normal
-    bound as _func_tree_row_sqrt, except in MuJoCo compatibility mode.
+    Returns (rows_force, cost, cone_H): the per-row forces, the coupled cost, and the row-major upper-triangle packing
+    (see _tri_idx) of the analytic second-order-cone projection Hessian of MuJoCo's elliptic cone. Only valid when the
+    contact is in the middle zone (T > 0). In a tree solve, use the same fixed-normal bound as _func_tree_row_sqrt,
+    except in MuJoCo compatibility mode.
     """
     CONE_DIM = qd.static(rows_jaref.n)
     # Normalize tangential residuals by T before squaring so every intermediate stays bounded in float32 even when T is
@@ -6049,38 +6051,38 @@ def _func_disc_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
 def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(), rigid_config: qd.template()):
     """The cost change of a cone and its two derivatives along the search direction.
 
-    The tree solve starts from the full gradient. Here it needs the remainder after subtracting
-    the linear term as well. Difference it before summation, even for one sliding contact.
+    The tree solve starts from the full gradient. Here it needs the remainder after subtracting the linear term as well.
+    Difference it before summation, even for one sliding contact.
     """
     if qd.static(rigid_config.enable_signorini_contact):
         return _func_disc_cost_diff_along_alpha(rows_jv, alpha, cone, rigid_config)
-    CENTERED = qd.static(rigid_config.use_convex_tree_cone)
+    is_centered = qd.static(rigid_config.use_convex_tree_cone)
     trial = cone.jaref + alpha * rows_jv
     zone0, N0, T0 = _func_cone_zone(cone.jaref, cone, rigid_config)
     zone, N, T = _func_cone_zone(trial, cone, rigid_config)
-    if qd.static(CENTERED):
-        # At the origin, classify both endpoints with the same rounding on a cone boundary.
+    if qd.static(is_centered):
+        # At the origin, classify both endpoints with the same rounding on a cone boundary
         if qd.abs(alpha) <= 0.0:
             zone, N, T = zone0, N0, T0
     cost = gs.qd_float(0.0)
     dcost = gs.qd_float(0.0)
     d2cost = gs.qd_float(0.0)
-    # The sticking Hessian is diagonal. Two sticking states give the difference exactly.
+    # The sticking Hessian is diagonal. Two sticking states give the difference exactly
     if zone == 1:
         d2cost = rows_jv.dot(cone.efc_D * rows_jv)
     if zone == 1 and zone0 == 1:
         dcost = d2cost * alpha
         cost = 0.5 * dcost * alpha
-        if qd.static(not CENTERED):
+        if qd.static(not is_centered):
             dcost0 = rows_jv.dot(cone.efc_D * cone.jaref)
             dcost = dcost + dcost0
             cost = cost + alpha * dcost0
     elif zone == 1 or zone0 == 1:
-        # The centered sliding formula below already includes transitions to and from sticking.
-        use_endpoint = True
-        if qd.static(CENTERED):
-            use_endpoint = zone == 0 or zone0 == 0
-        if use_endpoint:
+        # The centered sliding formula below already includes transitions to and from sticking
+        is_endpoint = True
+        if qd.static(is_centered):
+            is_endpoint = zone == 0 or zone0 == 0
+        if is_endpoint:
             if zone == 1:
                 force = cone.efc_D * trial
                 cost = 0.5 * force.dot(trial)
@@ -6090,45 +6092,44 @@ def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
                 cost0 = 0.5 * force0.dot(cone.jaref)
                 dcost0 = force0.dot(rows_jv)
                 cost = -cost0
-                if qd.static(CENTERED):
+                if qd.static(is_centered):
                     cost = cost - alpha * dcost0
                     dcost = -dcost0
     if zone == 2 or zone0 == 2:
         friction = cone.friction[1 : rows_jv.n]
         y0 = friction * cone.jaref[1 : rows_jv.n]
         y = friction * trial[1 : rows_jv.n]
-        v = friction * rows_jv[1 : rows_jv.n]
-        u = rows_jv[0]
-        d = cone.efc_D[0] / (1.0 + cone.mu**2)
+        jv_t = friction * rows_jv[1 : rows_jv.n]
+        jv_n = rows_jv[0]
+        weight = cone.efc_D[0] / (1.0 + cone.mu**2)
         gap0 = T0 - cone.jaref[0]
         gap = T - trial[0]
-        beta = v.dot(y0 + y) / (T0 + T)
+        beta = jv_t.dot(y0 + y) / (T0 + T)
         if zone == 2:
             unit = y / T
-            speed = v.dot(unit)
-            projected = v - speed * unit
-            d2cost = d * ((u - speed) ** 2 + (qd.sqrt(gap / T) * projected).norm_sqr())
-            if qd.static(not CENTERED):
-                dcost = d * gap * (speed - u)
+            speed = jv_t.dot(unit)
+            projected = jv_t - speed * unit
+            d2cost = weight * ((jv_n - speed) ** 2 + (qd.sqrt(gap / T) * projected).norm_sqr())
+            if qd.static(not is_centered):
+                dcost = weight * gap * (speed - jv_n)
                 if zone0 == 2:
-                    cost = 0.5 * d * alpha * (beta - u) * (gap0 + gap)
+                    cost = 0.5 * weight * alpha * (beta - jv_n) * (gap0 + gap)
                 else:
-                    cost = cost + 0.5 * d * gap**2
-        elif qd.static(not CENTERED):
-            cost = cost - 0.5 * d * gap0**2
-        if qd.static(CENTERED):
-            # In units of d/2 the cost is max(T-x, 0)^2 + min(T/mu + mu*x, 0)^2.
-            # Along the chord of the norm, beta = (T-T0)/alpha. For each square active over a
-            # fraction t of the chord, its integrated curvature has weight t. Integrating again
-            # gives t^2 on entry and 2t-t^2 on exit. This avoids differencing two large costs.
+                    cost = cost + 0.5 * weight * gap**2
+        elif qd.static(not is_centered):
+            cost = cost - 0.5 * weight * gap0**2
+        if qd.static(is_centered):
+            # In units of weight/2 the cost is max(T-x, 0)^2 + min(T/mu + mu*x, 0)^2. Along the chord of the norm, beta
+            # = (T-T0)/alpha. For each square active over a fraction t of the chord, its integrated curvature has weight
+            # t. Integrating again gives t^2 on entry and 2t-t^2 on exit. This avoids differencing two large costs.
             value = gs.qd_float(0.0)
             slope = gs.qd_float(0.0)
             for i in qd.static(range(2)):
                 start, end = gap0, gap
-                rate = beta - u
+                rate = beta - jv_n
                 if qd.static(i == 1):
                     start, end = -T0 - cone.mu * N0, -T - cone.mu * N
-                    rate = beta / cone.mu + cone.mu * u
+                    rate = beta / cone.mu + cone.mu * jv_n
                 if qd.max(start, end) > 0.0:
                     t = gs.qd_float(1.0)
                     if qd.min(start, end) < 0.0:
@@ -6137,20 +6138,20 @@ def _func_cone_cost_diff_along_alpha(rows_jv, alpha: float, cone: qd.template(),
                     value = value + active * (t if start <= 0.0 else 2.0 - t)
                     slope = slope + active
             if T0 > 0.0 and T > 0.0:
-                # The chord misses the rotation of the tangent. The norm remainder is
-                # T |unit - unit0|^2 / 2. Symmetrizing the remainder gives the derivative.
+                # The chord misses the rotation of the tangent. The norm remainder is T |unit - unit0|^2 / 2.
+                # Symmetrizing the remainder gives the derivative.
                 near = y0 / T0 if T0 <= T else y / T
-                # Scale before squaring. Reassociation of min(T0, T) * |v - beta * near|^2
-                # can otherwise underflow even when the ratio of the two norms is near one.
+                # Scale before squaring. Reassociation of min(T0, T) * |jv_t - beta * near|^2 can otherwise underflow
+                # even when the ratio of the two norms is near one.
                 scale = qd.sqrt(qd.min(T0, T) / qd.max(T0, T))
-                turn = (scale * (v - beta * near)).norm_sqr()
+                turn = (scale * (jv_t - beta * near)).norm_sqr()
                 stick = 1.0 + 1.0 / cone.mu**2
                 radial0 = stick if zone0 == 1 else (gap0 / T0 if zone0 == 2 else 0.0)
                 radial = stick if zone == 1 else (gap / T if zone == 2 else 0.0)
                 value = value + radial0 * turn
                 slope = slope + 0.5 * (radial0 + radial) * turn
-            cost = 0.5 * d * alpha**2 * value
-            dcost = d * alpha * slope
+            cost = 0.5 * weight * alpha**2 * value
+            dcost = weight * alpha * slope
     return cost, dcost, d2cost
 
 

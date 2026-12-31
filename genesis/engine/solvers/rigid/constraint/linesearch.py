@@ -156,14 +156,14 @@ def func_row_pt0_terms(
     if qd.static(rigid_config.enable_tree_hessian and rigid_config.enable_signorini_contact):
         CONE_DIM = qd.static(rigid_config.rows_per_contact)
         if nef <= i_row and i_row < ncone and (i_row - nef) % CONE_DIM == 0:
-            # At the fixed pressure, use the same tangent quadratic through the line search.
-            # Its first derivative is in the gradient. Its curvature is constant along this direction.
+            # At the fixed pressure, use the same tangent quadratic through the line search. Its first derivative is in
+            # the gradient. Its curvature is constant along this direction.
             cone = constraint_solver._func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
             if cone.latch > 0.0:
                 _, _, cone_H = constraint_solver._func_disc_middle(cone.jaref, cone, rigid_config)
                 for j in qd.static(range(1, CONE_DIM)):
-                    idx = qd.static(constraint_solver._tri_idx(j, j, CONE_DIM))
-                    terms.eq_quad = terms.eq_quad + 0.5 * cone_H[idx] * constraint_state.jv[i_row + j, i_b] ** 2
+                    i_tri = qd.static(constraint_solver._tri_idx(j, j, CONE_DIM))
+                    terms.eq_quad = terms.eq_quad + 0.5 * cone_H[i_tri] * constraint_state.jv[i_row + j, i_b] ** 2
                 terms.quad = terms.eq_quad
     terms_alpha, kinks_alpha = func_row_alpha_terms(
         i_row, i_b, 1, ne, nef, ncone, qd.Vector.zero(gs.qd_float, 3), constraint_state, rigid_config
@@ -193,14 +193,14 @@ def func_row_alpha_terms(
 ):
     """The (const, linear, quad) coefficient triple of one constraint row at each pending candidate step.
 
-    For convex tree cones the triple is centered at the candidate itself, so c0 and c1 hold the change
-    in cost and its derivative there. Other solvers center the quadratic at zero.
+    For convex tree cones the triple is centered at the candidate itself, so c0 and c1 hold the change in cost and its
+    derivative there. Other solvers center the quadratic at zero.
 
     The triples are taken at the first n_alphas candidates of alphas, in the shifted convention cost(alpha) - cost(0)
     (see ls_improvement in IslandSolve, constraint/data.py): an equality row contributes nothing (its terms sit in the
-    initialization sums), an elliptic cone contributes through its head row only. For a tree solve
-    of Signorini contacts the tangent bound stays quadratic throughout the search. Its curvature
-    enters the initialization sums and the normal is a plain unilateral row.
+    initialization sums), an elliptic cone contributes through its head row only. For a tree solve of Signorini contacts
+    the tangent bound stays quadratic throughout the search. Its curvature enters the initialization sums and the normal
+    is a plain unilateral row.
 
     Returns the struct (c0, c1, c2) of 3-vectors, zero past n_alphas, and the next regime change of the row beyond each
     candidate (see func_cone_head_kinks), infinite for every row that is no elliptic cone head under 'signorini', whose
@@ -238,7 +238,7 @@ def func_row_alpha_terms(
                 terms.c1[i] = coef_1_i
                 terms.c2[i] = coef_2_i
     is_unilateral = i_row >= ncone
-    # A centered cone accounts for its initial slope entirely through the gradient.
+    # A centered cone accounts for its initial slope entirely through the gradient
     is_centered_cone = False
     if qd.static(
         rigid_config.use_convex_tree_cone
@@ -261,8 +261,8 @@ def func_row_alpha_terms(
                         rows_jv, alpha_i, cone, rigid_config
                     )
                     if qd.static(rigid_config.use_convex_tree_cone):
-                        # Keep the actual value and slope. Reconstructing them from coefficients
-                        # at zero can erase a small decrease on entry into the stiff sticking zone.
+                        # Keep the actual value and slope. Reconstructing them from coefficients at zero can erase a
+                        # small decrease on entry into the stiff sticking zone.
                         terms.c0[i] = cost_diff
                         terms.c1[i] = dcost
                     else:
@@ -281,10 +281,10 @@ def func_row_alpha_terms(
         coef_2 = efc_D * (0.5 * jv**2)
         if qd.static(rigid_config.enable_tree_hessian and rigid_config.enable_signorini_contact):
             if is_centered_cone:
-                # The pressure p = D max(-x, 0) varies along the search. Projecting on a disc
-                # of radius mu p changes friction by at most mu |p - p0|. Add this bound times
-                # the speed of slip to the normal work rate |jv| |p - p0| after its initial
-                # slope has been included in the gradient. Both terms switch at the same x = 0.
+                # The pressure p = D max(-x, 0) varies along the search. Projecting on a disc of radius mu p changes
+                # friction by at most mu |p - p0|. Add this bound times the speed of slip to the normal work rate |jv|
+                # |p - p0| after its initial slope has been included in the gradient. Both terms switch at the same x =
+                # 0.
                 speed = qd.abs(jv)
                 cone = constraint_solver._func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
                 for j, width in qd.static(constraint_solver._friction_blocks(rigid_config)):
@@ -299,7 +299,7 @@ def func_row_alpha_terms(
                 terms.c2[i] = coef_2 * is_active
                 if is_centered_cone:
                     if is_active != is_active0:
-                        # Integrate the change of pressure on either side of alpha = -Jaref / jv.
+                        # Integrate the change of pressure on either side of alpha = -Jaref / jv
                         terms.c1[i] = coef_1
                         terms.c0[i] = 0.5 * coef_1 * (Jaref / jv)
                 else:
@@ -523,9 +523,9 @@ def func_ls_state_init(
         rigid_config.use_convex_tree_cone
         or (rigid_config.enable_tree_hessian and rigid_config.enable_signorini_contact)
     ):
-        # A small angle between the direction and the level set can make the norm-based
-        # tolerance larger than the starting slope. A rejected first trial would then
-        # certify zero as a minimizer. Also require a reduction of the directional derivative.
+        # A small angle between the direction and the level set can make the norm-based tolerance larger than the
+        # starting slope. A rejected first trial would then certify zero as a minimizer. Also require a reduction of the
+        # directional derivative.
         ls.gtol = qd.min(ls.gtol, qd.min(1.0, rigid_info.ls_tolerance[None]) * qd.abs(ls.pt0_dcost))
     pt0_d2cost = 2.0 * (sums_dofs.quad + sums_rows.quad)
     if pt0_d2cost <= 0.0:
@@ -536,19 +536,19 @@ def func_ls_state_init(
     ls.ls_result = 0
     ls.n_alphas = 1
     alpha_0 = qd.min(-ls.pt0_dcost / pt0_d2cost, kink0)
-    stop = search_norm < EPS
+    is_stopped = search_norm < EPS
     if qd.static(rigid_config.use_convex_tree_cone):
-        # A change of active set can cut a promising step short. Only test the measured decrease
-        # for a stall when both the model decrease and a lower bound on the current primal-dual
-        # gap g^T M^-1 g / 2 are small. The bound follows from lambda_max(M) <= trace(M).
+        # A change of active set can cut a promising step short. Only test the measured decrease for a stall when both
+        # the model decrease and a lower bound on the current primal-dual gap g^T M^-1 g / 2 are small. The bound
+        # follows from lambda_max(M) <= trace(M).
         tol_scaled = inertia * rigid_info.tolerance[None]
         gap_bound = 0.5 * sums_dofs.grad_sq / inertia
         if qd.max(gap_bound, -0.5 * ls.pt0_dcost) < tol_scaled:
             ls.stop_tol = tol_scaled
-            # Mass and equality curvature alone bound the decrease on the entire ray.
+            # Mass and equality curvature alone bound the decrease on the entire ray
             if ls.pt0_dcost**2 < 4.0 * ls.base_2 * tol_scaled:
-                stop = True
-    if stop:
+                is_stopped = True
+    if is_stopped:
         ls.phase = 3
         ls.ls_result = 1
         alpha_0 = 0.0
@@ -720,8 +720,8 @@ def func_ls_state_advance(
 
     if qd.static(rigid_config.use_convex_tree_cone):
         if not is_done and ls.phase == 2:
-            # One bracket endpoint often stays put. Spend its repeated evaluation on
-            # the secant root of the derivative. The midpoint still halves the bracket.
+            # One bracket endpoint often stays put. Spend its repeated evaluation on the secant root of the derivative.
+            # The midpoint still halves the bracket.
             left, right = ls.pt1, ls.pt2
             lo, hi = qd.min(left.alpha, right.alpha), qd.max(left.alpha, right.alpha)
             if (left.dcost < 0.0 < right.dcost) or (right.dcost < 0.0 < left.dcost):
@@ -738,8 +738,8 @@ def func_ls_state_advance(
             improvement = 0.0
         ls.phase = 3
         if qd.static(rigid_config.use_convex_tree_cone):
-            # A short step can enter a much stiffer region. Return the iterate whose
-            # gradient satisfied the test, before the step changes the contact forces.
+            # A short step can enter a much stiffer region. Return the iterate whose gradient satisfied the test, before
+            # the step changes the contact forces.
             if improvement > 0.0 and improvement < ls.stop_tol:
                 alpha_accepted = 0.0
                 improvement = 0.0
@@ -763,11 +763,10 @@ def func_exit_decision(
 ):
     """Convergence test of one island from its exit terms (see func_dof_exit_terms) and its last line search.
 
-    A flat gradient or stalled improvement stops a convex solve. An exact Newton model can
-    also stop on a small decrement. The upper bounds in a tree solve of elliptic contacts
-    can underestimate the available improvement, so use the accepted cost, model decrease and gradient there.
-    Signorini requires both a flat gradient and a small decrement. CG also returns the
-    Hager-Zhang conjugate coefficient.
+    A flat gradient or stalled improvement stops a convex solve. An exact Newton model can also stop on a small
+    decrement. The upper bounds in a tree solve of elliptic contacts can underestimate the available improvement, so use
+    the accepted cost, model decrease and gradient there. Signorini requires both a flat gradient and a small decrement.
+    Conjugate gradient (CG) also returns the Hager-Zhang conjugate coefficient.
     """
     tol_scaled = inertia * rigid_info.tolerance[None]
     descent = terms.descent
@@ -776,7 +775,7 @@ def func_exit_decision(
     if qd.static(rigid_config.enable_signorini_contact):
         is_improved = not (is_flat and 0.5 * descent <= tol_scaled)
     elif qd.static(rigid_config.use_convex_tree_cone):
-        # The line search itself checked for a stall on the preceding iterate.
+        # The line search itself checked for a stall on the preceding iterate
         is_improved = not is_flat
     elif qd.static(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_mujoco_compatibility

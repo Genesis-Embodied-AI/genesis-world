@@ -163,9 +163,9 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # links whose chain it ends. Every spatial quantity is about the origin of the link of the dof, linear part first,
     # the mass of a link then giving the first three rows of its triangular factor outright.
 
-    # The upper triangular factor of the inertia of a link with its fixed descendants, on its last dof.
-    # The leading block is a scalar times the identity, the upper right block is skew-symmetric, and
-    # the last block is upper triangular. Store their 1 + 3 + 6 entries (see func_load_link_inertia_sqrt).
+    # The upper triangular factor of the inertia of a link with its fixed descendants, on its last dof. The leading
+    # block is a scalar times the identity, the upper right block is skew-symmetric, and the last block is upper
+    # triangular. Store their 1 + 3 + 6 entries (see func_load_link_inertia_sqrt).
     dofs_inertia_sqrt: qd.Tensor = field((float, 10), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     # The upper triangular factor of the articulated-body inertia of each dof: the inertia that its whole subtree
     # opposes to a motion of its link while the dofs further down move freely. The mass matrix and the Hessian are
@@ -675,7 +675,7 @@ class RigidConfig(Config):
     # Whether the constraint solver runs the subgroup-cooperative GPU kernels (linesearch refinement, friction rows,
     # mass-matrix assembly) on environment-first arrays (see COOPERATIVE)
     enable_cooperative_constraint_kernels: bool = False
-    # A noslip sweep needs the individual Jacobian entries of every contact.
+    # A noslip sweep needs the individual Jacobian entries of every contact
     enable_noslip: bool = False
     # Whether the arrays labeled COOPERATIVE are stored environment-first, under the cooperative constraint
     # kernels, on CPU or under serialized execution. Loops whose order follows the memory order key on it, and the
@@ -699,9 +699,9 @@ class RigidConfig(Config):
     def enable_cooperative_noslip(self) -> bool:
         """Whether the noslip sweep runs on one block per island.
 
-        Lanes update the rows of one color in parallel, since they act on disjoint mass blocks.
-        As with the other cooperative kernels, use a block only when there are too few environments
-        to occupy the device with one thread each.
+        Lanes update the rows of one color in parallel, since they act on disjoint mass blocks. As with the other
+        cooperative kernels, use a block only when there are too few environments to occupy the device with one thread
+        each.
         """
         return self.enable_cooperative_constraint_kernels and self.enable_noslip
 
@@ -759,8 +759,8 @@ class RigidConfig(Config):
     def use_link_contact_rows(self) -> bool:
         """Whether to leave the contact Jacobian in link space.
 
-        The tree solve can project the relative velocity of the links directly at the contact point.
-        A dense fallback, a noslip sweep or a comparison to MuJoCo still needs the individual entries.
+        The tree solve can project the relative velocity of the links directly at the contact point. A dense fallback, a
+        noslip sweep or a comparison to MuJoCo still needs the individual entries.
         """
         return (
             self.enable_tree_hessian

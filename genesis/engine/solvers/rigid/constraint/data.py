@@ -114,10 +114,10 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
         float, shape=(DOFS, ENVS), kind=DataKind.WARM_START, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
     )
     mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
-    # Previous gradient and preconditioned gradient for the CG solver. For the inner CG of a Newton
-    # tree solve these hold the preconditioned residual and conjugate direction in reduced coordinates.
-    # search holds the physical direction and mv its Hessian product, initially the direct joint terms,
-    # then the reduced product after folding the link forces.
+    # Previous gradient and preconditioned gradient for the CG solver. For the inner CG of a Newton tree solve these
+    # hold the preconditioned residual and conjugate direction in reduced coordinates. search holds the physical
+    # direction and mv its Hessian product, initially the direct joint terms, then the reduced product after folding the
+    # link forces.
     cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
     cg_Mgrad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=DIRECTION)
     # Rank-1 vectors of the incremental Cholesky update, slot-minor at [i_d * n_slots + i_u]: one slot per fused update
@@ -151,8 +151,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     efc_frictionloss: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
     efc_force: qd.Tensor = field(float, shape=(ROWS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE, grad=True)
     efc_D: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
-    # J times the direction. After the search a convex tree cone keeps the accepted J step here,
-    # until the next search overwrites it (see _func_cone_slip_metric).
+    # J times the direction. After the search a convex tree cone keeps the accepted J step here, until the next search
+    # overwrites it (see _func_cone_slip_metric).
     jv: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Stored environment-first for the cooperative kernels and serialized execution (see JACOBIAN). The lanes of the
     # cooperative J^T @ efc_force and Hessian staging then read consecutive dofs of a row, whose support spans a cache

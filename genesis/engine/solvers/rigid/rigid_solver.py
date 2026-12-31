@@ -3715,11 +3715,11 @@ def func_step_1(
     rigid_config: qd.template(),
     substep_status: qd.template(),
     is_backward: qd.template(),
-    tree_only: qd.template() = False,
+    is_tree_only: qd.template() = False,
 ):
     is_fixed_pose_stale = qd.static(not (substep_status & FORWARD_STATUS.FIXED_POSES_UPDATED))
     mode = qd.static(get_mass_mat_assembly(rigid_config, substep_status))
-    assembly = qd.static(MASS_MAT_ASSEMBLY.DIAGONAL if tree_only and mode == MASS_MAT_ASSEMBLY.ASSEMBLE else mode)
+    assembly = qd.static(MASS_MAT_ASSEMBLY.DIAGONAL if is_tree_only and mode == MASS_MAT_ASSEMBLY.ASSEMBLE else mode)
     if qd.static(not (substep_status & FORWARD_STATUS.POS_UPDATED)):
         func_update_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config, is_fixed_pose_stale, is_backward)
     if qd.static(not (substep_status & FORWARD_STATUS.VEL_UPDATED)):
@@ -3792,9 +3792,9 @@ def kernel_substep_dynamics(
 
     enable_constraint selects the assembly of the equality constraints.
     """
-    # The smooth solve, the tree Newton direction and the damping correction use the articulated
-    # factor. Only the trace of M enters the convergence criterion. A SAP substep calls kernel_step_1.
-    tree_only = qd.static(rigid_config.use_link_contact_rows and not rigid_config.use_hibernation)
+    # The smooth solve, the tree Newton direction and the damping correction use the articulated factor. Only the trace
+    # of M enters the convergence criterion. A SAP substep calls kernel_step_1.
+    is_tree_only = qd.static(rigid_config.use_link_contact_rows and not rigid_config.use_hibernation)
     func_step_1(
         dyn_state,
         island_state,
@@ -3803,7 +3803,7 @@ def kernel_substep_dynamics(
         rigid_config,
         substep_status,
         is_backward=False,
-        tree_only=tree_only,
+        is_tree_only=is_tree_only,
     )
     if qd.static(enable_constraint):
         func_add_equality_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)

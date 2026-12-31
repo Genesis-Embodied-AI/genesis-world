@@ -1030,32 +1030,27 @@ def test_static_equilibrium(xml_path, contact_resolution, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.precision("32")
+@pytest.mark.parametrize("model_name", ["stiff_contact_chain"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-@pytest.mark.parametrize(
-    "model_name", ["stiff_contact_chain", pytest.param("crossed_chains", marks=pytest.mark.performance_mode(True))]
-)
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, show_viewer, tol):
-    is_crossed = model_name == "crossed_chains"
-    DT = 0.005 if is_crossed else 0.001
-    N_STEPS = 20 if is_crossed else 10
+def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer, tol):
+    DT = 0.001
+    N_STEPS = 10
     TIP_HALF_Z = 0.032
-    OFFSETS = (0.0, -1e-6, 1e-6, -1e-5, 1e-5)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=DT,
         ),
         rigid_options=gs.options.RigidOptions(
-            integrator=gs.integrator.approximate_implicitfast if is_crossed else gs.integrator.Euler,
+            integrator=gs.integrator.Euler,
             friction_cone=gs.friction_cone.elliptic,
             contact_resolution=contact_resolution,
-            enable_torsional_friction=not is_crossed,
-            impratio=1000.0 if is_crossed else None,
+            enable_torsional_friction=True,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.2, -0.5, 0.4) if is_crossed else (2.3, -4.4, 1.55),
-            camera_lookat=(-0.12, -0.12, 0.0) if is_crossed else (2.3, 0.0, 0.2),
+            camera_pos=(2.3, -4.4, 1.55),
+            camera_lookat=(2.3, 0.0, 0.2),
         ),
         show_viewer=show_viewer,
     )
@@ -1064,33 +1059,7 @@ def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, 
             file=xml_path,
         ),
     )
-    scene.build(n_envs=len(OFFSETS) if is_crossed else 2)
-
-    if is_crossed:
-        # A small offset changes which capsules carry the impact on step five.
-        qpos = chain.get_qpos()
-        qpos[:, 0] += qpos.new_tensor(OFFSETS)
-        chain.set_qpos(qpos)
-        energy_init = chain.get_total_energy()
-        for _ in range(4):
-            scene.step()
-        mass_mat = chain.get_mass_mat()
-        scene.step()
-        # The free roots translate without joint damping. Their equations give each chain's
-        # linear momentum balance even when the internal joints have large damping forces.
-        dofs_per_chain = chain.n_dofs // 2
-        translations = [0, 1, 2, dofs_per_chain, dofs_per_chain + 1, dofs_per_chain + 2]
-        inertial_force = (mass_mat[:, translations, :] @ chain.get_dofs_acc()[..., None])[..., 0]
-        force_tol = 1e-3 if contact_resolution == gs.contact_resolution.convex else 2e-2
-        assert_allclose(inertial_force, chain.get_dofs_force(dofs_idx_local=translations), atol=force_tol)
-
-        for _ in range(N_STEPS - 5):
-            scene.step()
-        assert (chain.get_total_energy() < energy_init).all()
-        heights = chain.get_links_pos()[..., 1:, 2]
-        # The lowest capsule rests one radius above the floor, within 2% of its radius.
-        assert_allclose(heights.amin(dim=-1), 0.005, atol=1e-4)
-        return
+    scene.build(n_envs=2)
 
     # Slight 3D bend couples every DOF into the 6D contact twist of the heavy tip box, producing a nearly rank-deficient
     # Hessian whose float32 Cholesky pivots cancel without diagonal regularization.
@@ -1113,6 +1082,75 @@ def test_stiff_contact_chain_dynamics(xml_path, model_name, contact_resolution, 
         # tolerance=1e-5 on this ill-conditioned chain; unregularized pivot cancellation diverges to ~1.0.
         assert_allclose((mass_mat @ acc[..., None])[..., 0] / force_scale, force / force_scale, atol=1e-2)
         assert (chain.links[-1].get_pos()[..., 2] >= TIP_HALF_Z - 1e-3).all()
+
+
+@pytest.mark.required
+@pytest.mark.precision("32")
+@pytest.mark.parametrize(
+    "model_name, contact_resolution",
+    [
+        ("crossed_chains", gs.contact_resolution.convex),
+        ("crossed_chains", gs.contact_resolution.signorini),
+        ("forked_chain", gs.contact_resolution.convex),
+    ],
+)
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_chain_impact(xml_path, contact_resolution, show_viewer):
+    DT = 0.005
+    N_STEPS = 20
+    OFFSETS = (0.0, -1e-6, 1e-6, -1e-5, 1e-5)
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            friction_cone=gs.friction_cone.elliptic,
+            contact_resolution=contact_resolution,
+            impratio=1000.0,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.04, -0.34, 0.235),
+            camera_lookat=(-0.12, -0.105, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    chains = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=len(OFFSETS))
+
+    # A small offset changes which capsules carry the impact on step five
+    qpos = chains.get_qpos()
+    qpos[:, 0] += torch.as_tensor(OFFSETS, dtype=gs.tc_float, device=gs.device)
+    chains.set_qpos(qpos)
+    energy_init = chains.get_total_energy()
+    for _ in range(4):
+        scene.step()
+    mass_mat = chains.get_mass_mat()
+    scene.step()
+
+    # Each free root translates without damping. Its three equations measure the linear momentum balance of its whole
+    # tree even when damping forces dominate at the internal joints.
+    lower, upper = (joint for joint in chains.joints if joint.type == gs.JOINT_TYPE.FREE)
+    translations = lower.dofs_idx_local[:3] + upper.dofs_idx_local[:3]
+    inertial_force = (mass_mat[:, translations, :] @ chains.get_dofs_acc()[..., None])[..., 0]
+    assert (inertial_force[:, 5] > 0.0).all()
+    # Peak imbalance over all FP32 offsets in this interval was 0.42 mN for convex and 11.4 mN for Signorini
+    force_tol = 1e-3 if contact_resolution == gs.contact_resolution.convex else 2e-2
+    assert_allclose(inertial_force, chains.get_dofs_force(dofs_idx_local=translations), atol=force_tol)
+
+    for _ in range(N_STEPS - 5):
+        scene.step()
+    assert (chains.get_total_energy() < energy_init).all()
+    heights = chains.get_links_pos()[..., 1:, 2]
+    # The lowest capsule rests one radius above the floor, within 2% of its radius
+    assert_allclose(heights.amin(dim=-1), 0.005, atol=1e-4)
 
 
 @pytest.mark.required
