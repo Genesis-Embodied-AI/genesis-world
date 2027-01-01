@@ -116,11 +116,6 @@ if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
 
 
-PBD_PARTICLES = Size("pbd_particles")
-# The arrays of the coupling of the rigid geoms with the PBD particles, which a scene without it leaves out
-RIGID_PBD = "rigid_pbd"
-
-
 # The segments of the surfaces of the FEM entities and of the rigid geoms, which a scene without their coupling with
 # the SPH liquid leaves out
 FEM_SPH = "fem_sph"
@@ -282,17 +277,10 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
 
 
 class LegacyCouplerState(Data, kind=DataKind.STATE):
-    """
-    Runtime state of the legacy coupler.
-
-    The PBD particles animated by a rigid link follow the point `pbd_particles_attach_local_pos` of the link
-    `pbd_particles_attach_link_idx`, -1 for none.
-    """
+    """Runtime state of the legacy coupler."""
 
     # The error flags of each env, which no kernel of the coupler raises (see 'ErrnoMixin.register_errors')
     errno: qd.Tensor = field(int, shape=(ENVS,))
-    pbd_particles_attach_link_idx: qd.Tensor = field(int, shape=(PBD_PARTICLES, ENVS), labels=RIGID_PBD)
-    pbd_particles_attach_local_pos: qd.Tensor = field((float, 3), shape=(PBD_PARTICLES, ENVS), labels=RIGID_PBD)
 
 
 class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
@@ -300,10 +288,9 @@ class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
     Model parameters of the legacy coupler.
 
     `INFLUENCE_MIN` is the influence of a rigid geom at a point below which the geom leaves the particle or vertex there
-    untouched, and `animate_inv_dt` the inverse time step the particles attached to links are animated with, that of
-    the PBD substep clamped to avoid large jerks. The cells of the MPM grid gather the SPH and PBD particles of a cube
-    of `mpm_sph_stencil_size` and `mpm_pbd_stencil_size` cells of their hash grid. `SOFTNESS_MIN` bounds away from zero
-    the coupling softness of a rigid geom, which its influence divides the distance by.
+    untouched. The cells of the MPM grid gather the SPH and PBD particles of a cube of `mpm_sph_stencil_size` and
+    `mpm_pbd_stencil_size` cells of their hash grid. `SOFTNESS_MIN` bounds away from zero the coupling softness of a
+    rigid geom, which its influence divides the distance by.
     """
 
     INFLUENCE_MIN: qd.Tensor = field(float, shape=())
@@ -313,7 +300,6 @@ class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
     # The determinant of the Gram matrix of unit normals below which they count as dependent (see
     # func_project_on_bounds)
     NORMALS_INDEPENDENCE_MIN: qd.Tensor = field(float, shape=())
-    animate_inv_dt: qd.Tensor = field(float, shape=())
     SOFTNESS_MIN: qd.Tensor = field(float, shape=())
     mpm_sph_stencil_size: qd.Tensor = field(int, shape=())
     mpm_pbd_stencil_size: qd.Tensor = field(int, shape=())
@@ -559,14 +545,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
             enable_cooperative_segments=0 < n_segments * self.n_envs_ <= 32 * get_gpu_core_count(),
         )
 
-        self.legacy_coupler_state = LegacyCouplerState(
-            sizes=dict(pbd_particles=self.pbd_solver.n_particles, envs=self.n_envs_),
-            env_first=False,
-            unused=dict(rigid_pbd=not has_rigid_pbd),
-        )
-        if has_rigid_pbd:
-            self.legacy_coupler_state.pbd_particles_attach_link_idx.fill(-1)
-            self.legacy_coupler_state.pbd_particles_attach_local_pos.fill(0.0)
+        self.legacy_coupler_state = LegacyCouplerState(sizes=dict(envs=self.n_envs_), env_first=False)
         self.register_errors(self.legacy_coupler_state.errno, {})
 
         # The cells of the MPM grid reach the particles of the hash grid cells they overlap, plus one on each side
@@ -580,7 +559,6 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 INFLUENCE_MIN=0.1,
                 VELOCITY_TOL=1e-6,
                 NORMALS_INDEPENDENCE_MIN=1e-6,
-                animate_inv_dt=min(1.0 / self.pbd_solver.substep_dt, 50.0),
                 SOFTNESS_MIN=1e-10,
                 mpm_sph_stencil_size=mpm_sph_stencil_size,
                 mpm_pbd_stencil_size=mpm_pbd_stencil_size,
@@ -1183,25 +1161,6 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
         return has_rigid_sph, has_fixed_rigid_sph
 
     # ------------------------------------------------------------------------------------
-    # ------------------------------ PBD particles on links -------------------------------
-    # ------------------------------------------------------------------------------------
-
-    def attach_pbd_particles_to_link(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor, link_idx: int) -> None:
-        """Animate some PBD particles by a rigid link, keeping their current offset to it."""
-        kernel_attach_pbd_to_rigid_link(
-            particles_idx,
-            envs_idx,
-            link_idx,
-            self.pbd_solver.pbd_state,
-            self.rigid_solver.dyn_state.links,
-            self.legacy_coupler_state,
-        )
-
-    def detach_pbd_particles(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor) -> None:
-        """Detach some PBD particles from the links animating them."""
-        kernel_detach_pbd_from_rigid_link(particles_idx, envs_idx, self.legacy_coupler_state)
-
-    # ------------------------------------------------------------------------------------
     # ------------------------------------ stepping --------------------------------------
     # ------------------------------------------------------------------------------------
 
@@ -1376,14 +1335,6 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 self.rigid_solver.dyn_info.geoms,
                 self.rigid_solver.rigid_info,
                 self.rigid_solver.collider.sdf.sdf_info,
-            )
-
-            # 1-way: animate particles by links, over the substep interval and no faster than the clamp allows.
-            kernel_pbd_rigid_solve_animate_particles_by_link(
-                self.pbd_solver.pbd_state,
-                self.rigid_solver.dyn_state.links,
-                self.legacy_coupler_state,
-                self.legacy_coupler_info,
             )
 
         if self.fem_solver.is_active:
@@ -1937,79 +1888,6 @@ def kernel_pbd_rigid_collide(
                     )
                     pbd_state.particles_reordered.pos[i_p_, i_b] = pos
                     pbd_state.particles_reordered.vel[i_p_, i_b] = vel
-
-
-@qd.kernel(fastcache=True)
-def kernel_attach_pbd_to_rigid_link(
-    particles_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    i_l: int,
-    pbd_state: PBDState,
-    links_state: LinksState,
-    legacy_coupler_state: LegacyCouplerState,
-):
-    """Set some particles in some environments to be animated by a link, keeping their current offset to it."""
-    for i_p_, i_b_ in qd.ndrange(
-        particles_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(pbd_state.particles.is_free))
-    ):
-        i_p = particles_idx[i_b_, i_p_]
-        i_b = envs_idx[i_b_]
-        local_pos = qd_inv_transform_by_trans_quat(
-            pbd_state.particles.pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
-        )
-        pbd_state.particles.is_free[i_p, i_b] = False
-        legacy_coupler_state.pbd_particles_attach_link_idx[i_p, i_b] = i_l
-        legacy_coupler_state.pbd_particles_attach_local_pos[i_p, i_b] = local_pos
-
-
-@qd.kernel(fastcache=True)
-def kernel_detach_pbd_from_rigid_link(
-    particles_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), legacy_coupler_state: LegacyCouplerState
-):
-    """Detach some particles from the links animating them."""
-    for i_p_, i_b_ in qd.ndrange(
-        particles_idx.shape[1],
-        envs_idx.shape[0],
-        axes=qd.static(eoa(legacy_coupler_state.pbd_particles_attach_link_idx)),
-    ):
-        i_p = particles_idx[i_b_, i_p_]
-        i_b = envs_idx[i_b_]
-        legacy_coupler_state.pbd_particles_attach_link_idx[i_p, i_b] = -1
-        legacy_coupler_state.pbd_particles_attach_local_pos[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
-
-
-@qd.kernel(fastcache=True)
-def kernel_pbd_rigid_solve_animate_particles_by_link(
-    pbd_state: PBDState,
-    links_state: LinksState,
-    legacy_coupler_state: LegacyCouplerState,
-    legacy_coupler_info: LegacyCouplerInfo,
-):
-    """
-    Give every particle animated by a link the velocity that brings it to its target on the link.
-
-    The target moves with the link, whose velocity the particle takes, plus the velocity correcting its position over
-    the substep, at an inverse time step clamped to avoid large jerks. It runs after both the rigid and the PBD solvers
-    updated, so the correction lags one substep behind.
-    """
-    for i_p_, i_b in qd.ndrange(*pbd_state.particles.pos.shape, axes=qd.static(eoa(pbd_state.particles.pos))):
-        i_p = pbd_state.hash_grid.particles_idx[i_p_, i_b]
-        i_l = -1
-        if pbd_state.particles_reordered.is_active[i_p_, i_b]:
-            i_l = legacy_coupler_state.pbd_particles_attach_link_idx[i_p, i_b]
-        if i_l >= 0:
-            target_world_pos = qd_transform_by_trans_quat(
-                legacy_coupler_state.pbd_particles_attach_local_pos[i_p, i_b],
-                links_state.pos[i_l, i_b],
-                links_state.quat[i_l, i_b],
-            )
-            link_com_in_world = links_state.root_COM[i_l, i_b] + links_state.inertial_pos[i_l, i_b]
-            world_arm = target_world_pos - link_com_in_world
-            target_world_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(world_arm)
-
-            pos_correction = target_world_pos - pbd_state.particles_reordered.pos[i_p_, i_b]
-            corrective_vel = pos_correction * legacy_coupler_info.animate_inv_dt[None]
-            pbd_state.particles_reordered.vel[i_p_, i_b] = corrective_vel + target_world_vel
 
 
 @qd.func

@@ -5,6 +5,7 @@ import torch
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.geom as gu
 
 from ..utils.assertions import assert_allclose
 
@@ -224,6 +225,22 @@ def test_cloth_attach_rigid_link(show_viewer):
             color=(0.2, 0.4, 0.8, 1.0),
         ),
     )
+    arm = scene.add_entity(
+        gs.morphs.URDF(
+            file="urdf/simple/two_link_arm.urdf",
+            pos=(-2.0, -2.0, 2.0),
+            fixed=True,
+        ),
+    )
+    arm_particle = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(-2.0, -2.0, 3.0),
+        ),
+        material=gs.materials.PBD.Particle(
+            sampler="regular",
+        ),
+    )
     scene.build(n_envs=2)
 
     # Particles attached right after a setter moved the link keep their offset to its new pose
@@ -232,15 +249,26 @@ def test_cloth_attach_rigid_link(show_viewer):
     box_link_idx = box.links[0].idx
     cloth.fix_particles_to_link(box_link_idx, particles_idx_local=particles_idx)
 
+    arm_tip = arm.get_link("arm2")
+    arm_particle.fix_particles_to_link(arm_tip.idx)
+    arm_local_pos = gu.inv_transform_by_trans_quat(
+        arm_particle.get_particles_pos(), arm_tip.get_pos()[:, None], arm_tip.get_quat()[:, None]
+    )
+
     # leftward velocity for both envs on base linear DOFs [3,4,5]
     vel = np.array([[-0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float32)
     box.set_dofs_velocity(vel, dofs_idx_local=[0, 1, 2])
+    arm.set_dofs_velocity((2.0, 2.0))
 
     cloth_pos0 = cloth.get_particles_pos()[:, particles_idx]
     link_pos0 = box.links[0].get_pos()
 
     for _ in range(20):
         scene.step()
+
+    # While the articulated arm spins, the attached particle tracks the link target without trailing
+    arm_target_pos = gu.transform_by_trans_quat(arm_local_pos, arm_tip.get_pos()[:, None], arm_tip.get_quat()[:, None])
+    assert_allclose(arm_particle.get_particles_pos(), arm_target_pos, atol=5e-4)
 
     # wait for the box to stop
     box.set_dofs_velocity(np.zeros_like(vel), dofs_idx_local=[0, 1, 2])
@@ -264,6 +292,51 @@ def test_cloth_attach_rigid_link(show_viewer):
     link_disp = link_pos2 - link_pos1
     cloth_disp = cloth_pos2 - cloth_pos1
     assert ((cloth_disp.movedim(0, -2) - link_disp).norm(dim=-1) > 0.2).all()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_particles_fix_and_release_without_rigid(n_envs, show_viewer, tol):
+    DT = 0.01
+    N_STEPS = 10
+    GRAVITY = 9.81
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.0, -1.0, 1.0),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    particles = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, 0.0, 0.8),
+        ),
+        material=gs.materials.PBD.Particle(
+            sampler="regular",
+        ),
+    )
+    scene.build(n_envs=n_envs)
+
+    init_pos = particles.get_particles_pos()
+    particles.fix_particles()
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(particles.get_particles_pos(), init_pos, tol=tol)
+
+    with pytest.raises(gs.GenesisException, match="active rigid solver"):
+        particles.fix_particles_to_link(0)
+
+    particles.release_particles()
+    for _ in range(N_STEPS):
+        scene.step()
+    fall = 0.5 * GRAVITY * DT**2 * N_STEPS * (N_STEPS + 1)
+    assert_allclose(particles.get_particles_pos() - init_pos, (0.0, 0.0, -fall), tol=tol)
 
 
 @pytest.mark.required
