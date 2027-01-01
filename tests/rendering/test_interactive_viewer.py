@@ -525,10 +525,11 @@ def test_mouse_interaction_plugin(
     lidded_box_and_slider_mjcf,
     monkeypatch,
 ):
-    DT = 0.01
+    DT = 0.02
     MASS = 100.0
     BOX_LENGTH = 0.2
     STEPS = 20
+    SETTLE_STEPS = 10
     DRAG_DY = 8
     SPRING_SLACK = 0.02
     CAM_FOV = 30
@@ -766,6 +767,7 @@ def test_mouse_interaction_plugin(
             f"Expected mouse to pick env {target_env_idx}, got env {plugin._interact_env_idx}"
         )
 
+    cursor_pos_start = plugin._prev_mouse_scene_pos.copy()
     rgb_arrs = []
     for i in range(STEPS):
         y += DRAG_DY
@@ -799,9 +801,7 @@ def test_mouse_interaction_plugin(
         err_msg="Final x and y velocities should be near zero since dragging only in z direction.",
     )
 
-    distance_to_box = np.linalg.norm(initial_pos_target - CAM_POS)
-    pixels_to_world = 2.0 * distance_to_box * np.tan(np.radians(CAM_FOV) / 2.0) / viewport_size[1]
-    total_world_displacement = STEPS * DRAG_DY * pixels_to_world
+    total_world_displacement = float(plugin._prev_mouse_scene_pos[2] - cursor_pos_start[2])
 
     displacement_z = final_pos_target[2] - initial_pos_target[2]
     assert displacement_z > gs.EPS, "Box should have moved upward"
@@ -851,10 +851,10 @@ def test_mouse_interaction_plugin(
         )
 
         # Every grabbed point follows the cursor as the box does, however heavy the rest of the entity it drags along:
-        # the lid of the lidded box, and the forearm of the arm, grabbed away from its center of mass. The first grab
-        # follows a reset, which rewinds the step counter, and setters moving the lidded box and the arm between steps.
-        # A link that cannot rotate (the slider) or whose center of mass cannot translate (the wheel) moves along the
-        # cursor as its joint allows, a few steps proving it. The cursor slides across the face of the wheel to turn it.
+        # the lid of the lidded box, the forearm of the arm grabbed away from its center of mass, a link that cannot
+        # rotate (the slider) and a link whose center of mass cannot translate (the wheel). The first grab follows a
+        # reset, which rewinds the step counter, and setters moving the lidded box and the arm between steps. The cursor
+        # slides across the face of the wheel to turn it, then holds still so the wheel settles instead of running away.
         box_response = final_vel_target @ box_cursor_vel / (box_cursor_vel @ box_cursor_vel)
         scene.reset()
         lidded_box.set_pos(tensor_to_array(lidded_box.get_pos()) + (0.0, LID_SHIFT_Y, 0.0))
@@ -863,15 +863,18 @@ def test_mouse_interaction_plugin(
         forearm_pos = tensor_to_array(forearm.get_pos(envs_idx=target_env_idx, relative=False).squeeze(0))
         forearm_quat = tensor_to_array(forearm.get_quat(envs_idx=target_env_idx, relative=False).squeeze(0))
         forearm_point = gu.transform_by_trans_quat(np.array((-0.03, 0.1, -0.1)), forearm_pos, forearm_quat)
+        slider_pos = tensor_to_array(
+            lidded_box.get_link("slider").get_pos(envs_idx=target_env_idx, relative=False).squeeze(0)
+        )
+        wheel_pos = tensor_to_array(wheel.links[-1].get_pos(envs_idx=target_env_idx, relative=False).squeeze(0))
         drags = [
-            (lidded_box.get_link("lid"), CAM_LOOKAT + (0.0, LID_LANE_Y + LID_SHIFT_Y, 0.0), STEPS, (0, DRAG_DY), True),
-            (forearm, forearm_point + target_offset, STEPS, (0, DRAG_DY), True),
+            (lidded_box.get_link("lid"), CAM_LOOKAT + (0.0, LID_LANE_Y + LID_SHIFT_Y, 0.0), (0, DRAG_DY), 0),
+            (forearm, forearm_point + target_offset, (0, DRAG_DY), 0),
+            (lidded_box.get_link("slider"), slider_pos + target_offset, (0, DRAG_DY), 0),
+            (wheel.links[-1], wheel_pos + (0.0, 0.0, 0.06) + target_offset, (DRAG_DY // 4, 0), SETTLE_STEPS),
         ]
-        for link, drag_delta in ((lidded_box.get_link("slider"), (0, DRAG_DY)), (wheel.links[-1], (DRAG_DY, 0))):
-            link_pos = tensor_to_array(link.get_pos(envs_idx=target_env_idx, relative=False).squeeze(0))
-            drags.append((link, link_pos + target_offset, 3, drag_delta, False))
         aim_dir = (CAM_LOOKAT - CAM_POS) / np.linalg.norm(CAM_LOOKAT - CAM_POS)
-        for link, point, n_drag_steps, (drag_dx, drag_dy), is_box_paced in drags:
+        for link, point, (drag_dx, drag_dy), n_settle_steps in drags:
             scene.viewer.set_camera_pose(pos=point + (CAM_POS - CAM_LOOKAT), lookat=point)
             # A press casts its ray from the camera of the last draw, so it follows the move once a whole draw has run
             # since, a threaded viewer being possibly halfway through a draw when the camera moves.
@@ -889,7 +892,7 @@ def test_mouse_interaction_plugin(
             link_quat = tensor_to_array(link.get_quat(envs_idx=target_env_idx, relative=False).squeeze(0))
             point_offset = gu.transform_by_trans_quat(point_local, link_pos, link_quat) + target_offset - point
             assert np.linalg.norm(point_offset - (point_offset @ aim_dir) * aim_dir) < 2e-3
-            for _ in range(n_drag_steps):
+            for _ in range(STEPS):
                 x, y = x + drag_dx, y + drag_dy
                 viewer_window.dispatch_event("on_mouse_drag", x, y, drag_dx, drag_dy, MouseButton.LEFT, 0)
                 wait_for_event_handled()
@@ -900,16 +903,18 @@ def test_mouse_interaction_plugin(
             link_vel = tensor_to_array(link.get_vel(envs_idx=target_env_idx, relative=False).squeeze(0))
             link_ang = tensor_to_array(link.get_ang(envs_idx=target_env_idx).squeeze(0))
             point_vel = link_vel + np.cross(link_ang, gu.transform_by_quat(point_local, link_quat))
-            viewer_window.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
-            wait_for_event_handled()
             point_vel_along = point_vel @ cursor_vel / (cursor_vel @ cursor_vel)
-            if is_box_paced:
-                assert_allclose(point_vel_along, box_response, rtol=0.5)
-            else:
-                assert point_vel_along > 0.1
+            assert_allclose(point_vel_along, box_response, rtol=0.5)
             # The lidded box swings about its lid at most, which keeps the grabbed point on the cursor
             if link.name == "lid":
                 assert np.linalg.norm(point_vel - point_vel_along * cursor_vel) < 0.002
+            for _ in range(n_settle_steps):
+                scene.step()
+            if n_settle_steps > 0:
+                settled_ang = tensor_to_array(link.get_ang(envs_idx=target_env_idx).squeeze(0))
+                assert np.linalg.norm(settled_ang) < 0.05
+            viewer_window.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
+            wait_for_event_handled()
 
     probe_dir = (0.0, 0.0, -1.0)
     stack_probe = (target_offset[0], STACK_LANE_Y, PROBE_Z)

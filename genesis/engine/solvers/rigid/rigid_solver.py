@@ -3363,6 +3363,113 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
 
         return tensor
 
+    def get_links_spatial_inertia_inv(self, links_idx=None, envs_idx=None, *, pos=None) -> torch.Tensor:
+        """Return the operational-space inverse inertia matrix at a world point on each selected link.
+
+        Evaluates ``J M^-1 J^T`` in the current configuration from the spatial Jacobian ``J`` of each point and the
+        joint-space mass matrix ``M`` of each link's kinematic tree (armature included). The top-left 3x3 block maps a
+        linear impulse at the point to its linear velocity change, the bottom-right 3x3 block maps an angular impulse to
+        the link's angular velocity change, and the off-diagonal blocks capture their coupling.
+
+        Parameters
+        ----------
+        links_idx : None | int | array_like, optional
+            The indices of the links. If None, all links will be considered. Defaults to None.
+        envs_idx : None | int | array_like, optional
+            The environments, all of them if None. Defaults to None.
+        pos : None | array_like, optional
+            World-frame points at which to evaluate the spatial Jacobian, broadcastable to ``(B, n_links_sel, 3)``.
+            Evaluated at the origin of each selected link when None. Defaults to None.
+
+        Returns
+        -------
+        inv_inertia : torch.Tensor
+            Symmetric positive semi-definite 6x6 inverse inertia matrices, of shape ``(n_links_sel, 6, 6)`` when
+            ``n_envs == 0`` or ``(B, n_links_sel, 6, 6)`` otherwise.
+        """
+        root_COM = self._read_data(self.dyn_state.links.root_COM, envs_idx, links_idx)
+        n_envs_sel, n_links_sel = root_COM.shape[:2]
+        inv_inertia = torch.zeros((n_envs_sel, n_links_sel, 6, 6), dtype=gs.tc_float, device=gs.device)
+        if n_links_sel == 0 or n_envs_sel == 0:
+            return inv_inertia[0] if self.n_envs == 0 else inv_inertia
+
+        all_links = np.arange(self.n_links)
+        if links_idx is None:
+            selected_links = all_links
+        else:
+            sel = tensor_to_array(links_idx) if isinstance(links_idx, torch.Tensor) else links_idx
+            selected_links = np.atleast_1d(all_links[sel])
+
+        # Group selected links by their kinematic-tree mass block so each tree's mass matrix is read and solved once.
+        # Inverting the full tree block (rather than only ancestor DOFs) keeps free descendant or sibling branches
+        # contributing their true apparent inertia rather than behaving as locked.
+        blocks: dict[tuple[int, int], list[tuple[int, list[int]]]] = {}
+        for slot, i_l in enumerate(selected_links.tolist()):
+            ancestor_dofs = []
+            cur_idx = i_l
+            while cur_idx != -1:
+                cur_link = self.links[cur_idx]
+                ancestor_dofs.extend(range(cur_link.dof_start, cur_link.dof_end))
+                cur_idx = cur_link.parent_idx
+            if not ancestor_dofs:
+                continue
+            block_key = (
+                int(self._dofs_mass_block_start[min(ancestor_dofs)]),
+                int(self._dofs_mass_block_end[max(ancestor_dofs)]),
+            )
+            blocks.setdefault(block_key, []).append((slot, ancestor_dofs))
+
+        if not blocks:
+            return inv_inertia[0] if self.n_envs == 0 else inv_inertia
+
+        if pos is None:
+            pos_t = self._read_data(self.dyn_state.links.pos, envs_idx, links_idx)
+        else:
+            pos_t = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
+            if pos_t.ndim == 1:
+                pos_t = pos_t[None, None, :]
+            elif pos_t.ndim == 2:
+                if self.n_envs > 0 and n_links_sel == 1 and pos_t.shape[0] == n_envs_sel:
+                    pos_t = pos_t[:, None, :]
+                else:
+                    pos_t = pos_t[None, :, :]
+        offset = pos_t - root_COM
+
+        for (block_start, block_end), group in blocks.items():
+            n_block = block_end - block_start
+            n_group = len(group)
+            block_slice = slice(block_start, block_end)
+
+            mass_mat = self.get_mass_mat(block_slice, envs_idx, copy=None)
+            if self.n_envs == 0:
+                mass_mat = mass_mat[None]
+
+            cdof_ang, cdof_vel = self._read_data(
+                (self.dyn_state.dofs.cdof_ang, self.dyn_state.dofs.cdof_vel), envs_idx, block_slice
+            )
+            slots = [slot for slot, _ in group]
+            group_offset = offset[:, slots, :]
+            cdof_ang_exp = cdof_ang[:, None, :, :].expand(-1, n_group, -1, -1)
+            jac_lin = cdof_vel[:, None, :, :] + torch.linalg.cross(
+                cdof_ang_exp, group_offset[:, :, None, :].expand(-1, -1, n_block, -1), dim=-1
+            )
+            jac_T = torch.cat((jac_lin, cdof_ang_exp), dim=-1)
+
+            if any(len(ancestor_dofs) < n_block for _, ancestor_dofs in group):
+                ancestor_mask = torch.zeros((n_group, n_block), dtype=torch.bool, device=gs.device)
+                for i_g, (_, ancestor_dofs) in enumerate(group):
+                    ancestor_mask[i_g, [i_d - block_start for i_d in ancestor_dofs]] = True
+                jac_T = jac_T * ancestor_mask[None, :, :, None]
+
+            jac_T_flat = jac_T.transpose(1, 2).reshape(n_envs_sel, n_block, 6 * n_group)
+            M_inv_jac_T = (
+                torch.linalg.solve(mass_mat, jac_T_flat).reshape(n_envs_sel, n_block, n_group, 6).transpose(1, 2)
+            )
+            W_group = jac_T.mT @ M_inv_jac_T
+            inv_inertia[:, slots] = 0.5 * (W_group + W_group.mT)
+
+        return inv_inertia[0] if self.n_envs == 0 else inv_inertia
+
     def get_kinetic_energy(self, links_idx=None, dofs_idx=None, envs_idx=None):
         """Get the kinetic energy of the specified links and DOFs in Joules [J] (translational + rotational).
 
