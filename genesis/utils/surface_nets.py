@@ -128,7 +128,7 @@ def func_neighbor_cell_id(
 
 @qd.kernel(fastcache=True)
 def kernel_isolated_particles(
-    points: qd.types.ndarray(),
+    points: qd.types.ndarray(element_shape=(3,), ndim=1),
     order: qd.types.ndarray(),
     cell_start: qd.types.ndarray(),
     is_isolated: qd.types.ndarray(),
@@ -143,32 +143,24 @@ def kernel_isolated_particles(
 ):
     n_pts = points.shape[0]
     for i_p in range(n_pts):
-        px = points[i_p, 0]
-        py = points[i_p, 1]
-        pz = points[i_p, 2]
-        cx = qd.floor(px * inv_d, gs.qd_int) - min_x
-        cy = qd.floor(py * inv_d, gs.qd_int) - min_y
-        cz = qd.floor(pz * inv_d, gs.qd_int) - min_z
+        pos = points[i_p]
+        cell = qd.floor(pos * inv_d, gs.qd_int) - qd.Vector([min_x, min_y, min_z])
         isolated_flag = 1
         # Test the home cell first so interior fluid particles exit without visiting outer stencil cells.
-        i_slot_home = (cx * sy + cy) * sz + cz
+        i_slot_home = (cell[0] * sy + cell[1]) * sz + cell[2]
         for j_p_ in range(cell_start[i_slot_home], cell_start[i_slot_home + 1]):
             if isolated_flag != 0:
                 j_p = order[j_p_]
-                if i_p != j_p:
-                    ddx = px - points[j_p, 0]
-                    ddy = py - points[j_p, 1]
-                    ddz = pz - points[j_p, 2]
-                    if ddx**2 + ddy**2 + ddz**2 <= d_sq:
-                        isolated_flag = 0
+                if i_p != j_p and (pos - points[j_p]).norm_sqr() <= d_sq:
+                    isolated_flag = 0
         for dx in range(-1, 2):
-            nx = cx + dx
+            nx = cell[0] + dx
             if 0 <= nx < sx and isolated_flag != 0:
                 for dy in range(-1, 2):
-                    ny = cy + dy
+                    ny = cell[1] + dy
                     if 0 <= ny < sy and isolated_flag != 0:
                         for dz in range(-1, 2):
-                            nz = cz + dz
+                            nz = cell[2] + dz
                             if (dx != 0 or dy != 0 or dz != 0) and 0 <= nz < sz and isolated_flag != 0:
                                 i_slot = (nx * sy + ny) * sz + nz
                                 i_p_start = cell_start[i_slot]
@@ -176,18 +168,14 @@ def kernel_isolated_particles(
                                 for j_p_ in range(i_p_start, i_p_end):
                                     if isolated_flag != 0:
                                         j_p = order[j_p_]
-                                        if i_p != j_p:
-                                            ddx = px - points[j_p, 0]
-                                            ddy = py - points[j_p, 1]
-                                            ddz = pz - points[j_p, 2]
-                                            if ddx**2 + ddy**2 + ddz**2 <= d_sq:
-                                                isolated_flag = 0
+                                        if i_p != j_p and (pos - points[j_p]).norm_sqr() <= d_sq:
+                                            isolated_flag = 0
         is_isolated[i_p] = isolated_flag
 
 
 @qd.kernel(fastcache=True)
 def kernel_isolated_particles_sparse(
-    points: qd.types.ndarray(),
+    points: qd.types.ndarray(element_shape=(3,), ndim=1),
     cell_id: qd.types.ndarray(),
     order: qd.types.ndarray(),
     cell_start: qd.types.ndarray(),
@@ -197,20 +185,14 @@ def kernel_isolated_particles_sparse(
 ):
     n_pts = points.shape[0]
     for i_p in range(n_pts):
-        px = points[i_p, 0]
-        py = points[i_p, 1]
-        pz = points[i_p, 2]
+        pos = points[i_p]
         i_cell = cell_id[i_p]
         isolated_flag = 1
         for j_p_ in range(cell_start[i_cell], cell_start[i_cell + 1]):
             if isolated_flag != 0:
                 j_p = order[j_p_]
-                if i_p != j_p:
-                    ddx = px - points[j_p, 0]
-                    ddy = py - points[j_p, 1]
-                    ddz = pz - points[j_p, 2]
-                    if ddx**2 + ddy**2 + ddz**2 <= d_sq:
-                        isolated_flag = 0
+                if i_p != j_p and (pos - points[j_p]).norm_sqr() <= d_sq:
+                    isolated_flag = 0
         for i_nbr in range(27):
             if i_nbr != 13 and isolated_flag != 0:
                 j_cell = nbr_cells[i_cell, i_nbr]
@@ -220,20 +202,16 @@ def kernel_isolated_particles_sparse(
                     for j_p_ in range(i_p_start, i_p_end):
                         if isolated_flag != 0:
                             j_p = order[j_p_]
-                            if i_p != j_p:
-                                ddx = px - points[j_p, 0]
-                                ddy = py - points[j_p, 1]
-                                ddz = pz - points[j_p, 2]
-                                if ddx**2 + ddy**2 + ddz**2 <= d_sq:
-                                    isolated_flag = 0
+                            if i_p != j_p and (pos - points[j_p]).norm_sqr() <= d_sq:
+                                isolated_flag = 0
         is_isolated[i_p] = isolated_flag
 
 
 @qd.kernel(fastcache=True)
 def kernel_mark_density_and_halo_blocks(
-    points: qd.types.ndarray(),
+    points: qd.types.ndarray(element_shape=(3,), ndim=1),
     dense_map: qd.types.ndarray(),
-    blk_coords: qd.types.ndarray(),
+    blk_coords: qd.types.ndarray(element_shape=(3,), ndim=1),
     blk_slots: qd.types.ndarray(),
     n_blks_buf: qd.types.ndarray(),
     p_bcount: qd.types.ndarray(),
@@ -246,26 +224,19 @@ def kernel_mark_density_and_halo_blocks(
     n_pts = points.shape[0]
     n_grid_slots = dense_map.shape[0]
     for i_p in range(n_pts):
-        fx = qd.floor(points[i_p, 0], gs.qd_int)
-        fy = qd.floor(points[i_p, 1], gs.qd_int)
-        fz = qd.floor(points[i_p, 2], gs.qd_int)
-        bx0 = (fx - 3) >> 4
-        bx1 = (fx + 4) >> 4
-        by0 = (fy - 3) >> 4
-        by1 = (fy + 4) >> 4
-        bz0 = (fz - 3) >> 4
-        bz1 = (fz + 4) >> 4
-        p_bcount[i_p] = (bx1 - bx0 + 1) * (by1 - by0 + 1) * (bz1 - bz0 + 1)
-        for bx in range(bx0, bx1 + 1):
-            for by in range(by0, by1 + 1):
-                for bz in range(bz0, bz1 + 1):
+        fpos = qd.floor(points[i_p], gs.qd_int)
+        b0 = (fpos - 3) >> 4
+        b1 = (fpos + 4) >> 4
+        span = b1 - b0 + 1
+        p_bcount[i_p] = span[0] * span[1] * span[2]
+        for bx in range(b0[0], b1[0] + 1):
+            for by in range(b0[1], b1[1] + 1):
+                for bz in range(b0[2], b1[2] + 1):
                     i_slot = ((bx - min_x) * sy + (by - min_y)) * sz + (bz - min_z)
                     if dense_map[i_slot] == -2:
                         if qd.atomic_max(dense_map[i_slot], -1) == -2:
                             i_blk = qd.atomic_add(n_blks_buf[1], 1)
-                            blk_coords[i_blk, 0] = bx
-                            blk_coords[i_blk, 1] = by
-                            blk_coords[i_blk, 2] = bz
+                            blk_coords[i_blk] = qd.Vector([bx, by, bz])
                             blk_slots[i_blk] = i_slot
 
     for _ in range(1):
@@ -273,30 +244,24 @@ def kernel_mark_density_and_halo_blocks(
 
     for i_blk in range(n_grid_slots):
         if i_blk < n_blks_buf[0]:
-            bx0 = blk_coords[i_blk, 0]
-            by0 = blk_coords[i_blk, 1]
-            bz0 = blk_coords[i_blk, 2]
+            b0 = blk_coords[i_blk]
             for dx in range(2):
                 for dy in range(2):
                     for dz in range(2):
                         if dx != 0 or dy != 0 or dz != 0:
-                            hx = bx0 - dx
-                            hy = by0 - dy
-                            hz = bz0 - dz
-                            i_slot = ((hx - min_x) * sy + (hy - min_y)) * sz + (hz - min_z)
+                            halo = b0 - qd.Vector([dx, dy, dz])
+                            i_slot = ((halo[0] - min_x) * sy + (halo[1] - min_y)) * sz + (halo[2] - min_z)
                             if dense_map[i_slot] == -2:
                                 if qd.atomic_max(dense_map[i_slot], -1) == -2:
                                     i_blk_halo = qd.atomic_add(n_blks_buf[1], 1)
-                                    blk_coords[i_blk_halo, 0] = hx
-                                    blk_coords[i_blk_halo, 1] = hy
-                                    blk_coords[i_blk_halo, 2] = hz
+                                    blk_coords[i_blk_halo] = halo
                                     blk_slots[i_blk_halo] = i_slot
 
 
 @qd.kernel(fastcache=True)
 def kernel_build_field_and_mark_cells(
-    points: qd.types.ndarray(),
-    blk_coords: qd.types.ndarray(),
+    points: qd.types.ndarray(element_shape=(3,), ndim=1),
+    blk_coords: qd.types.ndarray(element_shape=(3,), ndim=1),
     blk_slots: qd.types.ndarray(),
     dense_map: qd.types.ndarray(),
     p_offset: qd.types.ndarray(),
@@ -352,19 +317,13 @@ def kernel_build_field_and_mark_cells(
     n_pts = points.shape[0]
     for i_p in range(n_pts):
         if is_dense:
-            fx = qd.floor(points[i_p, 0], gs.qd_int)
-            fy = qd.floor(points[i_p, 1], gs.qd_int)
-            fz = qd.floor(points[i_p, 2], gs.qd_int)
-            bx0 = (fx - 3) >> 4
-            bx1 = (fx + 4) >> 4
-            by0 = (fy - 3) >> 4
-            by1 = (fy + 4) >> 4
-            bz0 = (fz - 3) >> 4
-            bz1 = (fz + 4) >> 4
+            fpos = qd.floor(points[i_p], gs.qd_int)
+            b0 = (fpos - 3) >> 4
+            b1 = (fpos + 4) >> 4
             i_pair = p_offset[i_p]
-            for bx in range(bx0, bx1 + 1):
-                for by in range(by0, by1 + 1):
-                    for bz in range(bz0, bz1 + 1):
+            for bx in range(b0[0], b1[0] + 1):
+                for by in range(b0[1], b1[1] + 1):
+                    for bz in range(b0[2], b1[2] + 1):
                         i_slot = ((bx - min_x) * sy + (by - min_y)) * sz + (bz - min_z)
                         i_blk = dense_map[i_slot]
                         pair_bp[i_pair, 0] = i_blk
@@ -375,9 +334,8 @@ def kernel_build_field_and_mark_cells(
 
     for i_blk in range(n_blks):
         if is_dense:
-            bx0 = blk_coords[i_blk, 0] - min_x
-            by0 = blk_coords[i_blk, 1] - min_y
-            bz0 = blk_coords[i_blk, 2] - min_z
+            b0 = blk_coords[i_blk] - qd.Vector([min_x, min_y, min_z])
+            bx0, by0, bz0 = b0[0], b0[1], b0[2]
             i_nbr = 0
             for dx in range(-1, 2):
                 nx = bx0 + dx
@@ -428,9 +386,7 @@ def kernel_build_field_and_mark_cells(
                 sh_density[i_v_] = 0
                 sh_nearest[i_v_] = 0
             qd.simt.block.sync()
-            bx_f = qd.cast(blk_coords[i_blk, 0] * 16, gs.qd_float)
-            by_f = qd.cast(blk_coords[i_blk, 1] * 16, gs.qd_float)
-            bz_f = qd.cast(blk_coords[i_blk, 2] * 16, gs.qd_float)
+            blk_origin = qd.cast(blk_coords[i_blk] * 16, gs.qd_float)
             i_p_start = 0
             if i_blk > 0:
                 i_p_start = blk_pend[i_blk - 1]
@@ -441,37 +397,22 @@ def kernel_build_field_and_mark_cells(
                 i_rel = i_chunk_ * SPLAT_N_WARPS + i_warp
                 if i_rel < n_blk_p:
                     i_p = blk_pidx[i_p_start + i_rel]
-                    x = points[i_p, 0] - bx_f
-                    y = points[i_p, 1] - by_f
-                    z = points[i_p, 2] - bz_f
-                    fx = qd.floor(x, gs.qd_int)
-                    fy = qd.floor(y, gs.qd_int)
-                    fz = qd.floor(z, gs.qd_int)
-                    ix_lo = qd.max(0, fx - 3)
-                    ix_hi = qd.min(16, fx + 5)
-                    iy_lo = qd.max(0, fy - 3)
-                    iy_hi = qd.min(16, fy + 5)
-                    iz_lo = qd.max(0, fz - 3)
-                    iz_hi = qd.min(16, fz + 5)
-                    nx = qd.max(0, ix_hi - ix_lo)
-                    ny = qd.max(0, iy_hi - iy_lo)
-                    nz = qd.max(0, iz_hi - iz_lo)
-                    n_vox = nx * ny * nz
-                    nyz = ny * nz
+                    pos = points[i_p] - blk_origin
+                    fpos = qd.floor(pos, gs.qd_int)
+                    i_lo = qd.max(0, fpos - 3)
+                    i_hi = qd.min(16, fpos + 5)
+                    span = qd.max(0, i_hi - i_lo)
+                    nyz = span[1] * span[2]
+                    n_vox = span[0] * nyz
                     for i_vox_chunk_ in range((n_vox + 31) // 32):
                         i_vox_ = i_vox_chunk_ * 32 + i_lane
                         if i_vox_ < n_vox:
-                            ix = ix_lo + i_vox_ // nyz
                             rem = i_vox_ % nyz
-                            iy = iy_lo + rem // nz
-                            iz = iz_lo + rem % nz
-                            dx = qd.cast(ix, gs.qd_float) - x
-                            dy = qd.cast(iy, gs.qd_float) - y
-                            dz = qd.cast(iz, gs.qd_float) - z
-                            u = 1.0 - (dx**2 + dy**2 + dz**2) * 0.0625
+                            vox = i_lo + qd.Vector([i_vox_ // nyz, rem // span[2], rem % span[2]])
+                            u = 1.0 - (qd.cast(vox, gs.qd_float) - pos).norm_sqr() * 0.0625
                             if u > 0.0:
                                 w = poly6 * u**3
-                                i_v_ = (ix << 8) | (iy << 4) | iz
+                                i_v_ = (vox[0] << 8) | (vox[1] << 4) | vox[2]
                                 qd.atomic_add(sh_density[i_v_], qd.round(w * DENSITY_SCALE, gs.qd_int))
                                 qd.atomic_max(sh_nearest[i_v_], qd.bit_cast(w, gs.qd_int))
             qd.simt.block.sync()
@@ -495,38 +436,25 @@ def kernel_build_field_and_mark_cells(
         for i_pair, i_lane in qd.ndrange(n_pairs, N_LANES):
             i_blk = pair_bp[i_pair, 0]
             i_p = pair_bp[i_pair, 1]
-            x = points[i_p, 0] - qd.cast(blk_coords[i_blk, 0] * 16, gs.qd_float)
-            y = points[i_p, 1] - qd.cast(blk_coords[i_blk, 1] * 16, gs.qd_float)
-            z = points[i_p, 2] - qd.cast(blk_coords[i_blk, 2] * 16, gs.qd_float)
-            fx = qd.floor(x, gs.qd_int)
-            fy = qd.floor(y, gs.qd_int)
-            fz = qd.floor(z, gs.qd_int)
-            ix_lo = qd.max(0, fx - 3)
-            ix_hi = qd.min(16, fx + 5)
-            iy_lo = qd.max(0, fy - 3)
-            iy_hi = qd.min(16, fy + 5)
-            iz_lo = qd.max(0, fz - 3)
-            iz_hi = qd.min(16, fz + 5)
-            nx = qd.max(0, ix_hi - ix_lo)
-            ny = qd.max(0, iy_hi - iy_lo)
-            nz = qd.max(0, iz_hi - iz_lo)
-            n_vox = nx * ny * nz
-            nyz = ny * nz
+            pos = points[i_p] - qd.cast(blk_coords[i_blk] * 16, gs.qd_float)
+            fpos = qd.floor(pos, gs.qd_int)
+            i_lo = qd.max(0, fpos - 3)
+            i_hi = qd.min(16, fpos + 5)
+            span = qd.max(0, i_hi - i_lo)
+            nyz = span[1] * span[2]
+            n_vox = span[0] * nyz
             for i_chunk_ in range((n_vox + N_LANES - 1) // N_LANES):
                 i_vox_ = i_chunk_ * N_LANES + i_lane
                 if i_vox_ < n_vox:
-                    ix = ix_lo + i_vox_ // nyz
                     rem = i_vox_ % nyz
-                    iy = iy_lo + rem // nz
-                    iz = iz_lo + rem % nz
-                    dx = qd.cast(ix, gs.qd_float) - x
-                    dy = qd.cast(iy, gs.qd_float) - y
-                    dz = qd.cast(iz, gs.qd_float) - z
-                    u = 1.0 - (dx**2 + dy**2 + dz**2) * 0.0625
+                    vox = i_lo + qd.Vector([i_vox_ // nyz, rem // span[2], rem % span[2]])
+                    u = 1.0 - (qd.cast(vox, gs.qd_float) - pos).norm_sqr() * 0.0625
                     if u > 0.0:
                         w = poly6 * u**3
-                        qd.atomic_add(density_fixed[i_blk, ix, iy, iz], qd.round(w * DENSITY_SCALE, gs.qd_int))
-                        qd.atomic_max(vol[CH_NEAREST, i_blk, ix, iy, iz], w)
+                        qd.atomic_add(
+                            density_fixed[i_blk, vox[0], vox[1], vox[2]], qd.round(w * DENSITY_SCALE, gs.qd_int)
+                        )
+                        qd.atomic_max(vol[CH_NEAREST, i_blk, vox[0], vox[1], vox[2]], w)
 
         for i_vox in range(n_density * 4096):
             i_blk = i_vox >> 12
@@ -784,18 +712,14 @@ def func_taubin_pass(
     cq_start: qd.types.ndarray(),
     v_aux: qd.types.ndarray(),
     nbr26_weights: qd.types.ndarray(),
-    v_buf: qd.types.ndarray(),
+    v_buf: qd.types.ndarray(element_shape=(3,), ndim=2),
     rate: float,
     src_ch: qd.template(),
     dst_ch: qd.template(),
 ):
     i_cell = vert_cell[i_v]
-    vx = v_buf[src_ch, i_v, 0]
-    vy = v_buf[src_ch, i_v, 1]
-    vz = v_buf[src_ch, i_v, 2]
-    sx = gs.qd_float(0.0)
-    sy = gs.qd_float(0.0)
-    sz = gs.qd_float(0.0)
+    pos = v_buf[src_ch, i_v]
+    disp = qd.Vector.zero(gs.qd_float, 3)
     w_sum = gs.qd_float(0.0)
     n_nbrs = cell_nbrs[i_cell, 26]
     for i_nbr_ in range(n_nbrs):
@@ -807,18 +731,14 @@ def func_taubin_pass(
         for j_v in range(j_v_start, j_v_end):
             wj = v_aux[0, j_v] * dw
             w_sum = w_sum + wj
-            sx = sx + wj * (v_buf[src_ch, j_v, 0] - vx)
-            sy = sy + wj * (v_buf[src_ch, j_v, 1] - vy)
-            sz = sz + wj * (v_buf[src_ch, j_v, 2] - vz)
+            disp = disp + wj * (v_buf[src_ch, j_v] - pos)
     scale = rate * v_aux[1, i_v] / (1.0 + w_sum)
-    v_buf[dst_ch, i_v, 0] = vx + scale * sx
-    v_buf[dst_ch, i_v, 1] = vy + scale * sy
-    v_buf[dst_ch, i_v, 2] = vz + scale * sz
+    v_buf[dst_ch, i_v] = pos + scale * disp
 
 
 @qd.kernel(fastcache=True)
 def kernel_extract_smooth_triangulate(
-    blk_coords: qd.types.ndarray(),
+    blk_coords: qd.types.ndarray(element_shape=(3,), ndim=1),
     cell_meta: qd.types.ndarray(),
     cell_samples: qd.types.ndarray(),
     cq_start: qd.types.ndarray(),
@@ -826,13 +746,13 @@ def kernel_extract_smooth_triangulate(
     nbr_blk: qd.types.ndarray(),
     lut: qd.types.ndarray(),
     nbr26_weights: qd.types.ndarray(),
-    v_buf: qd.types.ndarray(),
-    normals_fixed: qd.types.ndarray(),
+    v_buf: qd.types.ndarray(element_shape=(3,), ndim=2),
+    normals_fixed: qd.types.ndarray(element_shape=(3,), ndim=1),
     v_aux: qd.types.ndarray(),
     vert_cell: qd.types.ndarray(),
     quads: qd.types.ndarray(),
     cell_nbrs: qd.types.ndarray(),
-    faces: qd.types.ndarray(),
+    faces: qd.types.ndarray(element_shape=(3,), ndim=1),
     n_cells: int,
     n_verts: int,
     n_quads: int,
@@ -862,17 +782,13 @@ def kernel_extract_smooth_triangulate(
         lx = cell_meta[i_cell, 1]
         ly = cell_meta[i_cell, 2]
         lz = cell_meta[i_cell, 3]
-        cx_i = qd.cast(blk_coords[i_blk, 0] * 16 + lx, gs.qd_float)
-        cy_i = qd.cast(blk_coords[i_blk, 1] * 16 + ly, gs.qd_float)
-        cz_i = qd.cast(blk_coords[i_blk, 2] * 16 + lz, gs.qd_float)
+        cell_origin = qd.cast(blk_coords[i_blk] * 16 + qd.Vector([lx, ly, lz]), gs.qd_float)
         cfg = cell_meta[i_cell, 4]
         i_v_start = cq_start[0, i_cell]
         n_comp = lut[OFF_N_COMPONENTS + cfg]
         strength_i = cell_samples[i_cell, 8]
         for i_comp in range(n_comp):
-            px = gs.qd_float(0.0)
-            py = gs.qd_float(0.0)
-            pz = gs.qd_float(0.0)
+            p_local = qd.Vector.zero(gs.qd_float, 3)
             n_crossings = 0
             for i_edge in qd.static(range(12)):
                 if lut[OFF_EDGE_COMPONENT + cfg * 12 + i_edge] == i_comp:
@@ -882,34 +798,17 @@ def kernel_extract_smooth_triangulate(
                     hi = cell_samples[i_cell, eb]
                     t_e = lo / (lo - hi)
                     om_t = 1.0 - t_e
-                    px = (
-                        px
-                        + om_t * qd.cast(lut[OFF_CORNERS + ea * 3], gs.qd_float)
-                        + t_e * qd.cast(lut[OFF_CORNERS + eb * 3], gs.qd_float)
-                    )
-                    py = (
-                        py
-                        + om_t * qd.cast(lut[OFF_CORNERS + ea * 3 + 1], gs.qd_float)
-                        + t_e * qd.cast(lut[OFF_CORNERS + eb * 3 + 1], gs.qd_float)
-                    )
-                    pz = (
-                        pz
-                        + om_t * qd.cast(lut[OFF_CORNERS + ea * 3 + 2], gs.qd_float)
-                        + t_e * qd.cast(lut[OFF_CORNERS + eb * 3 + 2], gs.qd_float)
-                    )
+                    for i in qd.static(range(3)):
+                        p_local[i] = (
+                            p_local[i]
+                            + om_t * qd.cast(lut[OFF_CORNERS + ea * 3 + i], gs.qd_float)
+                            + t_e * qd.cast(lut[OFF_CORNERS + eb * 3 + i], gs.qd_float)
+                        )
                     n_crossings = n_crossings + 1
-            inv_n = 1.0 / qd.cast(n_crossings, gs.qd_float)
-            px = px * inv_n
-            py = py * inv_n
-            pz = pz * inv_n
-            dx = px - 0.5
-            dy = py - 0.5
-            dz = pz - 0.5
+            p_local = p_local / qd.cast(n_crossings, gs.qd_float)
             i_v = i_v_start + i_comp
-            v_aux[0, i_v] = 1.0 - (4.0 / 3.0) * (dx**2 + dy**2 + dz**2)
-            v_buf[V_POS, i_v, 0] = cx_i + px
-            v_buf[V_POS, i_v, 1] = cy_i + py
-            v_buf[V_POS, i_v, 2] = cz_i + pz
+            v_aux[0, i_v] = 1.0 - (4.0 / 3.0) * (p_local - 0.5).norm_sqr()
+            v_buf[V_POS, i_v] = cell_origin + p_local
             v_aux[1, i_v] = strength_i
             vert_cell[i_v] = i_cell
 
@@ -1018,85 +917,38 @@ def kernel_extract_smooth_triangulate(
             va = quads[i_q, 3]
             vb = quads[i_q, 1]
 
-        p0x, p0y, p0z = v_buf[V_POS, v0, 0], v_buf[V_POS, v0, 1], v_buf[V_POS, v0, 2]
-        pax, pay, paz = v_buf[V_POS, va, 0], v_buf[V_POS, va, 1], v_buf[V_POS, va, 2]
-        p2x, p2y, p2z = v_buf[V_POS, v2, 0], v_buf[V_POS, v2, 1], v_buf[V_POS, v2, 2]
-        pbx, pby, pbz = v_buf[V_POS, vb, 0], v_buf[V_POS, vb, 1], v_buf[V_POS, vb, 2]
+        p0, pa, p2, pb = v_buf[V_POS, v0], v_buf[V_POS, va], v_buf[V_POS, v2], v_buf[V_POS, vb]
+        e1, e2, e3 = pa - p0, p2 - p0, pb - p0
 
-        e1x, e1y, e1z = pax - p0x, pay - p0y, paz - p0z
-        e2x, e2y, e2z = p2x - p0x, p2y - p0y, p2z - p0z
-        e3x, e3y, e3z = pbx - p0x, pby - p0y, pbz - p0z
+        n0 = e1.cross(e2)
+        n1 = e2.cross(e3)
+        agree0 = n0.dot(n1) / qd.max(n0.norm() * n1.norm(), 1e-30)
 
-        n0x, n0y, n0z = e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x
-        n1x, n1y, n1z = e2y * e3z - e2z * e3y, e2z * e3x - e2x * e3z, e2x * e3y - e2y * e3x
-        norm0 = qd.max(qd.sqrt(n0x**2 + n0y**2 + n0z**2) * qd.sqrt(n1x**2 + n1y**2 + n1z**2), 1e-30)
-        agree0 = (n0x * n1x + n0y * n1y + n0z * n1z) / norm0
-
-        m0x, m0y, m0z = e1y * e3z - e1z * e3y, e1z * e3x - e1x * e3z, e1x * e3y - e1y * e3x
-        f1x, f1y, f1z = p2x - pax, p2y - pay, p2z - paz
-        f2x, f2y, f2z = pbx - pax, pby - pay, pbz - paz
-        m1x, m1y, m1z = f1y * f2z - f1z * f2y, f1z * f2x - f1x * f2z, f1x * f2y - f1y * f2x
-        norm1 = qd.max(qd.sqrt(m0x**2 + m0y**2 + m0z**2) * qd.sqrt(m1x**2 + m1y**2 + m1z**2), 1e-30)
-        agree1 = (m0x * m1x + m0y * m1y + m0z * m1z) / norm1
+        m0 = e1.cross(e3)
+        m1 = (p2 - pa).cross(pb - pa)
+        agree1 = m0.dot(m1) / qd.max(m0.norm() * m1.norm(), 1e-30)
 
         i_f = 2 * i_q
-        if agree1 > agree0 + DIAGONAL_MARGIN:
-            faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = v0, va, vb
-            faces[i_f + 1, 0], faces[i_f + 1, 1], faces[i_f + 1, 2] = va, v2, vb
-            m0x_i = qd.round(m0x * NORMAL_SCALE, gs.qd_int)
-            m0y_i = qd.round(m0y * NORMAL_SCALE, gs.qd_int)
-            m0z_i = qd.round(m0z * NORMAL_SCALE, gs.qd_int)
-            m1x_i = qd.round(m1x * NORMAL_SCALE, gs.qd_int)
-            m1y_i = qd.round(m1y * NORMAL_SCALE, gs.qd_int)
-            m1z_i = qd.round(m1z * NORMAL_SCALE, gs.qd_int)
-            # Combine the two triangle normals on the shared diagonal vertices before issuing atomics
-            msx_i, msy_i, msz_i = m0x_i + m1x_i, m0y_i + m1y_i, m0z_i + m1z_i
-            qd.atomic_add(normals_fixed[v0, 0], m0x_i)
-            qd.atomic_add(normals_fixed[v0, 1], m0y_i)
-            qd.atomic_add(normals_fixed[v0, 2], m0z_i)
-            qd.atomic_add(normals_fixed[va, 0], msx_i)
-            qd.atomic_add(normals_fixed[va, 1], msy_i)
-            qd.atomic_add(normals_fixed[va, 2], msz_i)
-            qd.atomic_add(normals_fixed[vb, 0], msx_i)
-            qd.atomic_add(normals_fixed[vb, 1], msy_i)
-            qd.atomic_add(normals_fixed[vb, 2], msz_i)
-            qd.atomic_add(normals_fixed[v2, 0], m1x_i)
-            qd.atomic_add(normals_fixed[v2, 1], m1y_i)
-            qd.atomic_add(normals_fixed[v2, 2], m1z_i)
+        use_diag1 = agree1 > agree0 + DIAGONAL_MARGIN
+        if use_diag1:
+            faces[i_f] = qd.Vector([v0, va, vb])
+            faces[i_f + 1] = qd.Vector([va, v2, vb])
         else:
-            faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = v0, va, v2
-            faces[i_f + 1, 0], faces[i_f + 1, 1], faces[i_f + 1, 2] = v0, v2, vb
-            n0x_i = qd.round(n0x * NORMAL_SCALE, gs.qd_int)
-            n0y_i = qd.round(n0y * NORMAL_SCALE, gs.qd_int)
-            n0z_i = qd.round(n0z * NORMAL_SCALE, gs.qd_int)
-            n1x_i = qd.round(n1x * NORMAL_SCALE, gs.qd_int)
-            n1y_i = qd.round(n1y * NORMAL_SCALE, gs.qd_int)
-            n1z_i = qd.round(n1z * NORMAL_SCALE, gs.qd_int)
-            nsx_i, nsy_i, nsz_i = n0x_i + n1x_i, n0y_i + n1y_i, n0z_i + n1z_i
-            qd.atomic_add(normals_fixed[v0, 0], nsx_i)
-            qd.atomic_add(normals_fixed[v0, 1], nsy_i)
-            qd.atomic_add(normals_fixed[v0, 2], nsz_i)
-            qd.atomic_add(normals_fixed[va, 0], n0x_i)
-            qd.atomic_add(normals_fixed[va, 1], n0y_i)
-            qd.atomic_add(normals_fixed[va, 2], n0z_i)
-            qd.atomic_add(normals_fixed[v2, 0], nsx_i)
-            qd.atomic_add(normals_fixed[v2, 1], nsy_i)
-            qd.atomic_add(normals_fixed[v2, 2], nsz_i)
-            qd.atomic_add(normals_fixed[vb, 0], n1x_i)
-            qd.atomic_add(normals_fixed[vb, 1], n1y_i)
-            qd.atomic_add(normals_fixed[vb, 2], n1z_i)
+            faces[i_f] = qd.Vector([v0, va, v2])
+            faces[i_f + 1] = qd.Vector([v0, v2, vb])
+        # Combine the two triangle normals on the shared diagonal vertices before issuing atomics
+        t0_i = qd.round(qd.select(use_diag1, m0, n0) * NORMAL_SCALE, gs.qd_int)
+        t1_i = qd.round(qd.select(use_diag1, m1, n1) * NORMAL_SCALE, gs.qd_int)
+        ts_i = t0_i + t1_i
+        qd.atomic_add(normals_fixed[qd.select(use_diag1, v0, va)], t0_i)
+        qd.atomic_add(normals_fixed[qd.select(use_diag1, va, v0)], ts_i)
+        qd.atomic_add(normals_fixed[qd.select(use_diag1, vb, v2)], ts_i)
+        qd.atomic_add(normals_fixed[qd.select(use_diag1, v2, vb)], t1_i)
 
     for i_v in range(n_verts):
-        v_buf[V_POS, i_v, 0] = v_buf[V_POS, i_v, 0] * radius
-        v_buf[V_POS, i_v, 1] = v_buf[V_POS, i_v, 1] * radius
-        v_buf[V_POS, i_v, 2] = v_buf[V_POS, i_v, 2] * radius
-        nx = qd.cast(normals_fixed[i_v, 0], gs.qd_float)
-        ny = qd.cast(normals_fixed[i_v, 1], gs.qd_float)
-        nz = qd.cast(normals_fixed[i_v, 2], gs.qd_float)
-        inv_len = 1.0 / qd.max(qd.sqrt(nx**2 + ny**2 + nz**2), 1e-10)
-        v_buf[V_NRM, i_v, 0] = nx * inv_len
-        v_buf[V_NRM, i_v, 1] = ny * inv_len
-        v_buf[V_NRM, i_v, 2] = nz * inv_len
+        v_buf[V_POS, i_v] = v_buf[V_POS, i_v] * radius
+        nrm = qd.cast(normals_fixed[i_v], gs.qd_float)
+        v_buf[V_NRM, i_v] = nrm / qd.max(nrm.norm(), 1e-10)
 
 
 def _sync_mps(device: torch.device) -> None:
