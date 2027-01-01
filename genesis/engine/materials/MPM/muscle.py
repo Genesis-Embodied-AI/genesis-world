@@ -7,7 +7,6 @@ from genesis.typing import PositiveFloat, PositiveInt
 from .elastic import Elastic
 
 
-@qd.data_oriented
 class Muscle(Elastic):
     """
     The muscle material class for MPM.
@@ -30,9 +29,8 @@ class Muscle(Elastic):
     model: Literal["corotation", "neohooken"] = "neohooken"
     n_groups: PositiveInt = 1
 
-    @qd.func
-    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        # The fibers pull along their direction with the stiffness of the material
-        stress = self._func_update_stress_elastic(U, S, V, F_tmp, F_new, J)
-        stress += self.E * actu * F_tmp @ m_dir.outer_product(m_dir) @ F_tmp.transpose()
-        return stress
+
+@qd.func
+def func_muscle_stress(stiffness: float, actu: float, F: qd.types.matrix(3, 3), muscle_direction: qd.types.vector(3)):
+    """Return the active stress of the fibers of a muscle particle, which adds to the stress of its elastic model."""
+    return stiffness * actu * F @ muscle_direction.outer_product(muscle_direction) @ F.transpose()
