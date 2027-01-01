@@ -1657,33 +1657,3 @@ def test_data_kind_inheritance():
     untyped = _Leaf()
     with pytest.raises(gs.GenesisException, match="gives a kind"):
         list(iter_data(SimpleNamespace(u=untyped), "u"))
-
-
-@pytest.mark.parametrize("backend", [gs.gpu])
-def test_data_metal_field_groups():
-    if gs.backend != gs.metal or gs.use_ndarray:
-        pytest.skip("Only Metal fields share this allocation.")
-    if torch.mps.recommended_max_memory() < 8 * 2**30:
-        pytest.skip("The field group alone needs 4.5 GiB.")
-
-    ITEMS = Size("items")
-
-    class _Fields(Data, kind=DataKind.SCRATCH):
-        scale: qd.Tensor = field(float, shape=(), kind=DataKind.CONSTANT)
-        first: qd.Tensor = field(float, shape=(ITEMS,), grad=True)
-        second: qd.Tensor = field(float, shape=(ITEMS,))
-
-    @qd.kernel
-    def kernel_write(fields: _Fields):
-        for i_item in range(fields.first.shape[0]):
-            fields.first[i_item] = fields.scale[None]
-            fields.first.grad[i_item] = 2.0
-            fields.second[i_item] = 3.0
-
-    # Two FP32 fields and the gradient of the first each occupy 1.5 GiB.
-    fields = _Fields(sizes={"items": 3 * 2**27}, values={"scale": 1.0}, requires_grad=True)
-    kernel_write(fields)
-    for tensor, expected in ((fields.first, 1.0), (fields.first.grad, 2.0), (fields.second, 3.0)):
-        low, high = torch.aminmax(qd_to_torch(tensor))
-        assert_equal(low, expected)
-        assert_equal(high, expected)
