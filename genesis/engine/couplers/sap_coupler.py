@@ -2779,14 +2779,15 @@ def kernel_init_sap_solve(
     The entities in contact start from their velocities at the start of the substep, the solution of the previous one,
     which the contacts of a resting or slowly changing scene leave close to the solution of this one, where the free
     velocities are far from it. The rigid entities without contact start from their free velocities, which solve their
-    share of the cost exactly, and the FEM entities without contact from their inertia guess.
+    share of the cost exactly. FEM entities without contacts or constrained vertices start from their inertia guess.
+    With constrained vertices gravity can be balanced by the elastic forces, so start from the previous velocity.
     """
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
     n_newton_left[()] = sap_info.n_newton_iterations[None]
     if qd.static(sap_config.has_fem):
         # The velocities of the FEM vertices of each entity, which are also the reference of its cost, and the inertia
         # of the rigid motions of the entity, which their Hessian starts from at every Newton iteration. A free vertex
-        # of an entity in contact starts from its velocity at the start of the substep, and of an entity without contact
+        # of an entity with contacts or constraints starts from its velocity at the start of the substep, and otherwise
         # from the inertia guess, which gravity alone moves. A constrained vertex starts from the velocity that follows
         # its constraint. The rigid motion (c_lin, c_ang) moves a vertex at c_lin + c_ang x offset, offset its position
         # relative to x_ref, whose inertia sums the inertia of each vertex in the cost times offset^T offset over the
@@ -2813,6 +2814,17 @@ def kernel_init_sap_solve(
                             n_contact_verts = n_contact_verts + 1
                 if qd.static(N_LANES > 1):
                     n_contact_verts = su.qd_block_sum(n_contact_verts)
+            # Check only this entity's pins. Other entities in the environment may be falling freely.
+            has_pin = False
+            for i_chunk in range((vertex_constraints.n_constraints[i_b] + N_LANES - 1) // N_LANES):
+                i_con = i_chunk * N_LANES + i_lane
+                if i_con >= vertex_constraints.n_constraints[i_b]:
+                    continue
+                i_pin = vertex_constraints.vertex_idx[i_con, i_b]
+                if i_v_start <= i_pin and i_pin < i_v_end:
+                    has_pin = True
+            if qd.static(N_LANES > 1):
+                has_pin = su.qd_block_any(has_pin)
             x_ref = fem_state.vertices.pos[i_v_start, i_b]
             # The mass, then its first and second moments
             mass = gs.qd_float(0.0)
@@ -2825,7 +2837,7 @@ def kernel_init_sap_solve(
                     v = fem_state.vertices.vel_next[i_v, i_b]
                     if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
                         v = fem_state.vertices.vel[i_v, i_b]
-                        if n_contact_verts == 0:
+                        if n_contact_verts == 0 and not has_pin:
                             v = v + fem_info.gravity[i_b] * dt
                         fem_state.vertices.vel_next[i_v, i_b] = v
                         fem_state.vertices.pos_next[i_v, i_b] = fem_state.vertices.pos[i_v, i_b] + v * dt
@@ -4223,7 +4235,13 @@ def func_compute_fem_vertex(
         impulse = sap_state.fem_vertices.impulse[i_v, i_b]
         v = sap_state.fem_vertices.v[i_v, i_b]
         sums[VERTEX_DOF_SUM.GRAD_NORM_SQ] = grad.dot(prec_free @ grad)
-        sums[VERTEX_DOF_SUM.MOMENTUM_NORM_SQ] = v.dot(diag3x3_free @ v)
+        # The diagonal omits the cancellations between neighbouring vertices moving together. In a stiff
+        # mesh it can overestimate the momentum scale enough to accept the initial guess while the elastic
+        # forces are unbalanced. Use the geometric mean of the inertial and block scales, equal in free fall
+        # without stiffness. Take the roots separately to avoid squaring the range of the two energies.
+        inertia_norm = qd.sqrt(inertia * v.norm_sqr())
+        block_norm = qd.sqrt(qd.max(0.0, v.dot(diag3x3_free @ v)))
+        sums[VERTEX_DOF_SUM.MOMENTUM_NORM_SQ] = inertia_norm * block_norm
         sums[VERTEX_DOF_SUM.IMPULSE_NORM_SQ] = impulse.dot(prec_free @ impulse)
     if qd.static(op == VERTEX_DOF_OP.PCG_INIT):
         r = -sap_state.fem_vertices.grad[i_v, i_b]
@@ -5089,8 +5107,6 @@ def func_one_exact_linesearch_iter(
         if is_first_pass:
             sap_state.envs.is_linesearch_active[i_b] = sap_state.envs.d_ell_d_alpha[i_b] > 0.0
             is_slope_roundoff = -sap_state.envs.slope[i_b] < cost_tol
-            if is_slope_roundoff and is_stagnating:
-                sap_state.envs.is_active[i_b] = False
             # When the slope is round-off, the full step is taken and the line search ends
             if sap_state.envs.is_linesearch_active[i_b] and is_slope_roundoff:
                 sap_state.envs.is_linesearch_active[i_b] = False
@@ -5105,6 +5121,24 @@ def func_one_exact_linesearch_iter(
                         sap_state.rigid_dofs.v[i_d, i_b] = (
                             sap_state.rigid_dofs.v_prev[i_d, i_b] + sap_state.rigid_dofs.x[i_d, i_b]
                         )
+            if is_slope_roundoff and is_stagnating:
+                # A large contact cost can hide progress in the FEM residual. If the accepted step
+                # changed a velocity, let the next Newton iteration check the gradient at that velocity.
+                changed = False
+                if qd.static(sap_config.has_fem):
+                    for i_v in range(sap_state.fem_vertices.v.shape[0]):
+                        v = sap_state.fem_vertices.v[i_v, i_b]
+                        if (v != sap_state.fem_vertices.v_prev[i_v, i_b]).any():
+                            changed = True
+                            break
+                    if qd.static(sap_config.has_rigid):
+                        if not changed:
+                            for i_d in range(sap_state.rigid_dofs.v.shape[0]):
+                                if sap_state.rigid_dofs.v[i_d, i_b] != sap_state.rigid_dofs.v_prev[i_d, i_b]:
+                                    changed = True
+                                    break
+                if not changed:
+                    sap_state.envs.is_active[i_b] = False
             if sap_state.envs.is_linesearch_active[i_b]:
                 max_step_size = sap_info.linesearch_max_step_size[None]
                 sap_state.envs.d_ell_d_alpha_scale[i_b] = -sap_state.envs.slope[i_b]

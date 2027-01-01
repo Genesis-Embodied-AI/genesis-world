@@ -1566,3 +1566,45 @@ def test_implicit_sap_coupler_hard_constraint_and_collision(xml_path, tol, show_
     assert_allclose(com_pos_z_f - com_pos_0[..., 2], com_pos_delta, tol=0.05)
     sphere_center = sphere.get_verts_pos()[..., sphere_center_idx, :]
     assert_allclose(sphere_center, sphere_target_poss, tol=tol)
+
+
+@pytest.mark.precision("32")
+def test_sap_thin_block_energy(show_viewer):
+    """An isolated, initially unstretched block cannot gain energy from its own elastic forces."""
+    density = 400.0
+    young = 1e7
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=0.0025, substeps=1, gravity=(0.0, 0.0, 0.0)),
+        fem_options=gs.options.FEMOptions(use_implicit_solver=True, damping_alpha=5.0, damping_beta=0.005),
+        coupler_options=gs.options.SAPCouplerOptions(),
+        show_viewer=show_viewer,
+    )
+    block = scene.add_entity(
+        morph=gs.morphs.Box(size=(0.8, 0.01, 0.01)),
+        material=gs.materials.FEM.Elastic(E=young, rho=density, nu=0.0, model="linear"),
+    )
+    scene.build()
+    tet = block.get_el2v().long()
+    rest = block.get_verts_pos().clone()
+    velocity = torch.zeros_like(rest)
+    velocity[:, 0] = rest[:, 0] / 0.4
+    block.set_verts_vel(velocity)
+
+    def edges(pos):
+        vertices = pos[tet]
+        return (vertices[:, 1:] - vertices[:, :1]).transpose(1, 2)
+
+    reference = edges(rest)
+    volume = torch.linalg.det(reference).abs() / 6.0
+
+    def kinetic(v):
+        return 0.5 * density * (volume * v[tet].square().sum(dim=-1).mean(dim=-1)).sum()
+
+    initial = kinetic(velocity)
+    scene.step()
+    # For zero Poisson ratio the strain energy density is E/2 times the squared strain norm.
+    displacement = block.get_verts_pos() - rest
+    gradient = edges(displacement) @ torch.linalg.inv(reference)
+    strain = 0.5 * (gradient + gradient.transpose(1, 2))
+    elastic = 0.5 * young * (volume * strain.square().sum(dim=(1, 2))).sum()
+    assert kinetic(block.get_verts_vel()) + elastic <= initial
