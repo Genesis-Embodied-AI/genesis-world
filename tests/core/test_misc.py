@@ -616,7 +616,7 @@ def test_sanitize_index_invalid_collections_rejection(index):
 
 @pytest.mark.required
 def test_tensor_read_write_mixed_selection(monkeypatch):
-    # Metal on Apple M1 and macOS 14 rejects 64-bit integer atomic min/max in scatter_reduce.
+    # See 'get_last_occurrence' in genesis/utils/misc.py.
     def checked_scatter_reduce(fn):
         def wrapped(*args, **kwargs):
             tensor = args[0] if args else kwargs["input"]
