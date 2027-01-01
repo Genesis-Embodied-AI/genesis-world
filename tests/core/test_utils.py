@@ -24,6 +24,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
 from genesis.utils.assets import get_asset_path
+from genesis.utils.data import HandlerGroup
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
@@ -1499,6 +1500,138 @@ def test_animate(tmp_path):
     with av.open(video_path) as container:
         frames = np.stack([frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)])
     assert_allclose(frames, np.array(colors)[:, None, None], atol=5)
+
+
+@pytest.mark.required
+def test_symmetric_eigen_and_project_psd(tol):
+    import quadrants as qd
+
+    rng = np.random.default_rng(0)
+    raw = rng.standard_normal((8, 4, 4))
+    mats = 0.5 * (raw + raw.swapaxes(-1, -2))
+    mats[0] = np.diag([-3.0, 0.0, 2.0, -1.0])
+    mats[1] = np.zeros((4, 4))
+    mats = mats.astype(gs.np_float)
+
+    n = len(mats)
+    eigvals_out = np.zeros((n, 4), dtype=gs.np_float)
+    eigvecs_out = np.zeros((n, 4, 4), dtype=gs.np_float)
+    psd_out = np.zeros((n, 4, 4), dtype=gs.np_float)
+
+    @qd.kernel
+    def kernel_eval(
+        mats_in: qd.types.ndarray(),
+        eigvals: qd.types.ndarray(),
+        eigvecs: qd.types.ndarray(),
+        psd: qd.types.ndarray(),
+    ):
+        for k in range(mats_in.shape[0]):
+            A = qd.Matrix.zero(gs.qd_float, 4, 4)
+            for i, j in qd.static(qd.ndrange(4, 4)):
+                A[i, j] = mats_in[k, i, j]
+            w, Q = gu.qd_symmetric_eigen(A, 1e-12, 30)
+            P = gu.qd_project_psd(A, 2, 1e-12, 1e-12, 30)
+            for i in qd.static(range(4)):
+                eigvals[k, i] = w[i]
+                for j in qd.static(range(4)):
+                    eigvecs[k, i, j] = Q[i, j]
+                    psd[k, i, j] = P[i, j]
+
+    kernel_eval(mats, eigvals_out, eigvecs_out, psd_out)
+    for A, w, Q, P in zip(mats, eigvals_out, eigvecs_out, psd_out):
+        w_ref, Q_ref = np.linalg.eigh(A)
+        assert_allclose(np.sort(w), w_ref, tol=tol)
+        assert_allclose(Q.T @ Q, np.eye(4), tol=tol)
+        assert_allclose(Q @ np.diag(w) @ Q.T, A, tol=tol)
+        assert_allclose(P, Q_ref @ np.diag(np.maximum(w_ref, 0.0)) @ Q_ref.T, tol=tol)
+
+
+@pytest.mark.required
+def test_qd_R_to_quat(tol):
+    import quadrants as qd
+
+    rotations = np.stack(
+        [
+            np.eye(3),
+            np.diag([1.0, -1.0, -1.0]),
+            np.diag([-1.0, 1.0, -1.0]),
+            np.diag([-1.0, -1.0, 1.0]),
+            *Rotation.random(12, random_state=0).as_matrix(),
+        ],
+        axis=0,
+    ).astype(gs.np_float)
+    quats_out = np.zeros((len(rotations), 4), dtype=gs.np_float)
+
+    @qd.kernel
+    def kernel_eval(R_in: qd.types.ndarray(), q_out: qd.types.ndarray()):
+        for k in range(R_in.shape[0]):
+            R = qd.Matrix.zero(gs.qd_float, 3, 3)
+            for i, j in qd.static(qd.ndrange(3, 3)):
+                R[i, j] = R_in[k, i, j]
+            q = gu.qd_R_to_quat(R)
+            for i in qd.static(range(4)):
+                q_out[k, i] = q[i]
+
+    kernel_eval(rotations, quats_out)
+    assert_allclose(np.linalg.norm(quats_out, axis=-1), 1.0, tol=tol)
+    assert_allclose(gu.quat_to_R(quats_out), rotations, tol=tol)
+
+
+@pytest.mark.required
+def test_handler_group_dispatch(tol):
+    import quadrants as qd
+
+    @qd.data_oriented
+    class AddConstant:
+        def __init__(self, value: float):
+            self.value = value
+
+        @qd.func(requires_top_level=True)
+        def func_apply(self, out: qd.types.ndarray()):
+            for i in range(out.shape[0]):
+                out[i] = out[i] + self.value
+
+    @qd.data_oriented
+    class ScaleValues:
+        def __init__(self, factor: float):
+            self.factor = factor
+
+        @qd.func(requires_top_level=True)
+        def func_apply(self, out: qd.types.ndarray()):
+            for i in range(out.shape[0]):
+                out[i] = out[i] * self.factor
+
+    @qd.data_oriented
+    class Pipeline(HandlerGroup):
+        @qd.func(requires_top_level=True)
+        def func_apply(self, out: qd.types.ndarray()):
+            for handler in qd.static(self.items):
+                handler.func_apply(out)
+
+    @qd.kernel
+    def kernel_run(out: qd.types.ndarray(), pipeline: qd.template()):
+        pipeline.func_apply(out)
+
+    pipeline = Pipeline(AddConstant(2.0), None)
+    pipeline.add(ScaleValues(3.0))
+    assert len(pipeline.items) == 2
+
+    out = np.array([0.0, 1.0, -2.0], dtype=gs.np_float)
+    kernel_run(out, pipeline)
+    assert_allclose(out, (6.0, 9.0, 0.0), tol=tol)
+
+
+@pytest.mark.required
+def test_create_grid(tol):
+    mesh = mu.create_grid(size=(2.0, 1.0), n_cells=(4, 2))
+    assert len(mesh.vertices) == 15
+    assert len(mesh.faces) == 16
+    assert_allclose(mesh.vertices.min(axis=0), (-1.0, -0.5, 0.0), tol=tol)
+    assert_allclose(mesh.vertices.max(axis=0), (1.0, 0.5, 0.0), tol=tol)
+    assert_allclose(mesh.area, 2.0, tol=tol)
+    assert_allclose(mesh.face_normals, (0.0, 0.0, 1.0), tol=tol)
+    # Vertex at column i=2 (x=0.0), row j=1 (y=0.0) lies at index i * (n_cells_y + 1) + j = 7
+    assert_allclose(mesh.vertices[2 * 3 + 1], (0.0, 0.0, 0.0), tol=tol)
 
 
 if __name__ == "__main__":
