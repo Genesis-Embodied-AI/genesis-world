@@ -250,7 +250,8 @@ def _func_islands_linesearch_and_apply(
             n_iters_left[()] = 0
         is_iterating = False
         if i_b < B:
-            is_iterating = constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]
+            if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
+                is_iterating = True
         if qd.static(rigid_config.enable_cooperative_constraint_kernels):
             if is_iterating:
                 # The islands of the env may all have converged in their blocks since its last line search
