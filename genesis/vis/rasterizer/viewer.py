@@ -145,6 +145,7 @@ class Viewer(pyglet.window.Window):
         self._is_active = False
         self._is_software = False
         self._is_refreshing = False
+        self._is_drawing = False
         self._exception = None
         self._thread: Optional[Thread] = None
         self._run_in_thread = run_in_thread
@@ -737,40 +738,48 @@ class Viewer(pyglet.window.Window):
             except (OpenGL.error.GLError, OpenGL.error.NullFunctionError):
                 pass
 
-    def on_draw(self):
-        """Redraw the scene into the viewing window."""
-        if self._renderer is None:
+    def _draw_frame(self, *, record: bool):
+        # Skip re-entrant draws (e.g. a plugin calling save_image during on_draw). The back buffer already holds it.
+        if self._renderer is None or self._is_drawing:
             return
 
-        with self.render_lock:
-            # Make OpenGL context current
-            self.switch_to()
-
-            self._flush_retired_renderers()
-
-            # Render the scene
-            self.clear()
-            self._render(self._renderer)
-
-            # Capture the recording frame right after the scene render, before any on-screen overlay (captions, help
-            # text, and the plugins' ImGui panel / gizmo) is drawn, so the video shows only the rendered scene.
-            record_frame = self._read_record_frame() if self._is_recording else None
-
-        # The frame is encoded once the lock is released, so that a slow encoder does not hold up the simulation.
-        if record_frame is not None:
-            self._video_recorder.write(record_frame)
-
-        # Render help text
-        self._render_help_text()
-
-        # Drive plugins only once the viewer is committed and initialized. start() renders the scene to probe GL
-        # configs before that point, and a rejected config must not leave a plugin's GL/ImGui state dangling for the
-        # next attempt (e.g. an ImGui frame opened but never ended). _initialized_event is set at the end of start().
-        if self._initialized_event.is_set():
-            # The plugins read the scene, so a threaded render loop draws them only while the scene is not updated
+        self._is_drawing = True
+        try:
             with self.render_lock:
-                for plugin in self.plugins:
-                    plugin.on_draw()
+                # Make OpenGL context current
+                self.switch_to()
+
+                self._flush_retired_renderers()
+
+                # Render the scene
+                self.clear()
+                self._render(self._renderer)
+
+                # Capture the recording frame right after the scene render, before any on-screen overlay (captions, help
+                # text, and the plugins' ImGui panel / gizmo) is drawn, so the video shows only the rendered scene.
+                record_frame = self._read_record_frame() if record else None
+
+            # The frame is encoded once the lock is released, so that a slow encoder does not hold up the simulation.
+            if record_frame is not None:
+                self._video_recorder.write(record_frame)
+
+            # Render help text
+            self._render_help_text()
+
+            # Drive plugins only once the viewer is committed and initialized. start() renders the scene to probe GL
+            # configs before that point, and a rejected config must not leave a plugin's GL/ImGui state dangling for the
+            # next attempt (e.g. an ImGui frame opened but never ended). _initialized_event is set at the end of start().
+            if self._initialized_event.is_set():
+                # The plugins read the scene, so a threaded render loop draws them only while the scene is not updated
+                with self.render_lock:
+                    for plugin in self.plugins:
+                        plugin.on_draw()
+        finally:
+            self._is_drawing = False
+
+    def on_draw(self):
+        """Redraw the scene into the viewing window."""
+        self._draw_frame(record=self._is_recording)
 
     def on_resize(self, width: int, height: int) -> EVENT_HANDLE_STATE:
         """Resize the camera and trackball when the window is resized."""
@@ -917,9 +926,13 @@ class Viewer(pyglet.window.Window):
 
     def save_image(self):
         """Save the image of the window to a file that a dialog asks for."""
+        if self._renderer is None:
+            return
         filename = self._get_save_filename(["png", "jpg", "gif", "all"])
         if filename is not None:
             self._save_directory = os.path.dirname(filename)
+            # Redraw into the back buffer before reading, since flipping leaves its contents driver-dependent
+            self._draw_frame(record=False)
             data = self._renderer.jit.read_color_buf(*self._viewport_size)
             Image.fromarray(data).save(filename)
 
