@@ -6948,16 +6948,17 @@ def func_compute_initial_cost(
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
 ):
     """Evaluate one candidate acceleration for MuJoCo's choice of warm start, keeping its mass product."""
     func_initialize_Ma(Ma, qacc, rigid_info, rigid_config)
-    func_initialize_Jaref(qacc, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    func_initialize_Jaref(qacc, dyn_state, island_state, constraint_state, rigid_info, rigid_config, n_envs)
     if qd.static(rigid_config.enable_cooperative_constraint_kernels):
         _func_update_efc_force(constraint_state, rigid_config)
         _func_update_cost_coop(qacc, Ma, cost, dyn_state, constraint_state, rigid_config)
     else:
         qd.loop_config(name="update_constraint_cost", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        for i_b in range(qacc.shape[1]):
+        for i_b in range(n_envs):
             cost_sum = func_update_constraint_per_env(i_b, island_state, constraint_state, rigid_config)
             # (Mx - Mx') * (x - x') over the dofs, D * (Jx - aref) ** 2 over the rows
             for i_d in range(qacc.shape[0]):
@@ -6980,16 +6981,19 @@ def func_initialize_constraint_forces(
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
 ):
     """Compute the active set and forces at qacc, either the starting point or the acceleration saved for replay."""
-    func_initialize_Jaref(constraint_state.qacc, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    func_initialize_Jaref(
+        constraint_state.qacc, dyn_state, island_state, constraint_state, rigid_info, rigid_config, n_envs
+    )
     if qd.static(rigid_config.enable_cooperative_constraint_kernels):
         _func_update_efc_force(constraint_state, rigid_config)
         if qd.static(not rigid_config.enable_tree_hessian):
             _func_update_qfrc_constraint_coop(constraint_state)
     else:
         qd.loop_config(name="update_constraint", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        for i_b in range(constraint_state.n_rows.shape[0]):
+        for i_b in range(n_envs):
             func_update_constraint_per_env(i_b, island_state, constraint_state, rigid_config)
 
 
@@ -7193,6 +7197,7 @@ def func_initialize_Jaref(
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
 ):
     if qd.static(rigid_config.enable_tree_hessian):
         qd.loop_config(name="init_tree_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -7202,17 +7207,21 @@ def func_initialize_Jaref(
     if qd.static(rigid_config.enable_parallel_init):
         _func_initialize_Jaref_parallel(qacc, constraint_state, rigid_info, rigid_config)
     else:
-        _func_initialize_Jaref_serial(qacc, constraint_state, rigid_info, rigid_config)
+        _func_initialize_Jaref_serial(qacc, constraint_state, rigid_info, rigid_config, n_envs)
 
 
 @qd.func
 def _func_initialize_Jaref_serial(
-    qacc: qd.template(), constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
+    qacc: qd.template(),
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    n_envs: int,
 ):
-    B = constraint_state.jac.shape[2]
-
+    # Taking n_envs at runtime keeps LLVM from full-unrolling a small constant B and peeling i_b == 0 with a
+    # different dot-product reassociation on CPU in performance mode.
     qd.loop_config(name="init_jaref", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(B):
+    for i_b in range(n_envs):
         for i_row in range(constraint_state.n_rows[i_b]):
             aref = constraint_state.aref[i_row, i_b]
             if qd.static(rigid_config.use_convex_tree_cone):
@@ -7319,6 +7328,7 @@ def func_solve_init_pre(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
     skip_above_cap: qd.template(),
     write_L: bool,
 ):
@@ -7348,6 +7358,7 @@ def func_solve_init_pre(
             constraint_state,
             rigid_info,
             rigid_config,
+            n_envs,
         )
         func_compute_initial_cost(
             dyn_state.dofs.acc_smooth,
@@ -7358,6 +7369,7 @@ def func_solve_init_pre(
             constraint_state,
             rigid_info,
             rigid_config,
+            n_envs,
         )
 
         # Pick the best starting point between current state and warmstart, an island free of constraints taking its
@@ -7396,7 +7408,7 @@ def func_solve_init_pre(
         if qd.static(not rigid_config.enable_tree_hessian):
             func_initialize_Ma(constraint_state.Ma, constraint_state.qacc, rigid_info, rigid_config)
 
-    func_initialize_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    func_initialize_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config, n_envs)
 
     constraint_state.n_solver_iters[()] = 0
     # The decomposed graph iterates while its counter is positive (see _kernel_solve_graph in solver_breakdown.py)
@@ -7455,6 +7467,7 @@ def func_solve_init_post(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
     write_L: bool,
 ):
     B = dyn_state.dofs.acc_smooth.shape[1]
@@ -7511,7 +7524,7 @@ def func_solve_init_post(
                         constraint_state.is_improved[i_b] = is_improved
         else:
             qd.loop_config(name="certify_converged", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-            for i_b in qd.ndrange(B):
+            for i_b in range(n_envs):
                 if constraint_state.n_rows[i_b] > 0:
                     constraint_state.is_improved[i_b] = linesearch.func_exit_islands_serial_per_env(
                         i_b, island_state, constraint_state, rigid_info, rigid_config, certify=True
@@ -7520,7 +7533,7 @@ def func_solve_init_post(
     if qd.static(rigid_config.has_per_env_solve_seed):
         # A fully-asleep env has no awake DOF to move, so its solve is a no-op that neither arm iterates.
         qd.loop_config(name="solve_seed", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
-        for i_b in range(B):
+        for i_b in range(n_envs):
             has_awake_work = constraint_state.n_rows[i_b] > 0
             if qd.static(rigid_config.use_hibernation):
                 has_awake_work = has_awake_work and rigid_info.n_awake_dofs[i_b] > 0
@@ -7533,7 +7546,7 @@ def func_solve_init_post(
 
     # A free island starts at its exact solution, the unconstrained acceleration.
     qd.loop_config(name="settle_free_islands", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(B):
+    for i_b in range(n_envs):
         is_improved_any = False
         for i_island in range(island_state.n_islands[i_b]):
             if constraint_state.island.row_slices.n_items[i_island, i_b] == 0:
@@ -7552,6 +7565,7 @@ def kernel_solve_init(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
     write_L: bool,
 ):
     func_solve_init_pre(
@@ -7561,10 +7575,13 @@ def kernel_solve_init(
         dyn_info,
         rigid_info,
         rigid_config,
+        n_envs,
         skip_above_cap=False,
         write_L=write_L,
     )
-    func_solve_init_post(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L)
+    func_solve_init_post(
+        dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, n_envs, write_L=write_L
+    )
 
 
 @qd.func
@@ -7687,15 +7704,18 @@ def kernel_replay_constraint_forces(
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
 ):
-    func_initialize_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    func_initialize_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config, n_envs)
 
 
 def solve_body_replay(
     dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations, errno
 ):
     """Replay the recorded acceleration without another iteration, even if the solve reached its iteration limit."""
-    kernel_replay_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    kernel_replay_constraint_forces(
+        dyn_state, island_state, constraint_state, rigid_info, rigid_config, n_envs=dyn_state.dofs.acc_smooth.shape[1]
+    )
 
 
 # The replay of a step restores the solution of the solve rather than searching for it again (see replayed_by)
@@ -7763,7 +7783,16 @@ def solve_body_monolith(
     # The arm owns its init, which groups the rows by island, factors (persisting L in nt_H for the incremental
     # iterations) and seeds the gradient the packed-env body consumes: the dispatcher may run the other arm on the next
     # step while autotuning.
-    kernel_solve_init(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L=True)
+    kernel_solve_init(
+        dyn_state,
+        island_state,
+        constraint_state,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+        n_envs=dyn_state.dofs.acc_smooth.shape[1],
+        write_L=True,
+    )
     _kernel_solve_monolith(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, errno)
 
 

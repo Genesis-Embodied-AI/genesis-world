@@ -1325,6 +1325,7 @@ def _kernel_solve_init_above_cap_graph(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    n_envs: int,
 ):
     solver.func_solve_init_pre(
         dyn_state,
@@ -1333,6 +1334,7 @@ def _kernel_solve_init_above_cap_graph(
         dyn_info,
         rigid_info,
         rigid_config,
+        n_envs,
         skip_above_cap=True,
         write_L=False,
     )
@@ -1344,7 +1346,7 @@ def _kernel_solve_init_above_cap_graph(
         _func_above_cap_trsv(island_state, constraint_state, rigid_info, rigid_config)
         _func_above_cap_advance(above_cap_step_left, island_state, constraint_state, rigid_config)
     solver.func_solve_init_post(
-        dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L=False
+        dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, n_envs, write_L=False
     )
 
 
@@ -1478,6 +1480,7 @@ def solve_decomposed(
             dyn_info,
             rigid_info,
             rigid_config,
+            n_envs=dyn_state.dofs.acc_smooth.shape[1],
         )
         if _n_iterations <= 0:
             return
@@ -1496,7 +1499,14 @@ def solve_decomposed(
 
     # The graph maintains the assembled Hessian in nt_H, so the seed leaves it there (write_L=False).
     solver.kernel_solve_init(
-        dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L=False
+        dyn_state,
+        island_state,
+        constraint_state,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+        n_envs=dyn_state.dofs.acc_smooth.shape[1],
+        write_L=False,
     )
     if _n_iterations <= 0:
         return
