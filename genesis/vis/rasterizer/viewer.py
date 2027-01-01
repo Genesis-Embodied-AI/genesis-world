@@ -917,9 +917,13 @@ class Viewer(pyglet.window.Window):
 
     def save_image(self):
         """Save the image of the window to a file that a dialog asks for."""
+        if self._renderer is None:
+            return
         filename = self._get_save_filename(["png", "jpg", "gif", "all"])
         if filename is not None:
             self._save_directory = os.path.dirname(filename)
+            # Redraw into the back buffer before reading, since flipping leaves its contents driver-dependent
+            self.on_draw()
             data = self._renderer.jit.read_color_buf(*self._viewport_size)
             Image.fromarray(data).save(filename)
 

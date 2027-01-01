@@ -487,9 +487,6 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
             expected_releases += 1
             viewer_window.dispatch_event("on_key_release", key, 0)
             wait_for_viewer_events(viewer_window, lambda: n_key_releases == expected_releases)
-            scene.visualizer.update(force=True)
-            if viewer_window.run_in_thread:
-                time.sleep(2.0 / viewer_window._refresh_rate)
         expected_releases += 1
         viewer_window.dispatch_event("on_key_release", Key.S, 0)
         wait_for_viewer_events(viewer_window, lambda: n_key_releases == expected_releases)
