@@ -76,6 +76,8 @@ dependencies = [
     "pysplashsurf==0.14.*",
     # Used to download Genesis assets from the Hugging Face Hub on demand
     "huggingface_hub[hf_xet]>=1.0.0,<2",
+    # Incremental Potential Contact (IPC) coupler plugin
+    "gs-ipc-plugin>=0.1.0",
 ]
 
 [project.optional-dependencies]

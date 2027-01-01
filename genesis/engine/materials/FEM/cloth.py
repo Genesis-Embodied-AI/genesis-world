@@ -1,7 +1,7 @@
 """
-Cloth material for IPC-based cloth simulation.
+Cloth material for IPC-based thin shell/membrane simulation.
 
-This material is used with FEMEntity and IPCCoupler for shell/membrane simulation.
+This material is used with FEMEntity and the IPC coupler plugin (`gs-ipc-plugin`).
 """
 
 from typing import Literal
@@ -13,12 +13,9 @@ from .base import Base
 
 class Cloth(Base):
     """
-    Cloth material for thin shell/membrane simulation using IPC.
+    Cloth material for thin shell/membrane simulation using the IPC coupler plugin (`gs-ipc-plugin`).
 
-    This material is designed for cloth, fabric, and other thin flexible materials.
-    It uses shell-based FEM formulation (NeoHookeanShell) in the IPC backend.
-
-    When used with FEMEntity, it signals to IPCCoupler that this entity should be
+    When used with FEMEntity, it signals to the IPC coupler that this entity should be
     treated as a 2D shell (cloth) rather than a 3D volumetric FEM object.
 
     Parameters
@@ -29,7 +26,7 @@ class Cloth(Base):
         Poisson's ratio, describing volume change under stress.
         Default is 0.49 (nearly incompressible).
     rho : float, optional
-        Material density (kg/m³). Default is 200 (typical fabric).
+        Material density (kg/m^3). Default is 200 (typical fabric).
     thickness : float, optional
         Shell thickness (m). Default is 0.001 (1mm).
     bending_stiffness : float, optional
@@ -46,8 +43,7 @@ class Cloth(Base):
 
     Notes
     -----
-    - Only works with IPCCoupler enabled
-    - Requires GPU backend
+    - Requires the IPC coupler plugin (`gs_ipc.IPCCouplerOptions`)
     - Only accepts surface mesh morphs (Mesh, etc.)
     - Uses FEMEntity infrastructure but simulated as 2D shell in IPC
 
