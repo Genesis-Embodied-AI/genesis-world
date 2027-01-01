@@ -1657,3 +1657,41 @@ def test_data_kind_inheritance():
     untyped = _Leaf()
     with pytest.raises(gs.GenesisException, match="gives a kind"):
         list(iter_data(SimpleNamespace(u=untyped), "u"))
+
+
+@pytest.mark.parametrize("backend", [gs.gpu])
+def test_data_metal_field_groups():
+    if gs.backend != gs.metal or gs.use_ndarray:
+        pytest.skip("Only Metal fields share this allocation.")
+    if torch.mps.recommended_max_memory() < 8 * 2**30:
+        pytest.skip("The field group alone needs 4.5 GiB.")
+
+    ITEMS = Size("items")
+
+    class _Fields(Data, kind=DataKind.SCRATCH):
+        first: qd.Tensor = field(float, shape=(ITEMS,), grad=True)
+        second: qd.Tensor = field(float, shape=(ITEMS,))
+
+    @qd.kernel
+    def kernel_write(fields: _Fields):
+        for i_item in range(fields.first.shape[0]):
+            fields.first[i_item] = 1.0
+            fields.first.grad[i_item] = 2.0
+            fields.second[i_item] = 3.0
+
+    @qd.kernel
+    def kernel_max_error(fields: _Fields) -> float:
+        error = 0.0
+        for i_item in range(fields.first.shape[0]):
+            error = max(
+                error,
+                abs(fields.first[i_item] - 1.0),
+                abs(fields.first.grad[i_item] - 2.0),
+                abs(fields.second[i_item] - 3.0),
+            )
+        return error
+
+    # Two FP32 fields and the gradient of the first each occupy 1.5 GiB.
+    fields = _Fields(sizes={"items": 3 * 2**27}, requires_grad=True)
+    kernel_write(fields)
+    assert_equal(kernel_max_error(fields), 0.0)
