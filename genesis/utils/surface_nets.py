@@ -11,8 +11,16 @@ import quadrants as qd
 import genesis as gs
 
 from . import contour
+from .data import Config
 from .misc import tensor_to_array
 from .simt import qd_block_ballot, qd_block_mask_rank, qd_block_scan
+
+
+class SurfaceNetsConfig(Config):
+    """Compile-time configuration of the surface nets reconstruction kernels."""
+
+    backend: int
+    enable_shared_splat: bool
 
 
 # Cube edge numbers in the four cells around each outgoing x, y or z edge, in positive winding order
@@ -273,6 +281,7 @@ def kernel_build_field_and_mark_cells(
     vol: qd.types.ndarray(),
     density_fixed: qd.types.ndarray(),
     blk_cells: qd.types.ndarray(),
+    surface_nets_config: qd.template(),
     n_density: int,
     n_blks: int,
     sx: int,
@@ -286,11 +295,9 @@ def kernel_build_field_and_mark_cells(
     line_peak: float,
     inv_one_minus_sheet: float,
     inv_sheet_minus_line: float,
-    is_gpu: qd.template(),
-    use_shared_splat: qd.template(),
     is_dense: bool,
 ):
-    N_LANES = qd.static(32 if is_gpu else 1)
+    N_LANES = qd.static(32 if surface_nets_config.backend != gs.cpu else 1)
     SPLAT_BLOCK_DIM = qd.static(512)
     SPLAT_N_WARPS = qd.static(SPLAT_BLOCK_DIM // 32)
     SPLAT_VOX_PER_THREAD = qd.static(4096 // SPLAT_BLOCK_DIM)
@@ -310,7 +317,7 @@ def kernel_build_field_and_mark_cells(
             i_slot = blk_slots[i_blk]
             dense_map[i_slot] = i_blk
 
-    if qd.static(use_shared_splat):
+    if qd.static(surface_nets_config.enable_shared_splat):
         for i_blk in range(n_density + 1):
             blk_pend[i_blk] = 0
 
@@ -328,7 +335,7 @@ def kernel_build_field_and_mark_cells(
                         i_blk = dense_map[i_slot]
                         pair_bp[i_pair, 0] = i_blk
                         pair_bp[i_pair, 1] = i_p
-                        if qd.static(use_shared_splat):
+                        if qd.static(surface_nets_config.enable_shared_splat):
                             qd.atomic_add(blk_pend[i_blk + 1], 1)
                         i_pair = i_pair + 1
 
@@ -352,7 +359,7 @@ def kernel_build_field_and_mark_cells(
                         i_nbr = i_nbr + 1
 
     n_pairs = pair_bp.shape[0]
-    if qd.static(use_shared_splat):
+    if qd.static(surface_nets_config.enable_shared_splat):
         # Group particle-block pairs by block and splat each block's particles into 32 KB shared memory
         # (16 KB fixed-point density + 16 KB bitcast positive float32 nearest) to eliminate global atomic contention.
         for i_pair in range(n_pairs):
@@ -753,16 +760,16 @@ def kernel_extract_smooth_triangulate(
     quads: qd.types.ndarray(),
     cell_nbrs: qd.types.ndarray(),
     faces: qd.types.ndarray(element_shape=(3,), ndim=1),
+    surface_nets_config: qd.template(),
     n_cells: int,
     n_verts: int,
     n_quads: int,
     radius: float,
-    is_gpu: qd.template(),
 ):
     V_POS = qd.static(0)
     V_NRM = qd.static(1)
     V_TMP = qd.static(2)
-    N_NBR_LANES = qd.static(32 if is_gpu else 1)
+    N_NBR_LANES = qd.static(32 if surface_nets_config.backend != gs.cpu else 1)
     OFF_CORNERS = qd.static(0)
     OFF_EDGE_ENDPOINTS = qd.static(24)
     OFF_EDGE_COMPONENT = qd.static(48)
@@ -852,7 +859,7 @@ def kernel_extract_smooth_triangulate(
         lx = cell_meta[i_cell, 1]
         ly = cell_meta[i_cell, 2]
         lz = cell_meta[i_cell, 3]
-        if qd.static(is_gpu):
+        if qd.static(surface_nets_config.backend != gs.cpu):
             j_cell = -1
             if i_lane < 26:
                 ox = lut[OFF_NBR26_OFFSETS + i_lane * 3]
@@ -1148,7 +1155,6 @@ def surface_nets(
             torch.empty((0, 3), dtype=gs.tc_float, device=device),
         )
 
-    is_gpu = device.type != "cpu"
     inv_r = float(1.0 / radius)
     pts = (points.to(dtype=gs.tc_float, copy=False) * inv_r).contiguous()
     if bounds is not None:
@@ -1214,11 +1220,14 @@ def surface_nets(
         dense_map = torch.empty(1, dtype=gs.tc_int, device=device)
         p_offset = torch.empty(1, dtype=gs.tc_int, device=device)
 
-    use_shared_splat = (
-        device.type == "cuda" and gs.qd_float == qd.f32 and n_density >= 64 and len(pair_bp) >= 3072 * n_density
+    surface_nets_config = SurfaceNetsConfig(
+        backend=gs.backend,
+        enable_shared_splat=(
+            gs.backend == gs.cuda and gs.qd_float == qd.f32 and n_density >= 64 and len(pair_bp) >= 3072 * n_density
+        ),
     )
     vol = torch.empty((5, n_density, 16, 16, 16), dtype=gs.tc_float, device=device)
-    if use_shared_splat:
+    if surface_nets_config.enable_shared_splat:
         density_fixed = torch.empty((1, 1, 1, 1), dtype=gs.tc_int, device=device)
         blk_pend = torch.empty(n_density + 1, dtype=gs.tc_int, device=device)
         blk_pidx = torch.empty(len(pair_bp), dtype=gs.tc_int, device=device)
@@ -1252,6 +1261,7 @@ def surface_nets(
         vol,
         density_fixed,
         blk_cells,
+        surface_nets_config,
         n_density,
         n_blks,
         sx,
@@ -1265,8 +1275,6 @@ def surface_nets(
         line_peak,
         inv_one_minus_sheet,
         inv_sheet_minus_line,
-        is_gpu=is_gpu,
-        use_shared_splat=use_shared_splat,
         is_dense=is_dense,
     )
     _sync_qd_mps(device)
@@ -1330,11 +1338,11 @@ def surface_nets(
         quads,
         cell_nbrs,
         faces,
+        surface_nets_config,
         n_cells,
         n_verts,
         n_quads,
         float(radius),
-        is_gpu=is_gpu,
     )
     _sync_qd_mps(device)
     return v_buf[0], faces, v_buf[1]
