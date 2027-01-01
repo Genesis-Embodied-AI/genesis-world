@@ -80,9 +80,14 @@ def _func_clear_jac_row(i_row: int, i_b: int, constraint_state: ConstraintState,
     a row records its support, and a cleared env records empty supports over zero rows (see
     kernel_constraint_solver_clear).
     """
-    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-        constraint_state.jac[i_row, i_d, i_b] = gs.qd_float(0.0)
+    # A contact outside the explicit rows has no previous support, even on the first step after a reset
+    has_explicit_row = True
+    if qd.static(rigid_config.has_trailing_contact_rows):
+        has_explicit_row = i_row < constraint_state.jac.shape[0]
+    if has_explicit_row:
+        for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+            i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+            constraint_state.jac[i_row, i_d, i_b] = gs.qd_float(0.0)
     if qd.static(rigid_config.enable_tree_hessian):
         constraint_state.rows_dof_idx[i_row, i_b] = qd.Vector([-1, -1])
 
@@ -165,13 +170,13 @@ class ConstraintSolver:
         # * 1 more row per dynamic constraint (a screw adds a friction row and a limit row to its 5 equality rows)
         # The collider resolves the option 'max_contacts' (see 'max_contacts' in 'Collider._init_collision_fields')
         rows_per_contact = rigid_solver.rigid_config.rows_per_contact
-        self.max_constraint_rows = (
-            rows_per_contact * rigid_solver._options.max_contacts
-            + sum(joint.type in (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC) for joint in self._solver.joints)
+        n_rows_explicit = (
+            sum(joint.type in (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC) for joint in self._solver.joints)
             + self._solver.n_dofs
             + self._solver.max_equalities_ * 6
             + self._solver._options.max_dynamic_constraints
         )
+        self.max_constraint_rows = n_rows_explicit + rows_per_contact * rigid_solver._options.max_contacts
         self.max_constraint_rows_ = max(1, self.max_constraint_rows)
 
         solver, config = self._solver, rigid_solver.rigid_config
@@ -197,6 +202,9 @@ class ConstraintSolver:
             tile_classes=n_tile_classes,
             above_cap_wave=above_cap_wave,
         )
+        if config.has_trailing_contact_rows:
+            sizes[ConstraintState.jac] = dict(rows=n_rows_explicit)
+            sizes[ConstraintState.jac_dofs_idx] = dict(rows=n_rows_explicit)
         # Every island contains at least one whole tree. If even the smallest exceeds the dense cutoff, keep
         # only the ranks of the dense arrays so the same kernels compile for every scene size.
         is_tree_only = config.enable_tree_hessian and solver._min_tree_dofs > config.coupled_dense_dofs_max
@@ -910,7 +918,7 @@ def _func_add_contact_row(
     """
     EPS = rigid_info.EPS[None]
 
-    nef = constraint_state.n_rows[i_b]
+    i_row_start = constraint_state.n_rows[i_b]
 
     i_c_start = collider_state.n_contacts_hibernated[i_b]
     i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
@@ -937,7 +945,7 @@ def _func_add_contact_row(
     lin_dir, ang_dir = _func_contact_row_direction(i_row_, d1, d2, contact, rigid_config)
 
     ROWS_PER_CONTACT = qd.static(rigid_config.rows_per_contact)
-    i_row = nef + i_c_ * ROWS_PER_CONTACT + i_row_
+    i_row = i_row_start + i_c_ * ROWS_PER_CONTACT + i_row_
     _func_clear_jac_row(i_row, i_b, constraint_state, rigid_config)
     if qd.static(rigid_config.enable_tree_hessian):
         _func_write_row_links_force(
@@ -1617,9 +1625,14 @@ def func_add_inequality_constraints(
     # the kept contacts of the sleepers among the live ones. The row grouping it feeds waits for the rows, in
     # kernel_solve_init.
     func_add_frictionloss_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    # Keep the explicit Jacobian contiguous. Elliptic contacts keep their place just after frictionloss, where the
+    # cone solve expects them.
+    if qd.static(rigid_config.has_trailing_contact_rows):
+        func_add_limit_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
     if qd.static(rigid_config.enable_collision):
         func_add_contact_constraints(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
-    func_add_limit_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    if qd.static(not rigid_config.has_trailing_contact_rows):
+        func_add_limit_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -7701,18 +7714,20 @@ def func_contact_constraint_wrench(
 ):
     """Compute the wrench (linear force plus angular torque) of an awake contact from its solved constraint rows.
 
-    The contact sits at position i_c_ of the sorted contacts of env i_b. The rows of the awake contacts follow the
-    equality and frictionloss rows in contact order, from position i_c_start on, the contacts before it belonging
-    to sleepers, which own no row.
+    Only awake contacts have rows. They form a contiguous block in contact order, starting at the first contact
+    after the sleepers. When the block ends the row list, count from the end to skip the variable number of limits.
     """
-    nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
     i_c = collider_state.contact_sort_idx[i_c_, i_b]
     contact_data_normal = collider_state.contact_data.normal[i_c, i_b]
     contact_data_friction = collider_state.contact_data.friction[i_c, i_b]
 
     ROWS_PER_CONTACT = qd.static(rigid_config.rows_per_contact)
-    i_row_group = i_c_ - i_c_start
-    i_row_start = i_row_group * ROWS_PER_CONTACT + nef
+    i_row_start = 0
+    if qd.static(rigid_config.has_trailing_contact_rows):
+        i_row_start = constraint_state.n_rows[i_b] - (collider_state.n_contacts[i_b] - i_c_) * ROWS_PER_CONTACT
+    else:
+        nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
+        i_row_start = nef + (i_c_ - i_c_start) * ROWS_PER_CONTACT
     force = qd.Vector.zero(gs.qd_float, 3)
     torque = qd.Vector.zero(gs.qd_float, 3)
     d1, d2 = gu.qd_orthogonals(contact_data_normal)

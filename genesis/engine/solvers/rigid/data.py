@@ -781,6 +781,11 @@ class RigidConfig(Config):
         )
 
     @property
+    def has_trailing_contact_rows(self) -> bool:
+        """Whether the contact rows follow all rows with explicit Jacobian entries."""
+        return self.use_link_contact_rows and not self.enable_elliptic_friction
+
+    @property
     def has_per_env_solve_seed(self) -> bool:
         """Whether kernel_solve_init seeds the Newton factor, the gradient and the convergence test one env per thread.
 
