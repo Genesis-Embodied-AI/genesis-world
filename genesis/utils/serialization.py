@@ -217,21 +217,13 @@ def _classes_by_name(expect) -> dict[str, type]:
 
     A declaration accepting 'Morph' accepts every kind of morph, so 'Morph' and everything extending it may stand
     there. Built-in Genesis classes are keyed by their short name and external plugin classes by their qualified name,
-    so a plugin subclass sharing a short name with a built-in class stays distinct. Legacy bare names for external
-    classes are accepted as aliases when they identify a single reachable class unambiguously.
+    so a plugin subclass sharing a short name with a built-in class stays distinct.
     """
     by_name = {}
-    bare_candidates: dict[str, dict[str, type]] = {}
     classes = [_unwrap_annotation(arg) for arg in _accepted_classes(expect)]
     for cls in classes:
-        tag = _class_tag(cls)
-        by_name[tag] = cls
-        if tag != cls.__name__:
-            bare_candidates.setdefault(cls.__name__, {})[tag] = cls
+        by_name[_class_tag(cls)] = cls
         classes.extend(cls.__subclasses__())
-    for bare_name, matches in bare_candidates.items():
-        if bare_name not in by_name and len(matches) == 1:
-            by_name[bare_name] = next(iter(matches.values()))
     return by_name
 
 
@@ -351,13 +343,6 @@ def schema(classes: set[type]) -> dict:
     return {get_public_name(cls): _layout(cls) for cls in sorted(classes, key=get_public_name)}
 
 
-def _legacy_public_name(cls: type) -> str | None:
-    module, *submodule = cls.__module__.split(".")
-    if module == "genesis":
-        return None
-    return ".".join((*submodule, cls.__qualname__))
-
-
 def declared_schema(expect: dict) -> dict:
     """Records the layout of every class reachable from a declaration, the reference a load checks the file against.
 
@@ -365,7 +350,6 @@ def declared_schema(expect: dict) -> dict:
     comparison looks up only the names the file holds, so the extra entries cost nothing.
     """
     layout = {}
-    legacy_candidates: dict[str, dict[str, list[str] | dict[str, int | str]]] = {}
     for annotation in expect.values():
         seen = set()
         declarations = [annotation]
@@ -377,26 +361,14 @@ def declared_schema(expect: dict) -> dict:
                 continue
             seen.add(declared)
             if issubclass(declared, (IntEnum, StrEnum)):
-                cls_list = (declared,)
+                layout[get_public_name(declared)] = _layout(declared)
             elif _has_declared_fields(declared):
-                cls_list = tuple(_classes_by_name(declared).values())
-            else:
-                continue
-            for cls in cls_list:
-                if cls in seen and cls is not declared:
-                    continue
-                seen.add(cls)
-                public_name = get_public_name(cls)
-                cls_layout = _layout(cls)
-                layout[public_name] = cls_layout
-                legacy_name = _legacy_public_name(cls)
-                if legacy_name is not None:
-                    legacy_candidates.setdefault(legacy_name, {})[public_name] = cls_layout
-                if _has_declared_fields(cls):
+                for cls in _classes_by_name(declared).values():
+                    if cls in seen and cls is not declared:
+                        continue
+                    seen.add(cls)
+                    layout[get_public_name(cls)] = _layout(cls)
                     declarations.extend(_declared_fields(cls).values())
-    for legacy_name, matches in legacy_candidates.items():
-        if legacy_name not in layout and len(matches) == 1:
-            layout[legacy_name] = next(iter(matches.values()))
     return layout
 
 
@@ -569,25 +541,15 @@ def _load_any(raw, loaded: list[np.ndarray]):
     if "@dict" in raw:
         return {_load_any(k, loaded): _load_any(v, loaded) for k, v in raw["@dict"]}
     if "@class" in raw:
-        tag_requested = raw["@class"]
-        exact_match = None
-        bare_matches: dict[str, type] = {}
+        matched = None
         classes = [SerializationMixin, *_REGISTERED]
         for cls in classes:
-            tag = _class_tag(cls)
-            if tag == tag_requested:
-                exact_match = cls
-            elif cls.__name__ == tag_requested:
-                bare_matches[tag] = cls
+            if _class_tag(cls) == raw["@class"]:
+                matched = cls
             classes.extend(cls.__subclasses__())
-        matched = (
-            exact_match
-            if exact_match is not None
-            else (next(iter(bare_matches.values())) if len(bare_matches) == 1 else None)
-        )
         if matched is not None:
             return _class_codec(matched)[1](raw["raw"], _loading_from(loaded))
-        gs.raise_exception(f"A Genesis file holds a '{tag_requested}', which no class says how it is loaded.")
+        gs.raise_exception(f"A Genesis file holds a '{raw['@class']}', which no class says how it is loaded.")
     gs.raise_exception(f"A Genesis file holds a value this version cannot load where 'Any' stands: {sorted(raw)}.")
 
 
