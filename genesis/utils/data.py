@@ -786,12 +786,13 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad, metal
             raise TypeError(f"{struct_name}.{'.'.join(leaf.path)}: {err}") from None
         axes.append(dim)
 
+    METAL_BYTE_LIMIT = 2**31
     # A tensor holds at most 2^31 - 1 elements, and at most 2 GiB on Metal
     # FIXME: quadrants#963 - Metal silently mis-addresses the tensors above 2 GiB instead of raising.
     n_elements = math.prod([*dims, *[dim for dim in element_dims if isinstance(dim, int)]])
     if gs.backend == gs.metal:
         n_bytes = n_elements * np.dtype(to_numpy_type(base_dtype)).itemsize
-        is_addressable = n_bytes <= 2**31
+        is_addressable = n_bytes <= METAL_BYTE_LIMIT
     else:
         is_addressable = n_elements <= np.iinfo(np.int32).max
     if not is_addressable:
@@ -805,7 +806,7 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad, metal
         payload = n_bytes * (2 if needs_grad else 1)
         if payload > metal_bytes_left:
             qd.sync()
-            metal_bytes_left = 2**31
+            metal_bytes_left = METAL_BYTE_LIMIT
         metal_bytes_left -= payload
     if leaf.is_constant:
         value = values
