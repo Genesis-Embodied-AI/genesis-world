@@ -1856,7 +1856,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     self.rigid_config.enable_noslip,
                     self._errno,
                 )
-        if self._is_coupled or len(self._sim._active_solvers) > 1:
+        if self._has_peer_systems:
             self.changelog.commit()
 
     # An explicit detection computes current-pose contacts outside a step, leaving ChangeLog contacts and forces stale

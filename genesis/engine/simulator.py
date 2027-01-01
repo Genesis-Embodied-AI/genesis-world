@@ -157,6 +157,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # coupler
         self._coupler = COUPLERS_MAP.create(options.coupler, self)
         self._is_coupled = False
+        self._has_peer_systems = False
         self._steps_view: torch.Tensor | None = None
         for solver in self._solvers:
             solver.check_entity = self._coupler.check_entity
@@ -320,8 +321,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._active_systems.append(self._coupler)
         self._coupler.build(n_envs)
         self._is_coupled = self._coupler.is_active
+        self._has_peer_systems = self._is_coupled or len(self._active_solvers) > 1
         for solver in self._solvers:
             solver._is_coupled = self._is_coupled
+            solver._has_peer_systems = self._has_peer_systems
         # The errors and the checkpoints of every system are handled at each step without further checks
         for system in self._active_systems:
             if not isinstance(system, ErrnoMixin):
@@ -380,7 +383,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # Zero-copy view of the step counter so '_step' increments it without a wrapper allocation or kernel launch on
         # CPU and CUDA. On Metal, the synchronization a write through the view takes costs more than a kernel launch.
         self._steps_view = None
-        if gs.use_zerocopy and gs.backend != gs.metal:
+        if gs.use_zerocopy.is_supported and gs.backend != gs.metal:
             self._steps_view = qd_to_torch(self.sim_state.steps, copy=False)
 
         self._step_timer.add_phases("physics", "sensors")
@@ -612,8 +615,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         """Run the substeps of a step, saving in `record` the outputs its replays read (see 'ReplayRecord')."""
         # The solvers record what their substeps write at once (see 'ChangeLog.commit'), the couplers and the
         # solvers reading the derived arrays of another one refreshing them first as the step starts.
-        with untracked_launches(refresh=self._is_coupled or len(self._active_solvers) > 1):
-            if self._steps_view is not None:
+        with untracked_launches(refresh=self._has_peer_systems):
+            if gs.use_zerocopy and self._steps_view is not None:
                 self._steps_view += 1
             else:
                 kernel_count_step(self.sim_state)

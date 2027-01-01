@@ -667,6 +667,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self._handover_stage: IntEnum | None = None
         # Whether the coupler is active, which the simulator sets once it is built (see 'Coupler.is_active')
         self._is_coupled: bool = False
+        # Whether another active solver or the coupler can read this solver's arrays mid-substep
+        self._has_peer_systems: bool = False
         # Raises if the coupler of the scene does not support an entity, before it is created. The simulator sets it to
         # 'Coupler.check_entity' once it created the coupler.
         self.check_entity: Callable[[EntityDescription], None] | None = None
