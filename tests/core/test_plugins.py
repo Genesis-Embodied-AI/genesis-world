@@ -342,8 +342,12 @@ def test_custom_coupler_constraint_solve(
                 rigid_config,
                 n_envs,
             )
+            N_LANES = qd.static(32 if rigid_config.enable_cooperative_constraint_kernels else 1)
+            if qd.static(rigid_config.enable_cooperative_constraint_kernels):
+                qd.loop_config(block_dim=N_LANES)
+            for i_b, tid in qd.ndrange(n_envs, N_LANES):
+                func_group_rows_by_island_per_env(i_b, tid, island_state, constraint_state, rigid_info, rigid_config)
             for i_b in range(n_envs):
-                func_group_rows_by_island_per_env(i_b, 0, island_state, constraint_state, rigid_info, rigid_config)
                 for i_island in range(island_state.n_islands[i_b]):
                     constraint_state.island.is_improved[i_island, i_b] = True
             func_hessian_and_cholesky_factor_direct(

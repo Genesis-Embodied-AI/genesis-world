@@ -6741,6 +6741,7 @@ def func_update_constraint_per_env(
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
     skip_settled_islands: qd.template() = False,
+    update_qfrc: qd.template() = True,
 ):
     """Update the active set and constraint forces of one environment from its current Jaref.
 
@@ -6791,12 +6792,13 @@ def func_update_constraint_per_env(
     # qfrc_constraint = J^T @ efc_force. Each row scatters over its sparse support, its cost following the islands'
     # sizes. A scene holding one island per env gathers every dof over every row, whose loads carry no dependent index.
     # The solve through the links goes without it (see func_update_gradient_per_island).
-    if qd.static(
-        rigid_config.is_single_island and not rigid_config.sparse_solve and not rigid_config.enable_tree_hessian
-    ):
-        func_qfrc_gather_dense_per_env(i_b, constraint_state)
-    elif qd.static(not rigid_config.enable_tree_hessian):
-        func_qfrc_scatter_sparse_per_env(i_b, island_state, constraint_state, walk_islands)
+    if qd.static(update_qfrc):
+        if qd.static(
+            rigid_config.is_single_island and not rigid_config.sparse_solve and not rigid_config.enable_tree_hessian
+        ):
+            func_qfrc_gather_dense_per_env(i_b, constraint_state)
+        elif qd.static(not rigid_config.enable_tree_hessian):
+            func_qfrc_scatter_sparse_per_env(i_b, island_state, constraint_state, walk_islands)
 
     return cost_sum
 
@@ -7002,7 +7004,9 @@ def func_update_constraint(
     else:
         qd.loop_config(name="update_constraint_cost", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
         for i_b in range(n_envs):
-            cost_sum = func_update_constraint_per_env(i_b, island_state, constraint_state, rigid_config)
+            cost_sum = func_update_constraint_per_env(
+                i_b, island_state, constraint_state, rigid_config, update_qfrc=update_qfrc
+            )
             # (Mx - Mx') * (x - x') over the dofs, D * (Jx - aref) ** 2 over the rows
             for i_d in range(qacc.shape[0]):
                 cost_sum = cost_sum + 0.5 * (Ma[i_d, i_b] - dyn_state.dofs.qf_smooth[i_d, i_b]) * (
