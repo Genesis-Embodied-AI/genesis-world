@@ -23,6 +23,12 @@ class SurfaceNetsConfig(Config):
     enable_shared_splat: bool
 
 
+# FIXME: quadrants#1222 - reuse one instance per (backend, enable_shared_splat) so fastcache hits on every call.
+@lru_cache(maxsize=None)
+def _get_surface_nets_config(backend: int, enable_shared_splat: bool) -> SurfaceNetsConfig:
+    return SurfaceNetsConfig(backend=backend, enable_shared_splat=enable_shared_splat)
+
+
 # Cube edge numbers in the four cells around each outgoing x, y or z edge, in positive winding order
 _AXES = np.array(
     [
@@ -1220,10 +1226,10 @@ def surface_nets(
         dense_map = torch.empty(1, dtype=gs.tc_int, device=device)
         p_offset = torch.empty(1, dtype=gs.tc_int, device=device)
 
-    surface_nets_config = SurfaceNetsConfig(
+    surface_nets_config = _get_surface_nets_config(
         backend=gs.backend,
         enable_shared_splat=(
-            gs.backend == gs.cuda and gs.qd_float == qd.f32 and n_density >= 64 and len(pair_bp) >= 3072 * n_density
+            gs.backend == gs.cuda and gs.qd_float == qd.f32 and n_density >= 64 and len(pair_bp) >= 65536
         ),
     )
     vol = torch.empty((5, n_density, 16, 16, 16), dtype=gs.tc_float, device=device)
