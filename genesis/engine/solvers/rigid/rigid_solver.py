@@ -1856,7 +1856,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                     self.rigid_config.enable_noslip,
                     self._errno,
                 )
-        self.changelog.commit()
+        if self._is_coupled or len(self._sim._active_solvers) > 1:
+            self.changelog.commit()
 
     # An explicit detection computes current-pose contacts outside a step, leaving ChangeLog contacts and forces stale
     # in the selected environments (while Collider tracks detected contact points for get_contacts).
@@ -2107,7 +2108,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             self.substep(i_substep)
 
     def substep_post_coupling(self, i_substep: int):
-        if not self.is_active:
+        if self._handover_stage is None or not self.is_active:
             return
 
         if self._handover_stage == RIGID_STAGE.CONSTRAINT_ASSEMBLY:

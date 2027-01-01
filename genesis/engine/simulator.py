@@ -1,4 +1,3 @@
-import contextlib
 import os
 import weakref
 from collections.abc import Iterable, Iterator
@@ -157,6 +156,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
         # coupler
         self._coupler = COUPLERS_MAP.create(options.coupler, self)
+        self._is_coupled = False
+        self._steps_view: torch.Tensor | None = None
         for solver in self._solvers:
             solver.check_entity = self._coupler.check_entity
 
@@ -318,8 +319,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The systems are listed as they are built, so that a scene whose build fails frees those built (see 'destroy')
         self._active_systems.append(self._coupler)
         self._coupler.build(n_envs)
+        self._is_coupled = self._coupler.is_active
         for solver in self._solvers:
-            solver._is_coupled = self._coupler.is_active
+            solver._is_coupled = self._is_coupled
         # The errors and the checkpoints of every system are handled at each step without further checks
         for system in self._active_systems:
             if not isinstance(system, ErrnoMixin):
@@ -375,6 +377,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if gs.backend == gs.cpu and gs.use_zerocopy.is_supported:
             self._errno_views = tuple(qd_to_numpy(component._errno, copy=False) for component in self._errno_systems)
 
+        # Zero-copy view of the step counter so '_step' increments it without a wrapper allocation or kernel launch on
+        # CPU and CUDA. On Metal, the synchronization a write through the view takes costs more than a kernel launch.
+        self._steps_view = None
+        if gs.use_zerocopy and gs.backend != gs.metal:
+            self._steps_view = qd_to_torch(self.sim_state.steps, copy=False)
+
         self._step_timer.add_phases("physics", "sensors")
 
         # The sensors build after the render context, since some of them read it as they build
@@ -391,6 +399,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def destroy(self):
         self._is_built = False
         self._grad_buffers = None
+        self._steps_view = None
         self._sensor_manager.destroy()
         self._render_context.destroy()
         for solver in self._solvers:
@@ -603,17 +612,20 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         """Run the substeps of a step, saving in `record` the outputs its replays read (see 'ReplayRecord')."""
         # The solvers record what their substeps write at once (see 'ChangeLog.commit'), the couplers and the
         # solvers reading the derived arrays of another one refreshing them first as the step starts.
-        with untracked_launches(refresh=True):
-            # On Metal, the synchronization a write through the view takes costs much more than the kernel launch it saves
-            if gs.use_zerocopy and gs.backend != gs.metal:
-                steps = qd_to_torch(self.sim_state.steps, copy=False)
-                steps += 1
+        with untracked_launches(refresh=self._is_coupled or len(self._active_solvers) > 1):
+            if self._steps_view is not None:
+                self._steps_view += 1
             else:
                 kernel_count_step(self.sim_state)
-            for i_substep in range(self._substeps):
-                with record.saving(i_substep) if record is not None else contextlib.nullcontext():
+            if record is None:
+                for i_substep in range(self._substeps):
                     self.substep(i_substep)
-                self._cur_substep_global += 1
+                    self._cur_substep_global += 1
+            else:
+                for i_substep in range(self._substeps):
+                    with record.saving(i_substep):
+                        self.substep(i_substep)
+                    self._cur_substep_global += 1
         # The inputs held over the step, which the next write or read of them puts back first
         for solver in self._active_solvers:
             solver.changelog.mark_stale(StateChange.INPUT)
@@ -663,14 +675,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The launches of the substep go untracked, which run no refresh first (see 'ChangeLog.refresh_states')
         for solver in self._active_solvers:
             solver.changelog.refresh_states()
-        is_coupled = self._coupler.is_active
-        if is_coupled:
+        if self._is_coupled:
             self._coupler.preprocess(i_substep)
-        self.substep_pre_coupling(i_substep)
-        if is_coupled:
+        for solver in self._active_solvers:
+            solver.substep_pre_coupling(i_substep)
+        if self._is_coupled:
             self._coupler.couple(i_substep)
-        self.substep_post_coupling(i_substep)
-        if is_coupled:
+        for solver in self._active_solvers:
+            solver.substep_post_coupling(i_substep)
+        if self._is_coupled:
             self._coupler.postprocess(i_substep)
         # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
         if self._rigid_mpm_hybrid is not None:
