@@ -694,16 +694,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for solver in self._active_solvers:
             solver.changelog.commit()
 
-    # -------------- pre coupling --------------
-    def substep_pre_coupling(self, i_substep: int):
-        for solver in self._active_solvers:
-            solver.substep_pre_coupling(i_substep)
-
-    # -------------- post coupling --------------
-    def substep_post_coupling(self, i_substep: int):
-        for solver in self._active_solvers:
-            solver.substep_post_coupling(i_substep)
-
     # ------------------------------------------------------------------------------------
     # --------------------------------------- io -----------------------------------------
     # ------------------------------------------------------------------------------------
