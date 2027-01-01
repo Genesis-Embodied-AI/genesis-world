@@ -1638,11 +1638,12 @@ def get_last_occurrence(index: torch.Tensor, axis_size: int | None = None) -> to
         index = index.remainder(axis_size)
         # A table of last positions avoids sorting when it fits in the space of the sorted indices and their order.
         # For a sparse selection its size would grow with the whole axis, even for a handful of entries.
-        if axis_size <= 2 * index.shape[-1]:
-            last = torch.full((*index.shape[:-1], axis_size), -1, device=index.device)
-            positions = torch.arange(index.shape[-1], device=index.device).expand_as(index)
+        if axis_size <= 2 * index.shape[-1] and index.shape[-1] < 2**31:
+            # Reduce in int32 since Metal on Apple M1 and macOS 14 rejects 64-bit integer atomic max in scatter_reduce.
+            last = torch.full((*index.shape[:-1], axis_size), -1, dtype=torch.int32, device=index.device)
+            positions = torch.arange(index.shape[-1], dtype=torch.int32, device=index.device).expand_as(index)
             last.scatter_reduce_(-1, index, positions, reduce="amax")
-            return last.gather(-1, index)
+            return last.gather(-1, index).to(dtype=torch.int64)
     # Search in the original order. The right edge of a run in the stable sort points to its last occurrence.
     # 'searchsorted' expects contiguous inputs, including when a caller moved the indexed axis to the end.
     index = index.contiguous()
