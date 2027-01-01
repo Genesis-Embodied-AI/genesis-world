@@ -1,3 +1,5 @@
+import sys
+
 import numpy as np
 import pytest
 import torch
@@ -7,7 +9,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
-from genesis.engine.render_context import DynamicMesh, Lines, Points, ScopedRenderContext, select_view_shapes
+from genesis.engine.render_context import DynamicMesh, Lines, Points, ScopedRenderContext, Shape, select_view_shapes
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.engine.solvers.rigid.constraint.island import func_group_rows_by_island_per_env
@@ -419,6 +421,61 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
 
     # Passing None restores visibility for every environment without a reset
     fem_rc.set_entity_envs_active(cloth, None)
+    assert cloth not in fem_rc._entities_is_active
+    assert all(shape.is_active is None for shape in fem_rc._shapes)
+    assert get_constraint_markers_active() == ([True, True, True], [True, True, True])
+
+    # R5-1: A failure inside Shape.fork leaves _entities_is_active and _shapes consistent for both install and removal
+    def _fail_on_shape_fork(frame, event, arg):
+        if event == "call" and frame.f_code is Shape.fork.__code__:
+            raise MemoryError("simulated OOM in Shape.fork")
+        return None
+
+    prev_trace = sys.gettrace()
+    sys.settrace(_fail_on_shape_fork)
+    try:
+        with pytest.raises(MemoryError):
+            fem_rc.set_entity_envs_active(cloth, mask1)
+    finally:
+        sys.settrace(prev_trace)
+    assert cloth not in fem_rc._entities_is_active
+    assert all(shape.is_active is None for shape in fem_rc._shapes)
+
+    fem_rc.set_entity_envs_active(cloth, mask1)
+    stored_after_retry = fem_rc._entities_is_active[cloth]
+    assert all(shape.is_active is stored_after_retry for shape in fem_rc._shapes)
+
+    prev_trace = sys.gettrace()
+    sys.settrace(_fail_on_shape_fork)
+    try:
+        with pytest.raises(MemoryError):
+            fem_rc.set_entity_envs_active(cloth, None)
+    finally:
+        sys.settrace(prev_trace)
+    assert fem_rc._entities_is_active[cloth] is stored_after_retry
+    assert all(shape.is_active is stored_after_retry for shape in fem_rc._shapes)
+
+    fem_rc.set_entity_envs_active(cloth, None)
+    assert cloth not in fem_rc._entities_is_active
+    assert all(shape.is_active is None for shape in fem_rc._shapes)
+
+    # R5-4: Installing the first mask inside torch.inference_mode() stores a normal mutable tensor so subsequent
+    # updates and resets outside inference_mode succeed
+    with torch.inference_mode():
+        fem_rc.set_entity_envs_active(cloth, torch.tensor([True, False, True], device=gs.device))
+    stored_inf_mask = fem_rc._entities_is_active[cloth]
+    assert not stored_inf_mask.is_inference()
+    assert stored_inf_mask.to(torch.bool).tolist() == [True, False, True]
+
+    fem_rc.set_entity_envs_active(cloth, torch.tensor([False, False, True], device=gs.device))
+    assert fem_rc._entities_is_active[cloth] is stored_inf_mask
+    assert stored_inf_mask.to(torch.bool).tolist() == [False, False, True]
+    fem_rc.reset(envs_idx=[0])
+    assert stored_inf_mask.to(torch.bool).tolist() == [True, False, True]
+
+    fem_rc.set_entity_envs_active(cloth, torch.tensor([False, True, True], device=gs.device))
+    assert fem_rc._entities_is_active[cloth] is stored_inf_mask
+    fem_rc.reset(envs_idx=[0])
     assert cloth not in fem_rc._entities_is_active
     assert all(shape.is_active is None for shape in fem_rc._shapes)
     assert get_constraint_markers_active() == ([True, True, True], [True, True, True])

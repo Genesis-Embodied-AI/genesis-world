@@ -1363,7 +1363,6 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         if is_active is None:
             if entity not in self._entities_is_active:
                 return
-            self._entities_is_active.pop(entity)
             needs_fork = True
         else:
             envs_shape = (self.owner.n_envs_,)
@@ -1373,16 +1372,26 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                 # Update in place so the forked shapes keep their tensor with zero allocations on repeated updates
                 existing.copy_(normalized)
             else:
-                # A copy, which the caller may write afterward without changing what is drawn
-                new_mask = normalized.clone()
-                self._entities_is_active[entity] = new_mask
+                # A normal (non-inference) copy, which the caller may write afterward without changing what is drawn
+                # and which remains mutable outside inference_mode (for later updates and resets)
+                with torch.inference_mode(False), torch.no_grad():
+                    if normalized.is_inference():
+                        new_mask = torch.empty(envs_shape, dtype=gs.tc_bool, device=gs.device)
+                        new_mask.copy_(normalized)
+                    else:
+                        new_mask = normalized.clone()
                 needs_fork = True
         if needs_fork:
-            # The meshes keep their identity, so that a renderer keeps drawing them (see 'Shape.fork')
+            # The meshes keep their identity, so that a renderer keeps drawing them (see 'Shape.fork'). Commit
+            # `_entities_is_active` only after `self._shapes` is installed so a failed fork leaves no orphan mask.
             shapes = list(self._shapes)
             for i_s in shapes_idx:
                 shapes[i_s] = shapes[i_s].fork(is_active=new_mask)
             self._shapes = tuple(shapes)
+            if new_mask is None:
+                self._entities_is_active.pop(entity)
+            else:
+                self._entities_is_active[entity] = new_mask
         self._is_constraints_visibility_dirty = True
         self._context.invalidate((self,))
 
