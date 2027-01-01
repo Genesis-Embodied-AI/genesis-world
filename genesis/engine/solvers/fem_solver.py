@@ -72,6 +72,7 @@ from genesis.utils.misc import (
     broadcast_tensor,
     get_gpu_core_count,
     get_gpu_cores_per_unit,
+    qd_from_torch,
     qd_isfinite,
     qd_to_numpy,
     qd_to_torch,
@@ -144,6 +145,8 @@ COROTATED = "corotated"
 MUSCLE = "muscle"
 # The corners of the elements gathered by vertex, which the GPU kernels walk (see 'vertices_corners_idx')
 VERTEX_GATHER = "vertex_gather"
+# The arrays of a solver handing its whole substep over to the coupler (see 'FEM_STAGE.SUBSTEP_START')
+SUBSTEP_HANDOVER = "substep_handover"
 
 
 class FEMVertices(Data, kind=DataKind.STATE, shape=(VERTICES, ENVS)):
@@ -300,6 +303,9 @@ class FEMState(Data, kind=DataKind.STATE):
     envs_solve: FEMEnvsSolve = field(labels=IMPLICIT)
     coarse_solve: FEMCoarseSolve = field(labels=IMPLICIT)
     solve_loops: FEMSolveLoops = field(labels=IMPLICIT)
+    # Whether the coupler integrates the vertices of each environment in data of its own, the end of the substep leaving
+    # them as they are (see 'FEMSolver.set_envs_skip_post_coupling')
+    envs_skip_post_coupling: qd.Tensor = field(bool, shape=(ENVS,), labels=SUBSTEP_HANDOVER)
 
 
 class FEMElementsInfo(Data, kind=DataKind.CONSTANT, shape=(ELEMENTS,)):
@@ -529,6 +535,7 @@ class FEMData(Data):
                 COROTATED: not config.has_linear_corotated,
                 MUSCLE: not (is_implicit and config.has_muscle),
                 VERTEX_GATHER: not config.enable_cooperative_kernels and not is_implicit,
+                SUBSTEP_HANDOVER: solver._handover_stage != FEM_STAGE.SUBSTEP_START,
             }
         super().__init__(
             sizes=dict(
@@ -623,6 +630,9 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
         self.fem_config: FEMConfig | None = None
         self.vertex_constraints: FEMVertexConstraints | None = None
         self.data_manager: FEMData | None = None
+        # Whether the end of the substep reads which environments the coupler integrates itself, set once a coupler asks
+        # for some (see 'set_envs_skip_post_coupling')
+        self._has_envs_skip_post_coupling = False
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
@@ -939,12 +949,44 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
     def substep_post_coupling(self, i_substep: int) -> None:
         if not self.is_active:
             return
-        kernel_compute_pos(self.fem_state, self.fem_info, self._errno)
+        kernel_compute_pos(self.fem_state, self.fem_info, self._has_envs_skip_post_coupling, self._errno)
         if not self._use_implicit_solver and self._handover_stage != FEM_STAGE.SUBSTEP_START:
             kernel_apply_hard_constraints(
                 self.fem_state, self._sim.rigid_solver.dyn_state.links, self.vertex_constraints, self._errno
             )
-        kernel_copy_next_to_state(self.fem_state)
+        kernel_copy_next_to_state(self.fem_state, self._has_envs_skip_post_coupling)
+
+    @gs.assert_built
+    @mutates
+    def set_envs_skip_post_coupling(self, envs_mask: torch.Tensor | None) -> None:
+        """Leave the vertices of some environments as they are at the end of every substep, for a coupler taking over
+        the FEM entities at 'FEM_STAGE.SUBSTEP_START'.
+
+        Such a coupler may simulate the vertices of some environments in data of its own, such as the environments where
+        it changed the topology of an entity. The end of the substep then neither integrates the positions and the
+        velocities of the vertices of these environments nor checks them, whatever the coupler leaves in `vel_next`
+        there, while the other environments run it unchanged. The mask is part of the state of the solver, so that a
+        reset restores it with the vertices, clearing it in the environments restored to the initial state.
+
+        Parameters
+        ----------
+        envs_mask : torch.Tensor | None
+            Whether to skip each environment, of shape (n_envs,), one flag standing for all of them. None skips none.
+        """
+        if self._handover_stage != FEM_STAGE.SUBSTEP_START:
+            gs.raise_exception(
+                "Only a coupler taking over the FEM entities at 'FEM_STAGE.SUBSTEP_START' may skip the end of their "
+                "substep."
+            )
+        self._has_envs_skip_post_coupling = envs_mask is not None
+        if envs_mask is None:
+            envs_mask = torch.zeros((self.n_envs_,), dtype=gs.tc_bool, device=gs.device)
+        else:
+            envs_mask = broadcast_tensor(envs_mask, gs.tc_bool, (self.n_envs_,), ("envs_idx",)).contiguous()
+        qd_from_torch(self.fem_state.envs_skip_post_coupling, envs_mask)
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        self.changelog.add(self.fem_state.envs_skip_post_coupling)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- gradient ---------------------------------------
@@ -1218,7 +1260,8 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
     """The visual meshes of the FEM entities, the surface of their tetrahedra, and the markers of their constraints.
 
     Each vertex of a visual mesh stands at the position of the simulated vertex it stands for. The surface of the
-    tetrahedra of an entity is its debug representation ('tet' debug_vis_mode).
+    tetrahedra of an entity is its debug representation ('tet' debug_vis_mode). A coupler drawing an entity itself in
+    some environments hides its meshes there (see 'set_entity_envs_active').
     """
 
     debug_vis_modes = gs.entities.FEM._debug_vis_modes
@@ -1231,7 +1274,12 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         # Every mesh views the simulated vertices of the whole solver, so that a renderer reads them once for all
         verts_pos = ArrayRef(solver.fem_state.vertices.pos)
         shapes = []
+        # The meshes of each entity among the shapes, and the environments showing them, None for all of them (see
+        # 'set_entity_envs_active')
+        self._entities_shapes_idx: dict[FEMEntity, range] = {}
+        self._entities_is_active: dict[FEMEntity, torch.Tensor] = {}
         for entity in solver.entities:
+            shapes_start = len(shapes)
             # The deprecated 'vis_mode' of an entity shows its tetrahedra as the scene looks, and nothing else
             is_pinned = entity.surface.vis_mode is not None
             vgeoms_roles = ShapeRoles.of(entity.idx, is_looks=not is_pinned, is_debug=False)
@@ -1279,6 +1327,7 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                         invalidated_by={solver: (StateChange.GEOMETRY,)},
                     )
                 )
+            self._entities_shapes_idx[entity] = range(shapes_start, len(shapes))
         self._shapes = tuple(shapes)
         # The points at the constrained vertices and the lines to their targets, made as they are first drawn
         self._constraints_markers: tuple[Points, Lines] | None = None
@@ -1287,6 +1336,52 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
 
     def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
         return select_view_shapes(self._shapes, view)
+
+    def set_entity_envs_active(self, entity: FEMEntity, is_active: torch.Tensor | None) -> None:
+        """Show the meshes of an entity in some environments alone, or in all of them again.
+
+        A coupler simulating an entity in some environments in data of its own, such as a topology it changed there,
+        hides the meshes of the entity in these environments and draws the entity there itself, from its own scoped
+        context. The meshes are those of its visual geoms and the surface of its tetrahedra, which keep drawing the
+        other environments. A reset of the scene shows them again in the environments it reaches (see 'reset').
+
+        Parameters
+        ----------
+        entity : FEMEntity
+            An entity of the solver.
+        is_active : torch.Tensor | None
+            Whether each environment shows the meshes, of shape (n_envs,), one flag standing for all of them. None
+            shows them in every environment.
+        """
+        shapes_idx = self._entities_shapes_idx.get(entity)
+        if shapes_idx is None:
+            gs.raise_exception(f"Entity '{entity.name}' is not an entity of this FEM solver.")
+        if is_active is None:
+            self._entities_is_active.pop(entity, None)
+        else:
+            # A copy, which the caller may write afterward without changing what is drawn
+            envs_shape = (self.owner.n_envs_,)
+            is_active = broadcast_tensor(is_active, gs.tc_bool, envs_shape, ("envs_idx",)).clone()
+            self._entities_is_active[entity] = is_active
+        # The meshes keep their identity, so that a renderer keeps drawing them (see 'Shape.fork')
+        shapes = list(self._shapes)
+        for i_s in shapes_idx:
+            shapes[i_s] = shapes[i_s].fork(is_active=is_active)
+        self._shapes = tuple(shapes)
+        self._context.invalidate((self,))
+
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        """Show again the meshes of the entities in the environments a reset reaches (see 'set_entity_envs_active').
+
+        The scoped context of a coupler resets after this one, and may hide them again (see 'Coupler.render_context').
+        """
+        super().reset(envs_idx)
+        if self._entities_is_active:
+            envs_idx_sanitized = self._context._sanitize_envs_idx(envs_idx)
+            for entity, is_active in tuple(self._entities_is_active.items()):
+                is_active[envs_idx_sanitized] = True
+                if is_active.all():
+                    self.set_entity_envs_active(entity, None)
 
     def update_markers(self, envs_idx: torch.Tensor) -> tuple[Shape, ...]:
         """Return a point at each constrained vertex, and a line to a target that follows no rigid link."""
@@ -1718,18 +1813,25 @@ def kernel_apply_uniform_force(fem_state: FEMState, fem_info: FEMInfo):
 
 
 @qd.kernel(fastcache=True)
-def kernel_compute_pos(fem_state: FEMState, fem_info: FEMInfo, errno: qd.Tensor):
+def kernel_compute_pos(
+    fem_state: FEMState, fem_info: FEMInfo, has_envs_skip_post_coupling: qd.template(), errno: qd.Tensor
+):
     """
     Advance the positions of the vertices over a substep by their velocity.
 
     Every solver and coupler path ends a substep here, so the positions it integrates are checked once. The hard
-    constraints overwrite some of them afterward, and check their targets (see 'kernel_apply_hard_constraints').
+    constraints overwrite some of them afterward, and check their targets (see 'kernel_apply_hard_constraints'). The
+    environments the coupler integrates itself are left out (see 'FEMSolver.set_envs_skip_post_coupling').
     """
     for i_v, i_b in qd.ndrange(*fem_state.vertices.pos.shape, axes=qd.static(eoa(fem_state.vertices.pos))):
-        pos = fem_info.substep_dt[None] * fem_state.vertices.vel_next[i_v, i_b] + fem_state.vertices.pos[i_v, i_b]
-        fem_state.vertices.pos_next[i_v, i_b] = pos
-        if not qd_isfinite(pos):
-            errno[i_b] = errno[i_b] | FEM_ERROR_CODE.INVALID_VERTEX_NAN
+        is_integrated = True
+        if qd.static(has_envs_skip_post_coupling):
+            is_integrated = not fem_state.envs_skip_post_coupling[i_b]
+        if is_integrated:
+            pos = fem_info.substep_dt[None] * fem_state.vertices.vel_next[i_v, i_b] + fem_state.vertices.pos[i_v, i_b]
+            fem_state.vertices.pos_next[i_v, i_b] = pos
+            if not qd_isfinite(pos):
+                errno[i_b] = errno[i_b] | FEM_ERROR_CODE.INVALID_VERTEX_NAN
 
 
 @qd.kernel(fastcache=True)
@@ -2993,11 +3095,16 @@ def kernel_set_vel_from_displacement(fem_state: FEMState, fem_info: FEMInfo):
 
 
 @qd.kernel(fastcache=True)
-def kernel_copy_next_to_state(fem_state: FEMState):
-    """Copy the positions and velocities the substep integrated to the state of the vertices."""
+def kernel_copy_next_to_state(fem_state: FEMState, has_envs_skip_post_coupling: qd.template()):
+    """Copy the positions and velocities the substep integrated to the state of the vertices, but in the environments
+    the coupler integrates itself (see 'FEMSolver.set_envs_skip_post_coupling')."""
     for i_v, i_b in qd.ndrange(*fem_state.vertices.pos.shape, axes=qd.static(eoa(fem_state.vertices.pos))):
-        fem_state.vertices.pos[i_v, i_b] = fem_state.vertices.pos_next[i_v, i_b]
-        fem_state.vertices.vel[i_v, i_b] = fem_state.vertices.vel_next[i_v, i_b]
+        is_integrated = True
+        if qd.static(has_envs_skip_post_coupling):
+            is_integrated = not fem_state.envs_skip_post_coupling[i_b]
+        if is_integrated:
+            fem_state.vertices.pos[i_v, i_b] = fem_state.vertices.pos_next[i_v, i_b]
+            fem_state.vertices.vel[i_v, i_b] = fem_state.vertices.vel_next[i_v, i_b]
 
 
 # ------------------------------------------------------------------------------------

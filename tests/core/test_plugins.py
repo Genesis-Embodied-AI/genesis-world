@@ -1,10 +1,12 @@
 import numpy as np
 import pytest
+import torch
 
 import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
+from genesis.engine.render_context import DynamicMesh, ScopedRenderContext, select_view_shapes
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.engine.solvers.rigid.constraint.island import func_group_rows_by_island_per_env
@@ -13,12 +15,13 @@ from genesis.engine.solvers.rigid.constraint.solver import (
     func_hessian_and_cholesky_factor_direct,
     func_update_constraint,
 )
+from genesis.engine.state_change import StateChange
 from genesis.options.options import Options
-from genesis.utils.misc import tensor_to_array
+from genesis.utils.misc import qd_to_torch, tensor_to_array
 from genesis.vis.base_renderer import Renderer
 from genesis.vis.rasterizer import Rasterizer
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
@@ -164,6 +167,189 @@ def test_custom_coupler(n_envs, plugin_registries, tmp_path, show_viewer, tol):
     restored = gs.Scene.load(tmp_path / "plugin_sap.gscene", show_viewer=False)
     assert isinstance(restored.sim.coupler, PluginSAPCoupler)
     assert_allclose(restored.options.coupler.entry.gain, 2.5, tol=tol)
+
+
+@pytest.mark.required
+def test_custom_coupler_skip_post_coupling(plugin_registries, show_viewer, tol):
+    DT = 0.01
+    N_STEPS = 5
+    SPEED = 0.5
+
+    @qd.kernel
+    def kernel_carry(envs_speed: qd.types.ndarray(), vel_next: qd.Tensor):
+        for i_v, i_b in qd.ndrange(*vel_next.shape):
+            vel_next[i_v, i_b] = qd.Vector([envs_speed[i_b], 0.0, 0.0], dt=gs.qd_float)
+
+    class CarryOptions(gs.options.BaseCouplerOptions):
+        pass
+
+    # The coupler carries the FEM vertices along x at the speed of each environment
+    class CarryCoupler(Coupler[CarryOptions]):
+        def resolve_handover(self):
+            return {FEMSolver: FEM_STAGE.SUBSTEP_START}
+
+        def build(self, n_envs):
+            super().build(n_envs)
+            self.envs_speed = np.full((self.n_envs_,), SPEED, dtype=gs.np_float)
+            self._is_built = True
+
+        def couple(self, i_substep):
+            kernel_carry(self.envs_speed, self.sim.fem_solver.fem_state.vertices.vel_next)
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -9.81),
+        ),
+        coupler_options=CarryOptions(),
+        show_viewer=show_viewer,
+    )
+    cloth = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=0.1,
+            pos=(0.0, 0.0, 0.5),
+        ),
+        material=gs.materials.FEM.Cloth(),
+    )
+    scene.build(n_envs=2)
+    coupler, fem_solver = scene.sim.coupler, scene.sim.fem_solver
+    verts_pos_init = cloth.get_verts_pos()
+    verts_vel_init = cloth.get_verts_vel()
+
+    # The coupler integrates the second environment itself, leaving a velocity there that is not even finite
+    fem_solver.set_envs_skip_post_coupling(torch.tensor([False, True], device=gs.device))
+    coupler.envs_speed[1] = np.nan
+    for _ in range(N_STEPS):
+        scene.step()
+    verts_pos_skipped = cloth.get_verts_pos()
+    assert_allclose(verts_pos_skipped[0] - verts_pos_init[0], (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
+    assert_equal(verts_pos_skipped[1], verts_pos_init[1])
+    assert_equal(cloth.get_verts_vel()[1], verts_vel_init[1])
+
+    # A reset restores the state of the solver, its environments skipped included
+    scene.reset(envs_idx=[1])
+    assert not qd_to_torch(fem_solver.fem_state.envs_skip_post_coupling).any()
+    coupler.envs_speed[1] = SPEED
+    for _ in range(N_STEPS):
+        scene.step()
+    verts_displacement = cloth.get_verts_pos() - verts_pos_init
+    assert_allclose(verts_displacement[0], (2.0 * SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
+    assert_allclose(verts_displacement[1], (SPEED * N_STEPS * DT, 0.0, 0.0), tol=tol)
+
+    # The environments left to the solver integrate exactly as if no environment were skipped
+    scene.reset()
+    fem_solver.set_envs_skip_post_coupling(None)
+    for _ in range(N_STEPS):
+        scene.step()
+    verts_pos = cloth.get_verts_pos()
+    assert_equal(verts_pos[0], verts_pos_skipped[0])
+    assert_equal(verts_pos[1], verts_pos[0])
+
+
+@pytest.mark.required
+def test_custom_coupler_render_context(plugin_registries, show_viewer):
+    SHIFT = 0.05
+
+    class RetopoOptions(gs.options.BaseCouplerOptions):
+        pass
+
+    # The coupler simulates the FEM entities itself, and moves along y the mesh that draws the cloth in place of the
+    # FEM solver where the coupler changed its topology
+    class RetopoCoupler(Coupler[RetopoOptions]):
+        def resolve_handover(self):
+            return {FEMSolver: FEM_STAGE.SUBSTEP_START}
+
+        def build(self, n_envs):
+            super().build(n_envs)
+            self._is_built = True
+
+        def couple(self, i_substep):
+            replacement = self.render_context.replacement
+            if replacement is not None:
+                replacement.verts[..., 1] += SHIFT
+
+    class RetopoScopedRenderContext(ScopedRenderContext[RetopoCoupler]):
+        def build(self):
+            # The mesh drawing the cloth in the second environment, where the coupler changed its topology
+            self.replacement: DynamicMesh | None = None
+
+        def set_replacement(self, replacement):
+            self.replacement = replacement
+            self._context.invalidate((self,))
+
+        def update_shapes(self, envs_idx, view):
+            return () if self.replacement is None else select_view_shapes((self.replacement,), view)
+
+        def reset(self, envs_idx=None):
+            super().reset(envs_idx)
+            # Every reset of the test reaches the second environment, which the FEM solver draws again
+            self.set_replacement(None)
+
+    scene = gs.Scene(
+        coupler_options=RetopoOptions(),
+        show_viewer=show_viewer,
+    )
+    cloth = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=0.1,
+            pos=(0.0, 0.0, 0.5),
+        ),
+        material=gs.materials.FEM.Cloth(),
+    )
+    camera = scene.add_camera(
+        res=(64, 64),
+        pos=(1.0, 0.0, 0.5),
+        lookat=(0.0, 0.0, 0.5),
+        fov=40,
+    )
+    scene.build(n_envs=2)
+    coupler, fem_solver = scene.sim.coupler, scene.sim.fem_solver
+    assert isinstance(coupler.render_context, RetopoScopedRenderContext)
+
+    def render_masks():
+        _, _, segmentation, _ = camera.render(rgb=False, segmentation=True)
+        return segmentation > 0
+
+    masks_init = render_masks()
+    assert masks_init[0].any()
+    assert (masks_init[1] == masks_init[0]).all()
+
+    # The FEM solver draws the cloth in the first environment alone
+    fem_solver.render_context.set_entity_envs_active(cloth, torch.tensor([True, False], device=gs.device))
+    masks = render_masks()
+    assert (masks[0] == masks_init[0]).all()
+    assert not masks[1].any()
+
+    # The coupler draws a square facing the camera in the second environment, of other vertices and triangles, larger
+    # than the cloth
+    verts = torch.tensor(
+        [[[0.0, -0.2, 0.3], [0.0, 0.2, 0.3], [0.0, 0.2, 0.7], [0.0, -0.2, 0.7]]], dtype=gs.tc_float, device=gs.device
+    )
+    faces = torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=gs.tc_int, device=gs.device)
+    coupler.render_context.set_replacement(
+        DynamicMesh(
+            faces,
+            gs.surfaces.Default(),
+            verts,
+            seg_keys=cloth.vgeoms[0].seg_keys,
+            envs_idx=torch.tensor([1], dtype=gs.tc_int, device=gs.device),
+            invalidated_by={fem_solver: (StateChange.GEOMETRY,)},
+        )
+    )
+    masks_replaced = render_masks()
+    assert (masks_replaced[0] == masks_init[0]).all()
+    assert masks_replaced[1].sum() > 2 * masks_init[0].sum()
+
+    # The mesh of the coupler follows the state of the scene from one step to the next, moving right in the image
+    scene.step()
+    masks = render_masks()
+    assert (masks[0] == masks_init[0]).all()
+    assert masks[1].nonzero()[1].mean() > masks_replaced[1].nonzero()[1].mean() + 1.0
+
+    # A reset shows the cloth again in the environments it reaches
+    scene.reset(envs_idx=[1])
+    masks = render_masks()
+    assert (masks == masks_init[0]).all()
 
 
 @pytest.mark.required
