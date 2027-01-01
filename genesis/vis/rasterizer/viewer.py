@@ -145,6 +145,7 @@ class Viewer(pyglet.window.Window):
         self._is_active = False
         self._is_software = False
         self._is_refreshing = False
+        self._is_drawing = False
         self._exception = None
         self._thread: Optional[Thread] = None
         self._run_in_thread = run_in_thread
@@ -738,38 +739,43 @@ class Viewer(pyglet.window.Window):
                 pass
 
     def _draw_frame(self, *, record: bool):
-        if self._renderer is None:
+        # Skip re-entrant draws (e.g. a plugin calling save_image during on_draw). The back buffer already holds it.
+        if self._renderer is None or self._is_drawing:
             return
 
-        with self.render_lock:
-            # Make OpenGL context current
-            self.switch_to()
-
-            self._flush_retired_renderers()
-
-            # Render the scene
-            self.clear()
-            self._render(self._renderer)
-
-            # Capture the recording frame right after the scene render, before any on-screen overlay (captions, help
-            # text, and the plugins' ImGui panel / gizmo) is drawn, so the video shows only the rendered scene.
-            record_frame = self._read_record_frame() if record else None
-
-        # The frame is encoded once the lock is released, so that a slow encoder does not hold up the simulation.
-        if record_frame is not None:
-            self._video_recorder.write(record_frame)
-
-        # Render help text
-        self._render_help_text()
-
-        # Drive plugins only once the viewer is committed and initialized. start() renders the scene to probe GL
-        # configs before that point, and a rejected config must not leave a plugin's GL/ImGui state dangling for the
-        # next attempt (e.g. an ImGui frame opened but never ended). _initialized_event is set at the end of start().
-        if self._initialized_event.is_set():
-            # The plugins read the scene, so a threaded render loop draws them only while the scene is not updated
+        self._is_drawing = True
+        try:
             with self.render_lock:
-                for plugin in self.plugins:
-                    plugin.on_draw()
+                # Make OpenGL context current
+                self.switch_to()
+
+                self._flush_retired_renderers()
+
+                # Render the scene
+                self.clear()
+                self._render(self._renderer)
+
+                # Capture the recording frame right after the scene render, before any on-screen overlay (captions, help
+                # text, and the plugins' ImGui panel / gizmo) is drawn, so the video shows only the rendered scene.
+                record_frame = self._read_record_frame() if record else None
+
+            # The frame is encoded once the lock is released, so that a slow encoder does not hold up the simulation.
+            if record_frame is not None:
+                self._video_recorder.write(record_frame)
+
+            # Render help text
+            self._render_help_text()
+
+            # Drive plugins only once the viewer is committed and initialized. start() renders the scene to probe GL
+            # configs before that point, and a rejected config must not leave a plugin's GL/ImGui state dangling for the
+            # next attempt (e.g. an ImGui frame opened but never ended). _initialized_event is set at the end of start().
+            if self._initialized_event.is_set():
+                # The plugins read the scene, so a threaded render loop draws them only while the scene is not updated
+                with self.render_lock:
+                    for plugin in self.plugins:
+                        plugin.on_draw()
+        finally:
+            self._is_drawing = False
 
     def on_draw(self):
         """Redraw the scene into the viewing window."""
