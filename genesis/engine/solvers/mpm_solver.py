@@ -1,6 +1,6 @@
-import functools
 from collections.abc import Iterator, Sequence
 from enum import auto
+import functools
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
@@ -49,7 +49,7 @@ from genesis.utils.data import (
 from genesis.utils.geom import PARTICLES, SpatialHashGrid, func_sort_particles_by_slot, hash_grid_sizes
 from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, tensor_to_array
 from genesis.utils.sdf import SDFInfo
-from genesis.utils.simt import requires_deterministic_accumulation
+from genesis.utils.simt import qd_block_scan, requires_deterministic_accumulation
 
 from .base_solver import ERROR_CODE, Solver, kernel_set_actu
 from .particle_solver import ParticleScopedRenderContext, ParticleSolver
@@ -70,6 +70,7 @@ GRID_Y = Size("grid_y")
 GRID_Z = Size("grid_z")
 # The tiles of cells of the grid, and the groups of environments a warp gathers the cells of a tile for (see MPMTiles)
 TILES = Size("tiles")
+ACTIVE_TILES = Size("active_tiles")
 ENVS_GROUPS = Size("envs_groups")
 # The arrays of the sparse reset of the grid, which the backward pass leaves out (see MPMGrid)
 SPARSE_GRID_RESET = "sparse_grid_reset"
@@ -77,6 +78,10 @@ SPARSE_GRID_RESET = "sparse_grid_reset"
 CPIC = "cpic"
 # The arrays of the deterministic transfer of the particles to the grid (see MPMConfig)
 DETERMINISTIC = "deterministic"
+# The per-particle affine momentum scratch shared by deterministic gather and shared-memory tiled P2G
+AFFINE_MOMENTUM = "affine_momentum"
+# The arrays of the shared-memory tiled particle-to-grid transfer on GPU (see MPMSharedP2G)
+SHARED_P2G = "shared_p2g"
 # The arrays the backward pass alone reads
 GRAD = "grad"
 
@@ -108,7 +113,7 @@ class MPMParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     Jp: qd.Tensor = field(float, grad=True)
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
     # The momentum per unit offset a particle gives the cells of its stencil, its stress and affine velocity together
-    affine_momentum: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=DETERMINISTIC)
+    affine_momentum: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=AFFINE_MOMENTUM)
     # The velocity a particle gathers from the grid, before the boundary applies (see kernel_transfer_grid_to_particles)
     vel_tmp: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, grad=True, labels=GRAD)
     # The flat index of the lowest cell of the stencil of a particle, which tells apart the cells sharing a slot
@@ -175,6 +180,19 @@ class MPMTiles(Data, kind=DataKind.SCRATCH, shape=(TILES * ENVS_GROUPS,)):
     active_envs_group_idx: qd.Tensor = field(int)
 
 
+class MPMSharedP2G(Data, kind=DataKind.SCRATCH):
+    """Per-tile particle grouping for shared-memory particle-to-grid (P2G) transfer on GPU."""
+
+    tiles_n_particles: qd.Tensor = field(int, shape=(TILES, ENVS))
+    tiles_active_idx: qd.Tensor = field(int, shape=(TILES, ENVS))
+    n_active: qd.Tensor = field(int, shape=(1,))
+    active_tile_idx: qd.Tensor = field(int, shape=(ACTIVE_TILES,))
+    active_env_idx: qd.Tensor = field(int, shape=(ACTIVE_TILES,))
+    active_particle_end: qd.Tensor = field(int, shape=(ACTIVE_TILES,))
+    particles_tile_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS))
+    particles_idx: qd.Tensor = field(int, shape=(PARTICLES * ENVS,))
+
+
 class MPMState(Data, kind=DataKind.STATE):
     """Runtime state of the material point method (MPM) solver."""
 
@@ -184,6 +202,7 @@ class MPMState(Data, kind=DataKind.STATE):
     # The particles sorted by the lowest cell of their stencil, a slot of the hash grid hashing each cell
     hash_grid: SpatialHashGrid
     tiles: MPMTiles = field(labels=DETERMINISTIC)
+    shared_p2g: MPMSharedP2G = field(labels=SHARED_P2G)
 
 
 class MPMInfo(Data, kind=DataKind.CONSTANT):
@@ -237,6 +256,10 @@ class MPMConfig(Config):
     # Whether the transfer to the grid and the coupling forces sum in a fixed order across threads, with
     # `use_deterministic_algorithms` (see kernel_transfer_particles_to_grid and 'cfrc_external_sums' in LinksState)
     is_deterministic: bool
+    # Whether the non-deterministic GPU transfer to the grid accumulates 4x4x4 tiles in shared memory
+    enable_shared_p2g: bool
+    # Whether deterministic GPU gather uses one 64-thread block per (tile, env) with shared-memory slot ranges
+    enable_tile_gather: bool
 
 
 class MPMData(Data):
@@ -273,6 +296,8 @@ class MPMData(Data):
                 SPARSE_GRID_RESET: solver._requires_grad,
                 CPIC: not solver.mpm_config.is_cpic,
                 DETERMINISTIC: not solver.mpm_config.is_deterministic,
+                AFFINE_MOMENTUM: not (solver.mpm_config.is_deterministic or solver.mpm_config.enable_shared_p2g),
+                SHARED_P2G: not solver.mpm_config.enable_shared_p2g,
                 GRAD: not solver._requires_grad,
                 MPMData.mpm_state.hash_grid: not solver.mpm_config.is_deterministic,
                 # The flat index of a cell picks its slot (see func_sort_particles), so the grid of the hash goes unread
@@ -289,6 +314,7 @@ class MPMData(Data):
                 # The slots of the hash grid hash the cells of the grid, one per particle
                 **hash_grid_sizes(max(solver.n_particles, 1)),
                 tiles=n_tiles,
+                active_tiles=min(n_tiles * solver.n_envs_, max(solver.n_particles * solver.n_envs_, 1)),
                 envs_groups=(solver.n_envs_ + 31) // 32,
             ),
             values=values,
@@ -301,6 +327,9 @@ class MPMData(Data):
                     MPMData.mpm_state.grid.momentum,
                     MPMData.mpm_state.grid.vel_out,
                     MPMData.mpm_state.hash_grid,
+                    MPMData.mpm_state.shared_p2g.particles_tile_idx,
+                    MPMData.mpm_state.shared_p2g.tiles_n_particles,
+                    MPMData.mpm_state.shared_p2g.tiles_active_idx,
                 ): False
             },
             unused=unused,
@@ -446,11 +475,26 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         # When no material reads U, S, V, the transfer to the grid takes J from the determinant of the advected
         # deformation gradient, which spares the singular value decomposition. The backward pass reverses it alone.
         # TODO: validate the J = det(F_tmp) shortcut composes with quadrants autograd before enabling it there.
+        is_deterministic = requires_deterministic_accumulation()
         self.mpm_config = MPMConfig(
             is_svd_needed=self._requires_grad or any([material.needs_svd for material in self._materials_idx]),
             requires_grad=self._requires_grad,
             is_cpic=self._enable_CPIC and self._sim.rigid_solver.is_active,
-            is_deterministic=requires_deterministic_accumulation(),
+            is_deterministic=is_deterministic,
+            enable_shared_p2g=(
+                self.is_active
+                and gs.backend != gs.cpu
+                and self.n_envs_ <= 8
+                and not self._requires_grad
+                and not is_deterministic
+            ),
+            enable_tile_gather=(
+                self.is_active
+                and gs.backend != gs.cpu
+                and self.n_envs_ < 32
+                and not self._requires_grad
+                and is_deterministic
+            ),
         )
         materials = tuple(self._materials_idx)
         self._mpm_materials = _MPM_MATERIALS_CACHE.get(self, materials, functools.partial(MPMMaterials, materials))
@@ -965,7 +1009,11 @@ def kernel_transfer_particles_to_grid(
     environments holding the same particles. The variant autodiff reverses (`is_backward`) scatters, whose reverse
     accumulates the adjoint of each particle in its own thread.
     """
+    P2G_BLOCK_DIM = qd.static(128)
+    USE_SHARED_P2G = qd.static(mpm_config.enable_shared_p2g and not is_backward)
+    USE_DIRECT_SCATTER = qd.static(not mpm_config.is_deterministic and not USE_SHARED_P2G or is_backward)
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.F))):
+        i_tile = -1
         if mpm_state.particles.is_active[i_p, i_b]:
             # The determinant of F_tmp equals that of S, since U and V of the singular value decomposition are proper
             # rotations (see MPMConfig). J is declared before the branches, which quadrants scopes locally.
@@ -1005,52 +1053,164 @@ def kernel_transfer_particles_to_grid(
             )
             mass = mpm_info.particles.mass[i_p]
             affine_momentum = mpm_info.stress_scale[None] * stress + mass * mpm_state.particles.C[i_p, i_b]
-            if qd.static(mpm_config.is_deterministic and not is_backward):
+            if qd.static((mpm_config.is_deterministic or USE_SHARED_P2G) and not is_backward):
                 mpm_state.particles.affine_momentum[i_p, i_b] = affine_momentum
 
-            if qd.static(mpm_config.is_cpic or not mpm_config.is_deterministic or is_backward):
+            if qd.static(mpm_config.is_cpic or USE_DIRECT_SCATTER or USE_SHARED_P2G):
                 base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
                 grid_offset = mpm_info.grid_offset[None]
-                for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
-                    i_g_sep = -1
-                    if qd.static(mpm_config.is_cpic):
-                        # The cell is separated from the particle by the first geom whose sides they lie on differ
-                        cell_pos = (base + offset) * mpm_info.dx[None]
-                        for i_g in range(mpm_state.particles_cpic.rigid_normal.shape[1]):
-                            if i_g_sep == -1 and geoms_info.needs_coup[i_g]:
-                                sdf_normal_cell = sdf.func_normal_world(
-                                    i_g, i_b, cell_pos, geoms_state, geoms_info, rigid_info, sdf_info
+                if qd.static(USE_SHARED_P2G):
+                    tiles_y = (mpm_state.grid.mass.shape[1] + 3) >> 2
+                    tiles_z = (mpm_state.grid.mass.shape[2] + 3) >> 2
+                    cell0 = base - grid_offset
+                    i_tile = ((cell0[0] >> 2) * tiles_y + (cell0[1] >> 2)) * tiles_z + (cell0[2] >> 2)
+                    if qd.atomic_add(mpm_state.shared_p2g.tiles_n_particles[i_tile, i_b], 1) == 0:
+                        i_t_ = qd.atomic_add(mpm_state.shared_p2g.n_active[0], 1)
+                        mpm_state.shared_p2g.active_tile_idx[i_t_] = i_tile
+                        mpm_state.shared_p2g.active_env_idx[i_t_] = i_b
+                        mpm_state.shared_p2g.tiles_active_idx[i_tile, i_b] = i_t_
+                if qd.static(mpm_config.is_cpic or USE_DIRECT_SCATTER):
+                    for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
+                        i_g_sep = -1
+                        if qd.static(mpm_config.is_cpic):
+                            # The cell is separated from the particle by the first geom whose sides they lie on differ
+                            cell_pos = (base + offset) * mpm_info.dx[None]
+                            for i_g in range(mpm_state.particles_cpic.rigid_normal.shape[1]):
+                                if i_g_sep == -1 and geoms_info.needs_coup[i_g]:
+                                    sdf_normal_cell = sdf.func_normal_world(
+                                        i_g, i_b, cell_pos, geoms_state, geoms_info, rigid_info, sdf_info
+                                    )
+                                    if mpm_state.particles_cpic.rigid_normal[i_p, i_g, i_b].dot(sdf_normal_cell) < 0:
+                                        i_g_sep = i_g
+                            mpm_state.particles_cpic.cell_geom_idx[i_p, offset[0], offset[1], offset[2], i_b] = i_g_sep
+                        if qd.static(USE_DIRECT_SCATTER):
+                            if i_g_sep == -1:
+                                dpos = (offset.cast(gs.qd_float) - frac) * mpm_info.dx[None]
+                                weight = gs.qd_float(1.0)
+                                for i in qd.static(range(3)):
+                                    weight *= w[offset[i], i]
+                                cell = base - grid_offset + offset
+                                qd.atomic_add(
+                                    mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b],
+                                    weight * (mass * mpm_state.particles.vel[i_p, i_b] + affine_momentum @ dpos),
                                 )
-                                if mpm_state.particles_cpic.rigid_normal[i_p, i_g, i_b].dot(sdf_normal_cell) < 0:
-                                    i_g_sep = i_g
-                        mpm_state.particles_cpic.cell_geom_idx[i_p, offset[0], offset[1], offset[2], i_b] = i_g_sep
-                    if qd.static(not mpm_config.is_deterministic or is_backward):
-                        if i_g_sep == -1:
-                            dpos = (offset.cast(gs.qd_float) - frac) * mpm_info.dx[None]
-                            weight = gs.qd_float(1.0)
-                            for i in qd.static(range(3)):
-                                weight *= w[offset[i], i]
-                            cell = base - grid_offset + offset
-                            qd.atomic_add(
-                                mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b],
-                                weight * (mass * mpm_state.particles.vel[i_p, i_b] + affine_momentum @ dpos),
-                            )
-                            mass_contrib = weight * mass
-                            mass_prev = qd.atomic_add(mpm_state.grid.mass[cell[0], cell[1], cell[2], i_b], mass_contrib)
-                            # The masses are non-negative, so the first contribution of an env to a cell claims the cell
-                            # in the dirty flag shared by the envs, and the first env claiming it lists it (see MPMGrid)
-                            if qd.static(not mpm_config.requires_grad):
-                                if mass_prev <= 0.0 and mass_contrib > 0.0:
-                                    if qd.atomic_or(mpm_state.grid.is_dirty[cell[0], cell[1], cell[2]], 1) == 0:
-                                        i_cell_dirty_ = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
-                                        grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
-                                        i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
-                                        mpm_state.grid.dirty_cells_idx[i_cell_dirty_] = i_cell
+                                mass_contrib = weight * mass
+                                mass_prev = qd.atomic_add(
+                                    mpm_state.grid.mass[cell[0], cell[1], cell[2], i_b], mass_contrib
+                                )
+                                # The masses are non-negative, so the first contribution of an env to a cell claims the
+                                # cell in the dirty flag shared by the envs, and the first env claiming it lists it
+                                # (see MPMGrid)
+                                if qd.static(not mpm_config.requires_grad):
+                                    if mass_prev <= 0.0 and mass_contrib > 0.0:
+                                        if qd.atomic_or(mpm_state.grid.is_dirty[cell[0], cell[1], cell[2]], 1) == 0:
+                                            i_cell_dirty_ = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
+                                            grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
+                                            i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
+                                            mpm_state.grid.dirty_cells_idx[i_cell_dirty_] = i_cell
+        if qd.static(USE_SHARED_P2G):
+            mpm_state.shared_p2g.particles_tile_idx[i_p, i_b] = i_tile
 
     if qd.static(mpm_config.is_deterministic and not is_backward):
         func_sort_particles(mpm_state, mpm_info, mpm_config)
         func_gather_particles(mpm_state, mpm_info, mpm_config, is_g2p_backward=False)
     else:
+        if qd.static(USE_SHARED_P2G):
+            # Prefix-sum active (tile, env) particle counts, group particle indices by tile, and accumulate each
+            # 4x4x4 tile's 6x6x6 output stencil in 3.5 KB shared memory before flushing once per non-empty cell.
+            for _, i_lane in qd.ndrange(1, 32):
+                n_active = mpm_state.shared_p2g.n_active[0]
+                running = 0
+                for i_chunk_ in range((n_active + 31) // 32):
+                    i_t_ = i_chunk_ * 32 + i_lane
+                    n_tile_p = 0
+                    if i_t_ < n_active:
+                        i_t = mpm_state.shared_p2g.active_tile_idx[i_t_]
+                        i_b = mpm_state.shared_p2g.active_env_idx[i_t_]
+                        n_tile_p = mpm_state.shared_p2g.tiles_n_particles[i_t, i_b]
+                    incl, chunk_total = qd_block_scan(n_tile_p)
+                    if i_t_ < n_active:
+                        mpm_state.shared_p2g.active_particle_end[i_t_] = running + incl - n_tile_p
+                    running = running + chunk_total
+
+            for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.F))):
+                i_t = mpm_state.shared_p2g.particles_tile_idx[i_p, i_b]
+                if i_t >= 0:
+                    i_t_ = mpm_state.shared_p2g.tiles_active_idx[i_t, i_b]
+                    i_p_out = qd.atomic_add(mpm_state.shared_p2g.active_particle_end[i_t_], 1)
+                    mpm_state.shared_p2g.particles_idx[i_p_out] = i_p
+
+            qd.loop_config(block_dim=P2G_BLOCK_DIM)
+            for i_t_, tid in qd.ndrange(mpm_state.shared_p2g.n_active[0], P2G_BLOCK_DIM):
+                sh_mass = qd.simt.block.SharedArray((216,), gs.qd_float)
+                sh_mom = qd.simt.block.SharedArray((216, 3), gs.qd_float)
+                for i_chunk_ in qd.static(range(2)):
+                    i_c_ = i_chunk_ * P2G_BLOCK_DIM + tid
+                    if i_c_ < 216:
+                        sh_mass[i_c_] = 0.0
+                        for i in qd.static(range(3)):
+                            sh_mom[i_c_, i] = 0.0
+                qd.simt.block.sync()
+                i_t = mpm_state.shared_p2g.active_tile_idx[i_t_]
+                i_b = mpm_state.shared_p2g.active_env_idx[i_t_]
+                grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
+                tiles_y = (grid_y + 3) >> 2
+                tiles_z = (grid_z + 3) >> 2
+                tile_origin = qd.Vector([i_t // (tiles_y * tiles_z), (i_t // tiles_z) % tiles_y, i_t % tiles_z]) << 2
+                grid_offset = mpm_info.grid_offset[None]
+                dx = mpm_info.dx[None]
+                n_tile_p = mpm_state.shared_p2g.tiles_n_particles[i_t, i_b]
+                i_p_start = mpm_state.shared_p2g.active_particle_end[i_t_] - n_tile_p
+                for i_chunk_ in range((n_tile_p + P2G_BLOCK_DIM - 1) // P2G_BLOCK_DIM):
+                    i_rel = i_chunk_ * P2G_BLOCK_DIM + tid
+                    if i_rel < n_tile_p:
+                        i_p = mpm_state.shared_p2g.particles_idx[i_p_start + i_rel]
+                        base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+                        local_base = base - grid_offset - tile_origin
+                        mass = mpm_info.particles.mass[i_p]
+                        vel_mass = mass * mpm_state.particles.vel[i_p, i_b]
+                        affine_momentum = mpm_state.particles.affine_momentum[i_p, i_b]
+                        for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
+                            is_sep = False
+                            if qd.static(mpm_config.is_cpic):
+                                is_sep = (
+                                    mpm_state.particles_cpic.cell_geom_idx[i_p, offset[0], offset[1], offset[2], i_b]
+                                    != -1
+                                )
+                            if not is_sep:
+                                dpos = (offset.cast(gs.qd_float) - frac) * dx
+                                weight = gs.qd_float(1.0)
+                                for i in qd.static(range(3)):
+                                    weight *= w[offset[i], i]
+                                local_cell = local_base + offset
+                                i_c_ = (local_cell[0] * 6 + local_cell[1]) * 6 + local_cell[2]
+                                mom_contrib = weight * (vel_mass + affine_momentum @ dpos)
+                                qd.atomic_add(sh_mass[i_c_], weight * mass)
+                                for i in qd.static(range(3)):
+                                    qd.atomic_add(sh_mom[i_c_, i], mom_contrib[i])
+                qd.simt.block.sync()
+                for i_chunk_ in qd.static(range(2)):
+                    i_c_ = i_chunk_ * P2G_BLOCK_DIM + tid
+                    if i_c_ < 216:
+                        mass_cell = sh_mass[i_c_]
+                        if mass_cell > 0.0:
+                            cell = tile_origin + qd.Vector([i_c_ // 36, i_c_ % 36 // 6, i_c_ % 6])
+                            qd.atomic_add(
+                                mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b],
+                                qd.Vector([sh_mom[i_c_, 0], sh_mom[i_c_, 1], sh_mom[i_c_, 2]]),
+                            )
+                            mass_prev = qd.atomic_add(mpm_state.grid.mass[cell[0], cell[1], cell[2], i_b], mass_cell)
+                            if mass_prev <= 0.0:
+                                if qd.atomic_or(mpm_state.grid.is_dirty[cell[0], cell[1], cell[2]], 1) == 0:
+                                    i_cell_dirty_ = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
+                                    i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
+                                    mpm_state.grid.dirty_cells_idx[i_cell_dirty_] = i_cell
+                if tid == 0:
+                    mpm_state.shared_p2g.tiles_n_particles[i_t, i_b] = 0
+
+            for _ in range(1):
+                mpm_state.shared_p2g.n_active[0] = 0
+
         # The particles held in place act as boundary conditions of the grid, zeroing the cells of their stencils once
         # every particle scattered into them, as the gather does (see func_gather_particles)
         for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.F))):
@@ -1114,6 +1274,82 @@ def func_sort_particles(mpm_state: MPMState, mpm_info: MPMInfo, mpm_config: qd.t
 
 
 @qd.func
+def func_gather_slot_contribution(
+    i_b: int,
+    i_cell: int,
+    i_p_start: int,
+    n_slot: int,
+    offset: qd.types.vector(3, dtype=qd.i32),
+    mass_cell: float,
+    momentum: qd.types.vector(3),
+    vel_out_grad: qd.types.vector(3),
+    is_fixed: bool,
+    mpm_state: MPMState,
+    mpm_info: MPMInfo,
+    mpm_config: qd.template(),
+    is_g2p_backward: qd.template(),
+):
+    for i_p_ in range(i_p_start, i_p_start + n_slot):
+        i_p = mpm_state.hash_grid.particles_idx[i_p_, i_b]
+        if mpm_state.particles.cell_idx[i_p, i_b] == i_cell:
+            _, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+            weight = gs.qd_float(1.0)
+            for i in qd.static(range(3)):
+                weight *= qd.select(offset[i] == 0, w[0, i], qd.select(offset[i] == 1, w[1, i], w[2, i]))
+            if qd.static(is_g2p_backward):
+                dpos = offset.cast(gs.qd_float) - frac
+                vel_out_grad += weight * (
+                    mpm_state.particles.vel_tmp.grad[i_p, i_b]
+                    + 4 * mpm_info.inv_dx[None] * (mpm_state.particles.C_next.grad[i_p, i_b] @ dpos)
+                )
+            else:
+                is_separated = False
+                if qd.static(mpm_config.is_cpic):
+                    i_g_sep = mpm_state.particles_cpic.cell_geom_idx[i_p, offset[0], offset[1], offset[2], i_b]
+                    is_separated = i_g_sep != -1
+                if not is_separated:
+                    mass = mpm_info.particles.mass[i_p]
+                    dpos = (offset.cast(gs.qd_float) - frac) * mpm_info.dx[None]
+                    momentum += weight * (
+                        mass * mpm_state.particles.vel[i_p, i_b] + mpm_state.particles.affine_momentum[i_p, i_b] @ dpos
+                    )
+                    mass_cell += weight * mass
+                if not mpm_info.particles.is_free[i_p]:
+                    is_fixed = True
+    return mass_cell, momentum, vel_out_grad, is_fixed
+
+
+@qd.func
+def func_store_gathered_cell(
+    i_b: int,
+    cell: qd.types.vector(3, dtype=qd.i32),
+    mass_cell: float,
+    momentum: qd.types.vector(3),
+    vel_out_grad: qd.types.vector(3),
+    is_fixed: bool,
+    mpm_state: MPMState,
+    mpm_config: qd.template(),
+    is_g2p_backward: qd.template(),
+):
+    if qd.static(is_g2p_backward):
+        mpm_state.grid.vel_out.grad[cell[0], cell[1], cell[2], i_b] = (
+            mpm_state.grid.vel_out.grad[cell[0], cell[1], cell[2], i_b] + vel_out_grad
+        )
+    else:
+        mom = qd.Vector.zero(gs.qd_float, 3) if is_fixed else momentum
+        mpm_state.grid.mass[cell[0], cell[1], cell[2], i_b] = mass_cell
+        mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b] = mom
+        # The first env holding mass in a cell lists it (see MPMGrid)
+        if qd.static(not mpm_config.requires_grad):
+            if mass_cell > 0.0:
+                if qd.atomic_or(mpm_state.grid.is_dirty[cell[0], cell[1], cell[2]], 1) == 0:
+                    i_cell_dirty_ = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
+                    grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
+                    i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
+                    mpm_state.grid.dirty_cells_idx[i_cell_dirty_] = i_cell
+
+
+@qd.func
 def func_gather_particles(
     mpm_state: MPMState, mpm_info: MPMInfo, mpm_config: qd.template(), is_g2p_backward: qd.template()
 ):
@@ -1135,71 +1371,106 @@ def func_gather_particles(
     B = mpm_state.particles.pos.shape[1]
     grid_res = qd.Vector([mpm_state.grid.mass.shape[0], mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]])
     tiles_res = (grid_res + TILE_DIM - 1) // TILE_DIM
-    for i_t_, i_cell_, i_b_ in qd.ndrange(mpm_state.tiles.n_active[0], N_CELLS_TILE, N_ENVS_GROUP):
-        i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * N_ENVS_GROUP + i_b_
-        i_t = mpm_state.tiles.active_tile_idx[i_t_]
-        tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
-        cell = tile * TILE_DIM + qd.Vector([i_cell_ // TILE_DIM**2, i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM])
-        if i_b < B and (cell < grid_res).all():
-            mass_cell = gs.qd_float(0.0)
-            momentum = qd.Vector.zero(gs.qd_float, 3)
-            vel_out_grad = qd.Vector.zero(gs.qd_float, 3)
-            is_fixed = False
-            for i_offset in range(27):
-                offset = qd.Vector([i_offset // 9, i_offset // 3 % 3, i_offset % 3])
-                base = cell - offset
-                if (base >= 0).all():
-                    i_cell = (base[0] * grid_res[1] + base[1]) * grid_res[2] + base[2]
-                    i_s = i_cell % mpm_state.hash_grid.slots_n_particles.shape[0]
-                    i_p_start = mpm_state.hash_grid.slots_particle_start[i_s, i_b]
-                    for i_p_ in range(i_p_start, i_p_start + mpm_state.hash_grid.slots_n_particles[i_s, i_b]):
-                        i_p = mpm_state.hash_grid.particles_idx[i_p_, i_b]
-                        if mpm_state.particles.cell_idx[i_p, i_b] == i_cell:
-                            _, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
-                            weight = gs.qd_float(1.0)
-                            for i in qd.static(range(3)):
-                                weight *= qd.select(
-                                    offset[i] == 0, w[0, i], qd.select(offset[i] == 1, w[1, i], w[2, i])
-                                )
-                            if qd.static(is_g2p_backward):
-                                dpos = offset.cast(gs.qd_float) - frac
-                                vel_out_grad += weight * (
-                                    mpm_state.particles.vel_tmp.grad[i_p, i_b]
-                                    + 4 * mpm_info.inv_dx[None] * (mpm_state.particles.C_next.grad[i_p, i_b] @ dpos)
-                                )
-                            else:
-                                is_separated = False
-                                if qd.static(mpm_config.is_cpic):
-                                    i_g_sep = mpm_state.particles_cpic.cell_geom_idx[
-                                        i_p, offset[0], offset[1], offset[2], i_b
-                                    ]
-                                    is_separated = i_g_sep != -1
-                                if not is_separated:
-                                    mass = mpm_info.particles.mass[i_p]
-                                    dpos = (offset.cast(gs.qd_float) - frac) * mpm_info.dx[None]
-                                    momentum += weight * (
-                                        mass * mpm_state.particles.vel[i_p, i_b]
-                                        + mpm_state.particles.affine_momentum[i_p, i_b] @ dpos
-                                    )
-                                    mass_cell += weight * mass
-                                if not mpm_info.particles.is_free[i_p]:
-                                    is_fixed = True
-            if qd.static(is_g2p_backward):
-                mpm_state.grid.vel_out.grad[cell[0], cell[1], cell[2], i_b] = (
-                    mpm_state.grid.vel_out.grad[cell[0], cell[1], cell[2], i_b] + vel_out_grad
+    if qd.static(mpm_config.enable_tile_gather):
+        # One 64-thread block per active (tile, env) when B < 32 eliminates 32 - B idle warp lanes and stages the
+        # 6x6x6 source-cell ranges once in 1.7 KB shared memory while preserving exact summation order.
+        qd.loop_config(block_dim=N_CELLS_TILE)
+        for i_tb, i_cell_ in qd.ndrange(mpm_state.tiles.n_active[0] * B, N_CELLS_TILE):
+            i_t_ = i_tb // B
+            i_b = i_tb % B
+            i_t = mpm_state.tiles.active_tile_idx[i_t_]
+            tile = qd.Vector(
+                [i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]]
+            )
+            tile_origin = tile * TILE_DIM
+            sh_start = qd.simt.block.SharedArray((216,), gs.qd_int)
+            sh_count = qd.simt.block.SharedArray((216,), gs.qd_int)
+            n_slots = mpm_state.hash_grid.slots_n_particles.shape[0]
+            for i_chunk_ in qd.static(range(4)):
+                i_s_ = i_chunk_ * N_CELLS_TILE + i_cell_
+                if i_s_ < 216:
+                    base = tile_origin + qd.Vector([i_s_ // 36, i_s_ % 36 // 6, i_s_ % 6]) - 2
+                    n_slot = 0
+                    i_p_start = 0
+                    if (base >= 0).all() and (base < grid_res).all():
+                        i_s = ((base[0] * grid_res[1] + base[1]) * grid_res[2] + base[2]) % n_slots
+                        i_p_start = mpm_state.hash_grid.slots_particle_start[i_s, i_b]
+                        n_slot = mpm_state.hash_grid.slots_n_particles[i_s, i_b]
+                    sh_start[i_s_] = i_p_start
+                    sh_count[i_s_] = n_slot
+            qd.simt.block.sync()
+            local_cell = qd.Vector([i_cell_ // TILE_DIM**2, i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM])
+            cell = tile_origin + local_cell
+            if (cell < grid_res).all():
+                mass_cell = gs.qd_float(0.0)
+                momentum = qd.Vector.zero(gs.qd_float, 3)
+                vel_out_grad = qd.Vector.zero(gs.qd_float, 3)
+                is_fixed = False
+                for i_offset in range(27):
+                    offset = qd.Vector([i_offset // 9, i_offset // 3 % 3, i_offset % 3])
+                    local_base = local_cell + 2 - offset
+                    i_s_ = (local_base[0] * 6 + local_base[1]) * 6 + local_base[2]
+                    n_slot = sh_count[i_s_]
+                    if n_slot > 0:
+                        base = cell - offset
+                        i_cell = (base[0] * grid_res[1] + base[1]) * grid_res[2] + base[2]
+                        mass_cell, momentum, vel_out_grad, is_fixed = func_gather_slot_contribution(
+                            i_b,
+                            i_cell,
+                            sh_start[i_s_],
+                            n_slot,
+                            offset,
+                            mass_cell,
+                            momentum,
+                            vel_out_grad,
+                            is_fixed,
+                            mpm_state,
+                            mpm_info,
+                            mpm_config,
+                            is_g2p_backward,
+                        )
+                func_store_gathered_cell(
+                    i_b, cell, mass_cell, momentum, vel_out_grad, is_fixed, mpm_state, mpm_config, is_g2p_backward
                 )
-            else:
-                if is_fixed:
-                    momentum = qd.Vector.zero(gs.qd_float, 3)
-                mpm_state.grid.mass[cell[0], cell[1], cell[2], i_b] = mass_cell
-                mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b] = momentum
-                # The first env holding mass in a cell lists it (see MPMGrid)
-                if qd.static(not mpm_config.requires_grad):
-                    if mass_cell > 0.0:
-                        if qd.atomic_or(mpm_state.grid.is_dirty[cell[0], cell[1], cell[2]], 1) == 0:
-                            i_cell_dirty_ = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
-                            i_cell = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
-                            mpm_state.grid.dirty_cells_idx[i_cell_dirty_] = i_cell
+    else:
+        for i_t_, i_cell_, i_b_ in qd.ndrange(mpm_state.tiles.n_active[0], N_CELLS_TILE, N_ENVS_GROUP):
+            i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * N_ENVS_GROUP + i_b_
+            i_t = mpm_state.tiles.active_tile_idx[i_t_]
+            tile = qd.Vector(
+                [i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]]
+            )
+            cell = tile * TILE_DIM + qd.Vector(
+                [i_cell_ // TILE_DIM**2, i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM]
+            )
+            if i_b < B and (cell < grid_res).all():
+                mass_cell = gs.qd_float(0.0)
+                momentum = qd.Vector.zero(gs.qd_float, 3)
+                vel_out_grad = qd.Vector.zero(gs.qd_float, 3)
+                is_fixed = False
+                for i_offset in range(27):
+                    offset = qd.Vector([i_offset // 9, i_offset // 3 % 3, i_offset % 3])
+                    base = cell - offset
+                    if (base >= 0).all():
+                        i_cell = (base[0] * grid_res[1] + base[1]) * grid_res[2] + base[2]
+                        i_s = i_cell % mpm_state.hash_grid.slots_n_particles.shape[0]
+                        mass_cell, momentum, vel_out_grad, is_fixed = func_gather_slot_contribution(
+                            i_b,
+                            i_cell,
+                            mpm_state.hash_grid.slots_particle_start[i_s, i_b],
+                            mpm_state.hash_grid.slots_n_particles[i_s, i_b],
+                            offset,
+                            mass_cell,
+                            momentum,
+                            vel_out_grad,
+                            is_fixed,
+                            mpm_state,
+                            mpm_info,
+                            mpm_config,
+                            is_g2p_backward,
+                        )
+                func_store_gathered_cell(
+                    i_b, cell, mass_cell, momentum, vel_out_grad, is_fixed, mpm_state, mpm_config, is_g2p_backward
+                )
 
 
 @qd.func
