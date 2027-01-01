@@ -769,6 +769,13 @@ def _func_contact_row_direction(
 
 
 @qd.func
+def func_pyramid_diag_coef(invweight: float, friction: float, impratio: float):
+    """Return MuJoCo's regularized pyramid impedance factor before `(1 - imp) / imp`."""
+    friction_sq_reg = friction**2 / impratio
+    return invweight * (1.0 + friction_sq_reg) * 2.0 * friction_sq_reg
+
+
+@qd.func
 def _func_write_contact_row_params(
     i_row: int,
     i_row_: int,
@@ -829,9 +836,7 @@ def _func_write_contact_row_params(
             # (mu_reg^2 = mu^2 / impratio), stiffening the friction-mixed rows. Because every pyramid row mixes the
             # normal direction, a high ratio also stiffens the normal response - the reason to raise impratio with
             # the elliptic cone instead.
-            friction_sq_reg = contact.friction**2 / rigid_info.impratio[None]
-            diag = invweight + friction_sq_reg * invweight
-            diag = diag * 2 * friction_sq_reg * (1 - imp) / imp
+            diag = func_pyramid_diag_coef(invweight, contact.friction, rigid_info.impratio[None]) * (1 - imp) / imp
         else:
             n_normal_rows = 0
             if qd.static(rigid_config.enable_torsional_friction):
@@ -5285,6 +5290,51 @@ def func_hessian_and_cholesky_factor_direct(
                     rigid_config,
                     extra_hessian=extra_hessian,
                 )
+
+
+@qd.func
+def func_apply_constraint_hessian_per_env(
+    i_b: int,
+    tid: int,
+    p: qd.Tensor,
+    Ap: qd.Tensor,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    n_lanes: qd.template(),
+    has_rows: qd.template(),
+):
+    """Apply the pyramidal constraint Hessian `M + J^T diag(D * active) J` to DOF vector `p` of environment `i_b` across `n_lanes` lanes."""
+    n_dofs = p.shape[0]
+    for i_chunk_ in range((n_dofs + n_lanes - 1) // n_lanes):
+        i_d = i_chunk_ * n_lanes + tid
+        if i_d < n_dofs:
+            ap_entry = gs.qd_float(0.0)
+            for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+                ap_entry = ap_entry + rigid_info.mass_mat[i_d, j_d, i_b] * p[j_d, i_b]
+            Ap[i_d, i_b] = ap_entry
+    if qd.static(n_lanes > 1):
+        qd.simt.block.sync()
+    if qd.static(has_rows):
+        # Walk rows sequentially with warp-parallel inner products so disjoint DOF writes stay atomic-free
+        n_rows = constraint_state.n_rows[i_b]
+        for i_row in range(n_rows):
+            if constraint_state.is_active[i_row, i_b]:
+                n_row_dofs = constraint_state.jac_n_dofs[i_row, i_b]
+                jac_p_lane = gs.qd_float(0.0)
+                for i_chunk_ in range((n_row_dofs + n_lanes - 1) // n_lanes):
+                    i_d_ = i_chunk_ * n_lanes + tid
+                    if i_d_ < n_row_dofs:
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                        jac_p_lane = jac_p_lane + constraint_state.jac[i_row, i_d, i_b] * p[i_d, i_b]
+                jac_p = jac_p_lane
+                if qd.static(n_lanes > 1):
+                    jac_p = su.qd_block_sum(jac_p_lane)
+                efc_D_jac_p = constraint_state.efc_D[i_row, i_b] * jac_p
+                for i_chunk_ in range((n_row_dofs + n_lanes - 1) // n_lanes):
+                    i_d_ = i_chunk_ * n_lanes + tid
+                    if i_d_ < n_row_dofs:
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                        Ap[i_d, i_b] = Ap[i_d, i_b] + constraint_state.jac[i_row, i_d, i_b] * efc_D_jac_p
 
 
 @qd.func

@@ -1,3 +1,7 @@
+import math
+
+import numpy as np
+
 import quadrants as qd
 
 import genesis as gs
@@ -442,14 +446,19 @@ def qd_segment_bounds(tid, i_slot, i_slot_prev, i_slot_next):
 
 
 @qd.func
+def qd_segmented_sum_head(value, is_head: int):
+    """Sum value over the lanes of a 32-lane chunk bounded by precomputed segment-head flags `is_head`."""
+    return qd.simt.subgroup.segmented_reduce_add_tiled(value, is_head, 5)
+
+
+@qd.func
 def qd_segmented_sum(tid, i_slot, i_slot_prev, i_slot_next, value):
     """Sum value over the lanes of a 32-lane chunk that share slot i_slot.
 
     Returns the total and whether this lane is the segment's tail (see qd_segment_bounds).
     """
     is_head, is_tail = qd_segment_bounds(tid, i_slot, i_slot_prev, i_slot_next)
-    total = qd.simt.subgroup.segmented_reduce_add_tiled(value, is_head, 5)
-    return total, is_tail
+    return qd_segmented_sum_head(value, is_head), is_tail
 
 
 @qd.func
@@ -514,6 +523,12 @@ class ExactSums(Data, kind=DataKind.SCRATCH, shape=(EXACT_SUM_SLOTS, EXACT_SUM_B
     slots_nonfinite: qd.Tensor = field(float, shape=(EXACT_SUM_SLOTS, ENVS))
 
 
+def init_exact_sums_bins(exact_sums: ExactSums, exp_min: int = -120, exp_step: int = 32) -> None:
+    """Populate the power-of-two bin units of an `ExactSums` struct from `2**exp_min` in steps of `2**exp_step`."""
+    n_bins = exact_sums.bins_unit.shape[0]
+    exact_sums.bins_unit.from_numpy(2.0 ** (exp_min + exp_step * np.arange(n_bins, dtype=gs.np_float)))
+
+
 @qd.func
 def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
     """
@@ -523,10 +538,10 @@ def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
     holds the leading bits of its mantissa, and the remainder the trailing ones. A bin adds its 64 bits as two 32-bit
     halves, the low half carrying into the high one.
     """
-    if value != 0.0:
-        if not qd_isfinite(value):
-            qd.atomic_add(exact_sums.slots_nonfinite[i_s, i_b], value)
-        remainder = qd.select(qd_isfinite(value), value, 0.0)
+    if not qd_isfinite(value):
+        qd.atomic_add(exact_sums.slots_nonfinite[i_s, i_b], value)
+    elif value != 0.0:
+        remainder = value
         for i_bin_ in range(exact_sums.bins_unit.shape[0]):
             if remainder != 0.0:
                 i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
@@ -570,8 +585,8 @@ def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums, n_slots: qd.t
             total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
     for i_slot in qd.static(range(n_slots)):
         nf = exact_sums.slots_nonfinite[i_s + i_slot, i_b]
-        total = total + nf
-        if nf != 0.0:
+        if not qd_isfinite(nf) or nf != 0.0:
+            total = total + nf
             exact_sums.slots_nonfinite[i_s + i_slot, i_b] = 0.0
     return total
 
@@ -603,10 +618,258 @@ def func_exact_sum_take_block(i_s: int, i_b: int, i_lane: int, exact_sums: Exact
                 if count != 0:
                     total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
         nonfinite = exact_sums.slots_nonfinite[i_part, i_b]
-        if nonfinite != 0.0:
+        is_nf = not qd_isfinite(nonfinite) or nonfinite != 0.0
+        if is_nf:
             exact_sums.slots_nonfinite[i_part, i_b] = 0.0
-        if qd_block_ballot(nonfinite != 0.0) != 0:
+        if qd_block_ballot(is_nf) != 0:
             total = total + qd_block_sum(nonfinite)
     else:
         total = func_exact_sum_take(i_s, i_b, exact_sums, n_slots=32)
     return total
+
+
+# ------------------------------------------------------------------------------------
+# ----------------- device-wide exclusive sum, run compaction & sort -----------------
+# ------------------------------------------------------------------------------------
+
+# Upper bound on CPU parallel chunks for device-wide scan and radix sort, capped by CPU thread count
+_CPU_MAX_CHUNKS = 64
+# Staircase depth of the GPU scan/sort histogram staircase (256**4 > 2**31 covers every positive 32-bit count)
+_GPU_SCAN_DEPTH = 4
+# Number of byte digits in one radix-sort pass
+RADIX_DIGITS = 256
+
+SCAN_SCRATCH = Size("scan_scratch")
+SCAN_PARTIALS = Size("scan_partials")
+SCAN_GPU = "scan_gpu"
+SCAN_CPU = "scan_cpu"
+
+RADIX_SCRATCH = Size("radix_scratch")
+RADIX_CHUNKS = Size("radix_chunks")
+RADIX_GPU = "radix_gpu"
+RADIX_CPU = "radix_cpu"
+
+
+def _cpu_chunk_count() -> int:
+    return min(_CPU_MAX_CHUNKS, max(1, qd.cfg.cpu_max_num_threads))
+
+
+class ExclusiveSumScratch(Data, kind=DataKind.SCRATCH):
+    """Workspace of a device-wide exclusive prefix sum.
+
+    On GPU, `scratch` stages the tile partials of the staircase scan (`qd.algorithms.exclusive_scan_add`). On CPU,
+    `partial` holds the sum of the chunks before each chunk.
+    """
+
+    scratch: qd.Tensor = field(qd.u32, shape=(SCAN_SCRATCH,), ndarray=True, labels=SCAN_GPU)
+    partial: qd.Tensor = field(int, shape=(SCAN_PARTIALS,), ndarray=True, labels=SCAN_CPU)
+
+
+def exclusive_sum_sizes(capacity: int) -> dict[Size, int]:
+    """Return the sizes of the workspace of an exclusive prefix sum over a bounded number of values.
+
+    Parameters
+    ----------
+    capacity : int
+        Maximum number of values the scan covers.
+    """
+    if gs.backend == gs.cpu:
+        return {SCAN_SCRATCH: 0, SCAN_PARTIALS: _cpu_chunk_count()}
+    return {
+        SCAN_SCRATCH: qd.algorithms.exclusive_scan_scratch_slots(max(capacity, 1), _GPU_SCAN_DEPTH),
+        SCAN_PARTIALS: 0,
+    }
+
+
+def exclusive_sum_unused() -> dict[str, bool]:
+    """Return the `unused` label table for `ExclusiveSumScratch` on the active backend."""
+    is_cpu = gs.backend == gs.cpu
+    return {SCAN_GPU: is_cpu, SCAN_CPU: not is_cpu}
+
+
+@qd.func(requires_top_level=True)
+def func_exclusive_sum(values: qd.Tensor, output: qd.Tensor, n_values: qd.Tensor, scanner: ExclusiveSumScratch):
+    """Write the exclusive prefix sum of the leading values of an array into a distinct output array.
+
+    The sum covers the first `n_values[()]` values of `values` and lands in `output`. `values` and `output` must be
+    distinct arrays.
+    """
+    SCAN_DEPTH = qd.static(4)
+    if qd.static(gs.backend == gs.cpu):
+        n_chunks = scanner.partial.shape[0]
+        qd.loop_config(name="exclusive_sum_cpu_chunks")
+        for i_chunk_ in range(n_chunks):
+            chunk_size = (n_values[()] + n_chunks - 1) // n_chunks
+            total = gs.qd_int(0)
+            for i_item in range(i_chunk_ * chunk_size, qd.min(i_chunk_ * chunk_size + chunk_size, n_values[()])):
+                total += values[i_item]
+            scanner.partial[i_chunk_] = total
+        for _ in range(1):
+            total_before = gs.qd_int(0)
+            for i_chunk_ in range(n_chunks):
+                total = scanner.partial[i_chunk_]
+                scanner.partial[i_chunk_] = total_before
+                total_before += total
+        qd.loop_config(name="exclusive_sum_cpu_scan")
+        for i_chunk_ in range(n_chunks):
+            chunk_size = (n_values[()] + n_chunks - 1) // n_chunks
+            total_before = scanner.partial[i_chunk_]
+            for i_item in range(i_chunk_ * chunk_size, qd.min(i_chunk_ * chunk_size + chunk_size, n_values[()])):
+                value = values[i_item]
+                output[i_item] = total_before
+                total_before += value
+    else:
+        qd.algorithms.exclusive_scan_add(values, output, scanner.scratch, n_values[()], qd.i32, SCAN_DEPTH)
+
+
+@qd.func(requires_top_level=True)
+def func_compact_runs(
+    is_start: qd.Tensor,
+    run_idx: qd.Tensor,
+    runs_start: qd.Tensor,
+    n_runs: qd.Tensor,
+    n_items: qd.Tensor,
+    scanner: ExclusiveSumScratch,
+):
+    """Compact contiguous runs marked by `is_start[i] in {0, 1}` (with `is_start[0] == 1` when non-empty).
+
+    Writes each item's 0-based run index into `run_idx[i]`, each run's start offset into `runs_start[0..n_runs]`
+    (including the trailing sentinel `runs_start[n_runs] = n_items[()]`), and the total run count into `n_runs[()]`.
+    """
+    func_exclusive_sum(is_start, run_idx, n_items, scanner)
+    for _ in range(1):
+        n_runs[()] = 0
+        runs_start[0] = 0
+    qd.loop_config(name="compact_runs_publish")
+    for i_item in range(n_items[()]):
+        i_run = run_idx[i_item] + is_start[i_item] - 1
+        run_idx[i_item] = i_run
+        if is_start[i_item] != 0:
+            runs_start[i_run] = i_item
+        if i_item == n_items[()] - 1:
+            n_runs[()] = i_run + 1
+            runs_start[i_run + 1] = n_items[()]
+
+
+class RadixSortScratch(Data, kind=DataKind.SCRATCH):
+    """Workspace of a stable 64-bit unsigned radix sort (with optional permutation/value array).
+
+    On GPU, `scratch` holds the tile histograms and scan staircase of `qd.algorithms.sort`. On CPU, `chunk_offsets`
+    holds the next output slot of every byte digit of every chunk.
+    """
+
+    scratch: qd.Tensor = field(qd.u32, shape=(RADIX_SCRATCH,), ndarray=True, labels=RADIX_GPU)
+    chunk_offsets: qd.Tensor = field(int, shape=(RADIX_CHUNKS, RADIX_DIGITS), ndarray=True, labels=RADIX_CPU)
+
+
+def radix_sort_params(key_bits: int, max_keys: int) -> tuple[int, int]:
+    """Return `(end_bit, log256_max_n)` for a 64-bit radix sort over `max_keys` keys using `key_bits` active bits.
+
+    Outside performance mode (`gs.use_ndarray`), widens to `(64, max(log256_max_n, 4))` so compiled kernels serve every
+    scene without recompilation.
+    """
+    assert 0 < key_bits <= 64
+    end_bit = min(64, 16 * math.ceil(key_bits / 16))
+    log256_max_n = 1
+    while 256**log256_max_n < max(max_keys, 1):
+        log256_max_n += 1
+    if gs.use_ndarray:
+        end_bit = 64
+        log256_max_n = max(log256_max_n, _GPU_SCAN_DEPTH)
+    return end_bit, log256_max_n
+
+
+def radix_sort_sizes(capacity: int, log256_max_n: int = _GPU_SCAN_DEPTH) -> dict[Size, int]:
+    """Return the sizes of the workspace of a 64-bit radix sort over a bounded number of keys."""
+    if gs.backend == gs.cpu:
+        return {RADIX_SCRATCH: 0, RADIX_CHUNKS: _cpu_chunk_count()}
+    return {
+        RADIX_SCRATCH: qd.algorithms.sort_scratch_slots(max(capacity, 1), log256_max_n),
+        RADIX_CHUNKS: 0,
+    }
+
+
+def radix_sort_unused() -> dict[str, bool]:
+    """Return the `unused` label table for `RadixSortScratch` on the active backend."""
+    is_cpu = gs.backend == gs.cpu
+    return {RADIX_GPU: is_cpu, RADIX_CPU: not is_cpu}
+
+
+@qd.func(requires_top_level=True)
+def _func_radix_cpu_pass(
+    i_pass: int,
+    keys_in: qd.Tensor,
+    keys_out: qd.Tensor,
+    values_in: qd.Tensor,
+    values_out: qd.Tensor,
+    n_keys: qd.Tensor,
+    sorter: RadixSortScratch,
+    has_values: qd.template(),
+):
+    """Scatter unsigned 64-bit keys (and optional values) by byte digit `i_pass`, chunk by chunk."""
+    n_chunks = sorter.chunk_offsets.shape[0]
+    shift = qd.u64(8 * i_pass)
+    qd.loop_config(name="radix_sort_cpu_count")
+    for i_chunk_ in range(n_chunks):
+        for i_digit in range(256):
+            sorter.chunk_offsets[i_chunk_, i_digit] = 0
+        chunk_size = (n_keys[()] + n_chunks - 1) // n_chunks
+        for i_in in range(i_chunk_ * chunk_size, qd.min(i_chunk_ * chunk_size + chunk_size, n_keys[()])):
+            i_digit = gs.qd_int((keys_in[i_in] >> shift) & qd.u64(255))
+            sorter.chunk_offsets[i_chunk_, i_digit] = sorter.chunk_offsets[i_chunk_, i_digit] + 1
+    for _ in range(1):
+        n_keys_before = gs.qd_int(0)
+        for i_digit in range(256):
+            for i_chunk_ in range(n_chunks):
+                count = sorter.chunk_offsets[i_chunk_, i_digit]
+                sorter.chunk_offsets[i_chunk_, i_digit] = n_keys_before
+                n_keys_before += count
+    qd.loop_config(name="radix_sort_cpu_scatter")
+    for i_chunk_ in range(n_chunks):
+        chunk_size = (n_keys[()] + n_chunks - 1) // n_chunks
+        for i_in in range(i_chunk_ * chunk_size, qd.min(i_chunk_ * chunk_size + chunk_size, n_keys[()])):
+            key = keys_in[i_in]
+            i_digit = gs.qd_int((key >> shift) & qd.u64(255))
+            i_out = sorter.chunk_offsets[i_chunk_, i_digit]
+            sorter.chunk_offsets[i_chunk_, i_digit] = i_out + 1
+            keys_out[i_out] = key
+            if qd.static(has_values):
+                values_out[i_out] = values_in[i_in]
+
+
+@qd.func(requires_top_level=True)
+def func_radix_sort(
+    keys: qd.Tensor,
+    keys_buffer: qd.Tensor,
+    values: qd.Tensor,
+    values_buffer: qd.Tensor,
+    n_keys: qd.Tensor,
+    sorter: RadixSortScratch,
+    has_values: qd.template() = True,
+    end_bit: qd.template() = 64,
+    log256_max_n: qd.template() = _GPU_SCAN_DEPTH,
+):
+    """Sort the leading `n_keys[()]` unsigned 64-bit keys stably in place (optionally carrying `values`).
+
+    `end_bit` must be an even multiple of 8 (16, 32, 48, 64) so the ping-pong passes finish back in `keys` / `values`.
+    When `has_values` is False, `values` and `values_buffer` may alias `keys` and `keys_buffer` and are not written.
+    """
+    if qd.static(gs.backend == gs.cpu):
+        for i_pass in qd.static(range(end_bit // 8)):
+            if qd.static(i_pass % 2 == 0):
+                _func_radix_cpu_pass(i_pass, keys, keys_buffer, values, values_buffer, n_keys, sorter, has_values)
+            else:
+                _func_radix_cpu_pass(i_pass, keys_buffer, keys, values_buffer, values, n_keys, sorter, has_values)
+    else:
+        qd.algorithms.sort(
+            keys,
+            keys_buffer,
+            values,
+            values_buffer,
+            sorter.scratch,
+            n_keys,
+            key_dtype=qd.u64,
+            has_values=has_values,
+            end_bit=end_bit,
+            log256_max_n=log256_max_n,
+        )

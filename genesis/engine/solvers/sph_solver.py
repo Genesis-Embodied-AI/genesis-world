@@ -49,6 +49,7 @@ from genesis.utils.simt import (
     func_exact_sum_add,
     func_exact_sum_take,
     func_exact_sum_take_block,
+    init_exact_sums_bins,
     qd_block_sum,
 )
 
@@ -406,9 +407,7 @@ class SPHSolver(ParticleSolver, Solver[SPHOptions]):
                 # Resolve the residual to 20 bits below tolerance. Work and squared corrections scale quadratically with
                 # velocity, so retain another 32 bits below that unit for the divergence line search.
                 exp = math.floor(math.log2(min(density_err_tol, divergence_err_tol))) - 20
-                self.sph_state.envs_solve.sums.bins_unit.from_numpy(
-                    2.0 ** (exp + 32 * np.arange(-1, 2, dtype=gs.np_float))
-                )
+                init_exact_sums_bins(self.sph_state.envs_solve.sums, exp_min=exp - 32)
         info_values = {}
         # Regularize wall impulses at the grid scale. Use the same compliance for the density solve only when the
         # material leaves the bulk modulus unspecified.

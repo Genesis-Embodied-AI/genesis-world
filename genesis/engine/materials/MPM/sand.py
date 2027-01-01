@@ -22,7 +22,7 @@ class Sand(Base):
     nu : float, optional
         Poisson ratio. Default is 0.2.
     rho : float, optional
-        Density (kg/m³). Default is 1000.
+        Density (kg/m^3). Default is 1000.
     sampler : str, optional
         Particle sampler. Default is 'random'.
     friction_angle : float, optional
@@ -79,3 +79,28 @@ def func_sand_stress(mu: float, lam: float, U: qd.types.matrix(3, 3), sigma: qd.
     """
     epsilon = qd.log(sigma)
     return U @ func_diagonal_matrix(2.0 * mu * epsilon + lam * epsilon.sum()) @ U.transpose()
+
+
+@qd.func
+def func_extended_hencky_principal(
+    sigma: qd.types.vector(3), mu: float, lam: float, sigma_min: float, compute_derivatives: qd.template() = True
+):
+    """Return the extended Hencky energy density of sand, its gradient and its Hessian in the signed singular values.
+
+    The log of a singular value below `sigma_min` continues by its tangent line, which keeps the energy finite as a
+    singular value goes to zero or below.
+    """
+    sigma_log = qd.max(sigma, sigma_min)
+    log_stretch = qd.log(sigma_log) + qd.min(sigma - sigma_min, 0.0) / sigma_min
+    trace = log_stretch.sum()
+    psi = mu * log_stretch.norm_sqr() + 0.5 * lam * trace**2
+    g = qd.Vector.zero(gs.qd_float, 3)
+    A = qd.Matrix.zero(gs.qd_float, 3, 3)
+    if qd.static(compute_derivatives):
+        dlog_stretch = 1.0 / sigma_log
+        d2log_stretch = -(sigma >= sigma_min).cast(gs.qd_float) * dlog_stretch**2
+        tau = 2.0 * mu * log_stretch + lam * trace
+        g = tau * dlog_stretch
+        A = lam * dlog_stretch.outer_product(dlog_stretch)
+        A += func_diagonal_matrix(2.0 * mu * dlog_stretch**2 + tau * d2log_stretch)
+    return psi, g, A

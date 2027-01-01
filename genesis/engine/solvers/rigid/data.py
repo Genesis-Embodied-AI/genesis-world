@@ -10,7 +10,7 @@ import genesis as gs
 from genesis.engine.solvers.base_solver import ERROR_CODE
 from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field, is_opted_in, opt_in
-from genesis.utils.simt import ExactSums
+from genesis.utils.simt import ExactSums, init_exact_sums_bins
 
 
 class RIGID_ERROR_CODE(ERROR_CODE):
@@ -891,6 +891,4 @@ class RigidData(Data):
         )
         if is_external_wrench_exact:
             # Units from 2^-120 up to 2^104 N or N.m, 2^32 apart (see ExactSums)
-            self.dyn_state.links.cfrc_external_sums.bins_unit.from_numpy(
-                2.0 ** (-120 + 32 * np.arange(8, dtype=gs.np_float))
-            )
+            init_exact_sums_bins(self.dyn_state.links.cfrc_external_sums)

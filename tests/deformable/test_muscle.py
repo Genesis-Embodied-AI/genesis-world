@@ -3,24 +3,36 @@ import pytest
 
 import genesis as gs
 
+from ..utils.assertions import assert_allclose, assert_equal
+
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 @pytest.mark.parametrize(
     "muscle_material, use_implicit_solver",
-    [(gs.materials.MPM.Muscle, False), (gs.materials.FEM.Muscle, False), (gs.materials.FEM.Muscle, True)],
+    [
+        (gs.materials.MPM.Muscle, False),
+        (gs.materials.MPM.Muscle, True),
+        (gs.materials.FEM.Muscle, False),
+        (gs.materials.FEM.Muscle, True),
+    ],
 )
 def test_muscle(n_envs, muscle_material, use_implicit_solver, show_viewer):
+    is_mpm_implicit = muscle_material is gs.materials.MPM.Muscle and use_implicit_solver
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=5e-4,
-            substeps=10,
+            dt=1e-2 if is_mpm_implicit else 5e-4,
+            substeps=1 if is_mpm_implicit else 10,
         ),
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-1.0, -1.0, -0.2),
             upper_bound=(1.0, 1.0, 1.0),
+            use_implicit_solver=use_implicit_solver,
         ),
         fem_options=gs.options.FEMOptions(
             use_implicit_solver=use_implicit_solver,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.0, -0.6, 0.5),
@@ -39,10 +51,10 @@ def test_muscle(n_envs, muscle_material, use_implicit_solver, show_viewer):
     # well-shaped tetrahedra keep the explicit FEM integration stable at the substep MPM needs.
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.1, 0.5, 0.1),
-            pos=(0.0, 0.0, 0.05),
             nobisect=False,
             maxvolume=2e-5,
+            pos=(0.0, 0.0, 0.05),
+            size=(0.1, 0.5, 0.1),
         ),
         material=muscle_material(
             E=5e5,
@@ -65,9 +77,18 @@ def test_muscle(n_envs, muscle_material, use_implicit_solver, show_viewer):
     is_hind = pos[:, 1] >= pos_min[1] + 0.6 * (pos_max[1] - pos_min[1])
     box.set_muscle(muscle_group=2 * is_lower + is_hind, muscle_direction=(0.0, 1.0, 0.0))
 
+    # The implicit solver settles onto the plane first, whose contact holds it at its softness below sampling height
+    if is_mpm_implicit:
+        for _ in range(20):
+            scene.step()
     pos_init = get_pos()
     for i in range(50):
-        box.set_actuation([0.0, 0.0, 0.0, 0.5 + np.sin(0.005 * np.pi * i)])
+        actu_active = 0.5 + np.sin(0.005 * np.pi * i)
+        if is_mpm_implicit and n_envs == 2:
+            # Implicit MPM clamps negative actuation to zero so fiber energy stays convex; env 1 tests this directly
+            box.set_actuation(([0.0, 0.0, 0.0, actu_active], [-1.0, -1.0, -1.0, actu_active]))
+        else:
+            box.set_actuation([0.0, 0.0, 0.0, actu_active])
         scene.step()
     pos = get_pos()
 
@@ -75,6 +96,8 @@ def test_muscle(n_envs, muscle_material, use_implicit_solver, show_viewer):
     # plane, which raises its center of mass
     length_init = pos_init[..., 1].amax(-1) - pos_init[..., 1].amin(-1)
     length = pos[..., 1].amax(-1) - pos[..., 1].amin(-1)
+    if is_mpm_implicit and n_envs == 2:
+        assert_equal(pos[0], pos[1])
     assert (length < length_init - 5e-3).all()
     assert (pos[..., 2].mean(-1) > pos_init[..., 2].mean(-1) + 5e-4).all()
     assert (pos[..., 2] > -gs.EPS).all()
