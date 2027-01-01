@@ -197,33 +197,6 @@ def _func_update_qfrc_constraint(
 
 
 @qd.func
-def _func_update_gradient(
-    dyn_state: DynState,
-    island_state: IslandState,
-    constraint_state: ConstraintState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
-):
-    """Step 5: update the gradient of every env still iterating, one env per thread.
-
-    Where the solve is seeded one env per thread (see has_per_env_solve_seed in rigid/data.py), the Hessian of the env
-    is assembled and factored first.
-    """
-    B = constraint_state.grad.shape[1]
-    qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
-    for i_b in range(B):
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
-            if qd.static(rigid_config.has_per_env_solve_seed):
-                solver.func_hessian_and_cholesky_factor_direct_per_env(
-                    i_b, island_state, constraint_state, rigid_info, rigid_config
-                )
-            solver.func_update_gradient_per_env(
-                i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
-            )
-
-
-@qd.func
 def _func_islands_linesearch_and_apply(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
@@ -1335,7 +1308,9 @@ def _func_solve_iter_post(
                 errno,
             )
     else:
-        _func_update_gradient(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
+        solver.func_update_gradient(
+            dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, is_seed=False
+        )
     # The dense islands test their convergence in their block, and testing it again leaves them unchanged
     if qd.static(not is_tiled_newton or rigid_config.enable_tree_hessian or rigid_config.has_island_above_tile_cap):
         _func_islands_update_search_direction(n_iters_left, island_state, constraint_state, rigid_info, rigid_config)

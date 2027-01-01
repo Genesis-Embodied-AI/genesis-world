@@ -1157,6 +1157,55 @@ def test_chain_impact(xml_path, friction_cone, contact_resolution, impratio, sho
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["branched_arm"])
+@pytest.mark.parametrize("noslip_iterations", [0, 1])
+def test_cg_joint_friction(xml_path, noslip_iterations, show_viewer, tol):
+    # With one sliding joint the constraint force lies on a single axis. Conjugate gradient with the mass matrix as
+    # preconditioner must recover its effect on the entire tree in one iteration. One no-slip projection also
+    # cancels any torque below the sliding threshold exactly, since the dry-friction problem has only one row.
+    FRICTIONLOSS = 0.1
+    torques = (0.6, -0.5, 0.0, 0.06, -0.04) if noslip_iterations else (0.6, -0.5, 0.0)
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+            integrator=gs.integrator.Euler,
+            constraint_solver=gs.constraint_solver.CG,
+            iterations=1,
+            noslip_iterations=noslip_iterations,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            rendered_envs_idx=(0,),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.5, -2.0, 2.85),
+            camera_lookat=(0.075, 0.0, 2.59),
+        ),
+        show_viewer=show_viewer,
+    )
+    arm = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=len(torques))
+
+    arm.set_dofs_damping(0.0)
+    arm.set_dofs_frictionloss(FRICTIONLOSS, dofs_idx_local=arm.n_dofs - 1)
+    torque = torch.zeros_like(arm.get_dofs_velocity())
+    torque[:, -1] = torch.as_tensor(torques, dtype=gs.tc_float, device=gs.device)
+    arm.control_dofs_force(torque)
+    mass_mat = arm.get_mass_mat()
+    scene.step()
+
+    inertial_force = (mass_mat @ arm.get_dofs_acc()[..., None])[..., 0]
+    assert_allclose(inertial_force, torque - torque.clamp(-FRICTIONLOSS, FRICTIONLOSS), tol=tol)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("model_name", ["long_branched_chain", "wide_tree"])
 def test_mass_mat(xml_path, show_viewer, tol):
     # Create and build the scene
