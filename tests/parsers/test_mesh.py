@@ -1,14 +1,16 @@
+from contextlib import nullcontext
 import importlib.metadata
 import io
 import os
 import sys
-from contextlib import nullcontext
 
 import numpy as np
+import torch
+
+from PIL import Image
 import pygltflib
 import pytest
 import trimesh
-from PIL import Image
 
 import coacd
 
@@ -17,6 +19,7 @@ import genesis.utils.geom as gu
 import genesis.utils.gltf as gltf_utils
 import genesis.utils.mesh as mu
 from genesis.engine.render_context import DynamicMesh
+from genesis.utils import surface_nets
 from genesis.utils.assets import get_asset_path
 from genesis.utils.mesh import MjcfAsset, PrimitiveAsset
 from genesis.utils.misc import tensor_to_array
@@ -1081,6 +1084,17 @@ def test_surface_reconstruction(recon_backend, show_viewer, tol):
             assert mesh.is_volume
             assert mesh.body_count == 2
             assert_allclose(min(part.volume for part in mesh.split()) / PARTICLE_SIZE**3, 1.0, tol=tol)
+
+        if gs.backend == gs.cuda and gs.tc_float == torch.float32:
+            # A dense grid of particles crosses the CUDA shared-memory splat threshold and stays a watertight cube.
+            n_side = 36
+            grid_1d = torch.arange(n_side, dtype=gs.tc_float, device=gs.device) * PARTICLE_SIZE
+            dense_pts = torch.stack(torch.meshgrid(grid_1d, grid_1d, grid_1d, indexing="ij"), dim=-1).reshape((-1, 3))
+            verts, faces, _ = surface_nets.surface_nets(dense_pts.contiguous(), 0.5 * PARTICLE_SIZE)
+            mesh = trimesh.Trimesh(tensor_to_array(verts), tensor_to_array(faces), process=False)
+            assert mesh.is_volume
+            assert mesh.body_count == 1
+            assert_allclose(mesh.volume / (n_side * PARTICLE_SIZE) ** 3, 1.0, tol=1e-2)
 
 
 # ==================== Mesh Processing/Caching Tests ====================

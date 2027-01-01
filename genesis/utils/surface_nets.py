@@ -29,6 +29,11 @@ def _get_surface_nets_config(backend: int, enable_shared_splat: bool) -> Surface
     return SurfaceNetsConfig(backend=backend, enable_shared_splat=enable_shared_splat)
 
 
+# Minimum active blocks and particle-block pairs to amortize shared-memory grouping and 4096-voxel block flush on CUDA.
+_SHARED_SPLAT_MIN_BLOCKS = 64
+_SHARED_SPLAT_MIN_PAIRS = 65536
+
+
 # Cube edge numbers in the four cells around each outgoing x, y or z edge, in positive winding order
 _AXES = np.array(
     [
@@ -272,6 +277,48 @@ def kernel_mark_density_and_halo_blocks(
                                     blk_slots[i_blk_halo] = i_slot
 
 
+@qd.func
+def func_splat_particle(
+    i_blk: int,
+    i_p: int,
+    i_lane: int,
+    blk_origin: qd.types.vector(3),
+    points: qd.types.ndarray(element_shape=(3,), ndim=1),
+    density_fixed: qd.types.ndarray(),
+    vol: qd.types.ndarray(),
+    sh_density: qd.template(),
+    sh_nearest: qd.template(),
+    poly6: float,
+    density_scale: float,
+    n_lanes: qd.template(),
+    use_shared: qd.template(),
+):
+    CH_NEAREST = qd.static(1)
+    pos = points[i_p] - blk_origin
+    fpos = qd.floor(pos, gs.qd_int)
+    i_lo = qd.max(0, fpos - 3)
+    i_hi = qd.min(16, fpos + 5)
+    span = qd.max(0, i_hi - i_lo)
+    nyz = span[1] * span[2]
+    n_vox = span[0] * nyz
+    for i_chunk_ in range((n_vox + n_lanes - 1) // n_lanes):
+        i_vox_ = i_chunk_ * n_lanes + i_lane
+        if i_vox_ < n_vox:
+            rem = i_vox_ % nyz
+            vox = i_lo + qd.Vector([i_vox_ // nyz, rem // span[2], rem % span[2]])
+            u = 1.0 - (qd.cast(vox, gs.qd_float) - pos).norm_sqr() * 0.0625
+            if u > 0.0:
+                w = poly6 * u**3
+                w_fixed = qd.round(w * density_scale, gs.qd_int)
+                if qd.static(use_shared):
+                    i_v_ = (vox[0] << 8) | (vox[1] << 4) | vox[2]
+                    qd.atomic_add(sh_density[i_v_], w_fixed)
+                    qd.atomic_max(sh_nearest[i_v_], qd.bit_cast(w, gs.qd_int))
+                else:
+                    qd.atomic_add(density_fixed[i_blk, vox[0], vox[1], vox[2]], w_fixed)
+                    qd.atomic_max(vol[CH_NEAREST, i_blk, vox[0], vox[1], vox[2]], w)
+
+
 @qd.kernel(fastcache=True)
 def kernel_build_field_and_mark_cells(
     points: qd.types.ndarray(element_shape=(3,), ndim=1),
@@ -410,24 +457,21 @@ def kernel_build_field_and_mark_cells(
                 i_rel = i_chunk_ * SPLAT_N_WARPS + i_warp
                 if i_rel < n_blk_p:
                     i_p = blk_pidx[i_p_start + i_rel]
-                    pos = points[i_p] - blk_origin
-                    fpos = qd.floor(pos, gs.qd_int)
-                    i_lo = qd.max(0, fpos - 3)
-                    i_hi = qd.min(16, fpos + 5)
-                    span = qd.max(0, i_hi - i_lo)
-                    nyz = span[1] * span[2]
-                    n_vox = span[0] * nyz
-                    for i_vox_chunk_ in range((n_vox + 31) // 32):
-                        i_vox_ = i_vox_chunk_ * 32 + i_lane
-                        if i_vox_ < n_vox:
-                            rem = i_vox_ % nyz
-                            vox = i_lo + qd.Vector([i_vox_ // nyz, rem // span[2], rem % span[2]])
-                            u = 1.0 - (qd.cast(vox, gs.qd_float) - pos).norm_sqr() * 0.0625
-                            if u > 0.0:
-                                w = poly6 * u**3
-                                i_v_ = (vox[0] << 8) | (vox[1] << 4) | vox[2]
-                                qd.atomic_add(sh_density[i_v_], qd.round(w * DENSITY_SCALE, gs.qd_int))
-                                qd.atomic_max(sh_nearest[i_v_], qd.bit_cast(w, gs.qd_int))
+                    func_splat_particle(
+                        i_blk,
+                        i_p,
+                        i_lane,
+                        blk_origin,
+                        points,
+                        density_fixed,
+                        vol,
+                        sh_density,
+                        sh_nearest,
+                        poly6,
+                        DENSITY_SCALE,
+                        n_lanes=32,
+                        use_shared=True,
+                    )
             qd.simt.block.sync()
             for i_chunk_ in range(SPLAT_VOX_PER_THREAD):
                 i_v_ = i_chunk_ * SPLAT_BLOCK_DIM + tid
@@ -436,6 +480,7 @@ def kernel_build_field_and_mark_cells(
                 iz = i_v_ & 15
                 vol[CH_DENSITY, i_blk, ix, iy, iz] = qd.cast(sh_density[i_v_], gs.qd_float) / DENSITY_SCALE
                 vol[CH_NEAREST, i_blk, ix, iy, iz] = qd.bit_cast(sh_nearest[i_v_], gs.qd_float)
+            qd.simt.block.sync()
     else:
         for i_vox in range(n_density * 4096):
             i_blk = i_vox >> 12
@@ -449,25 +494,22 @@ def kernel_build_field_and_mark_cells(
         for i_pair, i_lane in qd.ndrange(n_pairs, N_LANES):
             i_blk = pair_bp[i_pair, 0]
             i_p = pair_bp[i_pair, 1]
-            pos = points[i_p] - qd.cast(blk_coords[i_blk] * 16, gs.qd_float)
-            fpos = qd.floor(pos, gs.qd_int)
-            i_lo = qd.max(0, fpos - 3)
-            i_hi = qd.min(16, fpos + 5)
-            span = qd.max(0, i_hi - i_lo)
-            nyz = span[1] * span[2]
-            n_vox = span[0] * nyz
-            for i_chunk_ in range((n_vox + N_LANES - 1) // N_LANES):
-                i_vox_ = i_chunk_ * N_LANES + i_lane
-                if i_vox_ < n_vox:
-                    rem = i_vox_ % nyz
-                    vox = i_lo + qd.Vector([i_vox_ // nyz, rem // span[2], rem % span[2]])
-                    u = 1.0 - (qd.cast(vox, gs.qd_float) - pos).norm_sqr() * 0.0625
-                    if u > 0.0:
-                        w = poly6 * u**3
-                        qd.atomic_add(
-                            density_fixed[i_blk, vox[0], vox[1], vox[2]], qd.round(w * DENSITY_SCALE, gs.qd_int)
-                        )
-                        qd.atomic_max(vol[CH_NEAREST, i_blk, vox[0], vox[1], vox[2]], w)
+            blk_origin = qd.cast(blk_coords[i_blk] * 16, gs.qd_float)
+            func_splat_particle(
+                i_blk,
+                i_p,
+                i_lane,
+                blk_origin,
+                points,
+                density_fixed,
+                vol,
+                sh_density=None,
+                sh_nearest=None,
+                poly6=poly6,
+                density_scale=DENSITY_SCALE,
+                n_lanes=N_LANES,
+                use_shared=False,
+            )
 
         for i_vox in range(n_density * 4096):
             i_blk = i_vox >> 12
@@ -1229,7 +1271,10 @@ def surface_nets(
     surface_nets_config = _get_surface_nets_config(
         backend=gs.backend,
         enable_shared_splat=(
-            gs.backend == gs.cuda and gs.qd_float == qd.f32 and n_density >= 64 and len(pair_bp) >= 65536
+            gs.backend == gs.cuda
+            and gs.qd_float == qd.f32
+            and n_density >= _SHARED_SPLAT_MIN_BLOCKS
+            and len(pair_bp) >= _SHARED_SPLAT_MIN_PAIRS
         ),
     )
     vol = torch.empty((5, n_density, 16, 16, 16), dtype=gs.tc_float, device=device)

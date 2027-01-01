@@ -366,3 +366,53 @@ def test_nan_halt(show_viewer):
         scene.step()
     assert block.get_particles_pos().isfinite().all()
     assert not scene.get_error_envs_mask().any()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("backend", [gs.gpu])
+def test_batched_determinism(show_viewer):
+    GRAVITY = 9.81
+    DT = 2e-3
+    SUBSTEPS = 10
+    N_STEPS = 5
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            substeps=SUBSTEPS,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.5, -0.5, 0.0),
+            upper_bound=(0.5, 0.5, 1.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.45, 0.45, 0.45),
+            pos=(0.0, 0.0, 0.5),
+        ),
+        material=gs.materials.MPM.Elastic(
+            sampler="regular",
+        ),
+    )
+    scene.build(n_envs=16)
+
+    # Identical environments spanning more active (tile, env) pairs than a CUDA grid wave must remain bit-identical.
+    init_z = cube.get_particles_pos()[..., 2].mean(dim=-1)
+    for _ in range(N_STEPS):
+        scene.step()
+
+    pos = cube.get_particles_pos()
+    vel = cube.get_particles_vel()
+    assert_equal(pos[1:], pos[:1].expand_as(pos[1:]))
+    assert_equal(vel[1:], vel[:1].expand_as(vel[1:]))
+    n_substeps = N_STEPS * SUBSTEPS
+    expected_dz = -0.5 * GRAVITY * (N_STEPS * DT) ** 2 * (n_substeps + 1) / n_substeps
+    assert_allclose(pos[..., 2].mean(dim=-1) - init_z, expected_dz, rtol=1e-3)
+    assert_allclose(vel[..., 2].mean(dim=-1), -GRAVITY * N_STEPS * DT, rtol=1e-3)
