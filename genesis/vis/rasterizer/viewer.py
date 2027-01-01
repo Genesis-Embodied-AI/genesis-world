@@ -737,8 +737,7 @@ class Viewer(pyglet.window.Window):
             except (OpenGL.error.GLError, OpenGL.error.NullFunctionError):
                 pass
 
-    def on_draw(self):
-        """Redraw the scene into the viewing window."""
+    def _draw_frame(self, *, record: bool):
         if self._renderer is None:
             return
 
@@ -754,7 +753,7 @@ class Viewer(pyglet.window.Window):
 
             # Capture the recording frame right after the scene render, before any on-screen overlay (captions, help
             # text, and the plugins' ImGui panel / gizmo) is drawn, so the video shows only the rendered scene.
-            record_frame = self._read_record_frame() if self._is_recording else None
+            record_frame = self._read_record_frame() if record else None
 
         # The frame is encoded once the lock is released, so that a slow encoder does not hold up the simulation.
         if record_frame is not None:
@@ -771,6 +770,10 @@ class Viewer(pyglet.window.Window):
             with self.render_lock:
                 for plugin in self.plugins:
                     plugin.on_draw()
+
+    def on_draw(self):
+        """Redraw the scene into the viewing window."""
+        self._draw_frame(record=self._is_recording)
 
     def on_resize(self, width: int, height: int) -> EVENT_HANDLE_STATE:
         """Resize the camera and trackball when the window is resized."""
@@ -923,7 +926,7 @@ class Viewer(pyglet.window.Window):
         if filename is not None:
             self._save_directory = os.path.dirname(filename)
             # Redraw into the back buffer before reading, since flipping leaves its contents driver-dependent
-            self.on_draw()
+            self._draw_frame(record=False)
             data = self._renderer.jit.read_color_buf(*self._viewport_size)
             Image.fromarray(data).save(filename)
 
