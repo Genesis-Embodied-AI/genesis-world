@@ -438,25 +438,25 @@ class LaunchRecorder:
         launch_key = (key, entry.is_autodiff, *(weakref.ref(struct) for struct in structs))
         launch_arrays = _LAUNCH_ARRAYS_CACHE.find(launch_key)
         if launch_arrays is None:
-            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            used_argument_paths = kernel._used_py_dataclass_parameters_by_key_enforcing.get(key)
             # Only save values the reversal can read. Restoring forward-only scratch can undo a kernel's
             # final clear and carry its partial sums into the next replay.
             reverse_paths = used_argument_paths
             custom_bw = _KERNELS_BACKWARD.get(kernel.func)
             if entry.is_autodiff and kernel.func in _REVERSE_ARGUMENTS:
                 reverse_key = kernel.grad.ensure_compiled(*_get_reverse_args(kernel.func, args))
-                reverse_paths = kernel.grad.used_py_dataclass_parameters_by_key_enforcing.get(reverse_key)
+                reverse_paths = kernel.grad._used_py_dataclass_parameters_by_key_enforcing.get(reverse_key)
             elif custom_bw is not None and custom_bw.kernel is not None:
                 bw_kernel = custom_bw.kernel._primal
                 bw_args = tuple(args[i] for i in custom_bw.positions)
                 bw_key = bw_kernel.ensure_compiled(*bw_args)
-                reverse_paths = bw_kernel.used_py_dataclass_parameters_by_key_enforcing.get(bw_key)
+                reverse_paths = bw_kernel._used_py_dataclass_parameters_by_key_enforcing.get(bw_key)
             access = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None)
             paths_used, paths_written = access.paths_used, access.paths_written
             # A Python-function custom backward has no single compiled kernel, so fall back to the forward AST paths.
             is_custom_python = custom_bw is not None and custom_bw.kernel is None
             arrays_used, arrays_written, grad_arrays_used, grad_arrays_written = set(), [], set(), set()
-            for arg_meta, arg in zip(kernel.arg_metas, args):
+            for arg_meta, arg in zip(kernel._declared_arg_metas, args):
                 if dataclasses.is_dataclass(arg):
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
@@ -485,7 +485,7 @@ class LaunchRecorder:
         # A bare array argument may change on every launch with the same compiled key. Track it here without
         # modifying the cached lists of struct members.
         is_reversible = entry.is_autodiff or entry.backward is not None
-        for arg_meta, arg in zip(kernel.arg_metas, args):
+        for arg_meta, arg in zip(kernel._declared_arg_metas, args):
             if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
                 array_id = id(arg._impl if isinstance(arg, qd.Tensor) else arg)
                 if is_reversible:
