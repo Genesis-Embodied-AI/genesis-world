@@ -1214,6 +1214,40 @@ def general_actuator():
 
 
 @pytest.fixture(scope="session")
+def tendon_actuators():
+    """Generate an MJCF model of sliders driven through fixed tendons: one alone, two opposite fingers, and a motor."""
+    mjcf = ET.Element("mujoco", model="tendon_actuators")
+    ET.SubElement(mjcf, "option", timestep="0.002", gravity="0 0 0")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    for i, name in enumerate(("single", "finger_left", "finger_right", "motor")):
+        body = ET.SubElement(worldbody, "body", name=name, pos=f"0 {i} 0")
+        ET.SubElement(body, "joint", name=name, type="slide", axis="1 0 0")
+        ET.SubElement(body, "geom", type="box", size="0.05 0.05 0.05", mass="1.0")
+    tendon = ET.SubElement(mjcf, "tendon")
+    for name, coefs in (
+        ("tendon_single", {"single": "-0.5"}),
+        ("tendon_fingers", {"finger_left": "0.5", "finger_right": "-0.5"}),
+        ("tendon_motor", {"motor": "-2"}),
+    ):
+        fixed = ET.SubElement(tendon, "fixed", name=name)
+        for joint_name, coef in coefs.items():
+            ET.SubElement(fixed, "joint", joint=joint_name, coef=coef)
+    actuator = ET.SubElement(mjcf, "actuator")
+    ET.SubElement(actuator, "position", tendon="tendon_single", gear="3", kp="100", kv="10")
+    ET.SubElement(
+        actuator,
+        "general",
+        tendon="tendon_fingers",
+        gainprm="80",
+        biastype="affine",
+        biasprm="0.5 -100 -10",
+        forcerange="-4 1",
+    )
+    ET.SubElement(actuator, "motor", tendon="tendon_motor", ctrlrange="-1 2")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def compound_joint():
     mjcf = ET.Element("mujoco", model="compound_joint")
     ET.SubElement(mjcf, "compiler", angle="radian")

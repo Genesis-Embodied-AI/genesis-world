@@ -433,6 +433,38 @@ def test_general_actuator(gs_sim, mj_sim, tol):
 
 @pytest.mark.required
 @pytest.mark.enable_collision(False)
+@pytest.mark.parametrize("model_name", ["tendon_actuators"])
+@pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
+@pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
+@pytest.mark.parametrize("backend", [gs.cpu])
+def test_tendon_actuator(gs_sim, mj_sim, tol):
+    (entity,) = gs_sim.entities
+
+    # The bounds follow the sign and magnitude of the tendon coefficient of each joint
+    lower, upper = entity.get_dofs_force_range()
+    assert_allclose(lower, [-np.inf, -2.0, -0.5, -4.0], tol=tol)
+    assert_allclose(upper, [np.inf, 0.5, 2.0, 2.0], tol=tol)
+
+    # The fingers mirror each other, so that the length of their tendon can be told from either of them
+    qpos = [0.02, 0.03, -0.03, 0.0]
+    gs_sim.rigid_solver.set_qpos(qpos)
+    mj_sim.data.qpos[:] = qpos
+
+    # The fingers start against one force bound, and the motor is asked for more than its control range allows
+    mj_sim.data.ctrl[:] = [0.05, -0.04, 3.0]
+    entity.control_dofs_position([0.05, -0.04, -0.04], dofs_idx_local=[0, 1, 2])
+    entity.control_dofs_force(-6.0, dofs_idx_local=[3])
+
+    for _ in range(100):
+        mujoco.mj_step(mj_sim.model, mj_sim.data)
+        gs_sim.scene.step()
+        assert_allclose(entity.get_dofs_control_force(), mj_sim.data.qfrc_actuator, tol=tol)
+        assert_allclose(entity.get_qpos(), mj_sim.data.qpos, tol=tol)
+        assert_allclose(entity.get_dofs_velocity(), mj_sim.data.qvel, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.enable_collision(False)
 @pytest.mark.disable_constraint(True)
 @pytest.mark.parametrize("xml_path", ["xml/franka_emika_panda/panda.xml"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
