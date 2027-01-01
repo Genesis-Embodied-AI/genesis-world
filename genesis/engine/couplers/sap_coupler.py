@@ -2818,11 +2818,10 @@ def kernel_init_sap_solve(
             has_pin = False
             for i_chunk in range((vertex_constraints.n_constraints[i_b] + N_LANES - 1) // N_LANES):
                 i_con = i_chunk * N_LANES + i_lane
-                if i_con >= vertex_constraints.n_constraints[i_b]:
-                    continue
-                i_pin = vertex_constraints.vertex_idx[i_con, i_b]
-                if i_v_start <= i_pin and i_pin < i_v_end:
-                    has_pin = True
+                if i_con < vertex_constraints.n_constraints[i_b]:
+                    i_pin = vertex_constraints.vertex_idx[i_con, i_b]
+                    if i_v_start <= i_pin and i_pin < i_v_end:
+                        has_pin = True
             if qd.static(N_LANES > 1):
                 has_pin = su.qd_block_any(has_pin)
             x_ref = fem_state.vertices.pos[i_v_start, i_b]
@@ -5079,7 +5078,7 @@ def func_one_exact_linesearch_iter(
                 + energy_constraints
             )
             sap_state.envs.energy_scale[i_b] = energy_scale
-            # The solve stops once the last Newton iteration decreased its cost by no more than its round-off and the
+            # Check for stagnation when the last Newton iteration decreased the cost by no more than its round-off and the
             # slope of this one is round-off too (see below): a tolerance on its gradient below what the precision of
             # the simulation resolves would otherwise run it to the cap. The slope keeps an inexact Newton step that
             # left a light body aside from stopping the step that resolves it.
@@ -5122,21 +5121,19 @@ def func_one_exact_linesearch_iter(
                             sap_state.rigid_dofs.v_prev[i_d, i_b] + sap_state.rigid_dofs.x[i_d, i_b]
                         )
             if is_slope_roundoff and is_stagnating:
-                # A large contact cost can hide progress in the FEM residual. If the accepted step
-                # changed a velocity, let the next Newton iteration check the gradient at that velocity.
+                # A large contact cost can hide progress in the residual. Recheck the gradient if the
+                # accepted step changed any velocity, including in a rigid-only environment.
                 changed = False
                 if qd.static(sap_config.has_fem):
                     for i_v in range(sap_state.fem_vertices.v.shape[0]):
                         v = sap_state.fem_vertices.v[i_v, i_b]
                         if (v != sap_state.fem_vertices.v_prev[i_v, i_b]).any():
                             changed = True
-                            break
-                    if qd.static(sap_config.has_rigid):
-                        if not changed:
-                            for i_d in range(sap_state.rigid_dofs.v.shape[0]):
-                                if sap_state.rigid_dofs.v[i_d, i_b] != sap_state.rigid_dofs.v_prev[i_d, i_b]:
-                                    changed = True
-                                    break
+                if qd.static(sap_config.has_rigid):
+                    if not changed:
+                        for i_d in range(sap_state.rigid_dofs.v.shape[0]):
+                            if sap_state.rigid_dofs.v[i_d, i_b] != sap_state.rigid_dofs.v_prev[i_d, i_b]:
+                                changed = True
                 if not changed:
                     sap_state.envs.is_active[i_b] = False
             if sap_state.envs.is_linesearch_active[i_b]:

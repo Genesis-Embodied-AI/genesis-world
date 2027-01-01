@@ -1607,4 +1607,7 @@ def test_sap_thin_block_energy(show_viewer):
     gradient = edges(displacement) @ torch.linalg.inv(reference)
     strain = 0.5 * (gradient + gradient.transpose(1, 2))
     elastic = 0.5 * young * (volume * strain.square().sum(dim=(1, 2))).sum()
-    assert kinetic(block.get_verts_vel()) + elastic <= initial
+    final_kinetic = kinetic(block.get_verts_vel())
+    assert (displacement[:, 0] * velocity[:, 0]).sum() > 0
+    assert final_kinetic > 0
+    assert final_kinetic + elastic <= initial
