@@ -436,14 +436,13 @@ def test_general_actuator(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("model_name", ["tendon_actuators"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
-@pytest.mark.parametrize("backend", [gs.cpu])
 def test_tendon_actuator(gs_sim, mj_sim, tol):
     (entity,) = gs_sim.entities
 
-    # The bounds follow the sign and magnitude of the tendon coefficient of each joint
+    # The bounds follow the sign and magnitude of the gear times the tendon coefficient of each joint
     lower, upper = entity.get_dofs_force_range()
-    assert_allclose(lower, [-np.inf, -2.0, -0.5, -4.0], tol=tol)
-    assert_allclose(upper, [np.inf, 0.5, 2.0, 2.0], tol=tol)
+    assert_allclose(lower, [-np.inf, -6.0, -1.5, -4.0], tol=tol)
+    assert_allclose(upper, [np.inf, 1.5, 6.0, 2.0], tol=tol)
 
     # The fingers mirror each other, so that the length of their tendon can be told from either of them
     qpos = [0.02, 0.03, -0.03, 0.0]

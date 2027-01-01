@@ -1238,6 +1238,7 @@ def tendon_actuators():
         actuator,
         "general",
         tendon="tendon_fingers",
+        gear="3",
         gainprm="80",
         biastype="affine",
         biasprm="0.5 -100 -10",
