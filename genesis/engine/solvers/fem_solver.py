@@ -1382,6 +1382,8 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                 is_active[envs_idx_sanitized] = True
                 if is_active.all():
                     self.set_entity_envs_active(entity, None)
+            # The meshes still hidden in other environments show again in those the reset reaches
+            self._context.invalidate((self,))
 
     def update_markers(self, envs_idx: torch.Tensor) -> tuple[Shape, ...]:
         """Return a point at each constrained vertex, and a line to a target that follows no rigid link."""

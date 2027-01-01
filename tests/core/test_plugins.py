@@ -253,7 +253,7 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
     class RetopoOptions(gs.options.BaseCouplerOptions):
         pass
 
-    # The coupler simulates the FEM entities itself, and moves along y the mesh that draws the cloth in place of the
+    # The coupler simulates the FEM entities itself, and moves along y the meshes that draw the cloth in place of the
     # FEM solver where the coupler changed its topology
     class RetopoCoupler(Coupler[RetopoOptions]):
         def resolve_handover(self):
@@ -264,26 +264,26 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
             self._is_built = True
 
         def couple(self, i_substep):
-            replacement = self.render_context.replacement
-            if replacement is not None:
+            for replacement in self.render_context.replacements.values():
                 replacement.verts[..., 1] += SHIFT
 
     class RetopoScopedRenderContext(ScopedRenderContext[RetopoCoupler]):
         def build(self):
-            # The mesh drawing the cloth in the second environment, where the coupler changed its topology
-            self.replacement: DynamicMesh | None = None
+            # The mesh drawing the cloth in each environment where the coupler changed its topology
+            self.replacements: dict[int, DynamicMesh] = {}
 
-        def set_replacement(self, replacement):
-            self.replacement = replacement
+        def set_replacement(self, i_b, replacement):
+            self.replacements[i_b] = replacement
             self._context.invalidate((self,))
 
         def update_shapes(self, envs_idx, view):
-            return () if self.replacement is None else select_view_shapes((self.replacement,), view)
+            return select_view_shapes(self.replacements.values(), view)
 
         def reset(self, envs_idx=None):
             super().reset(envs_idx)
-            # Every reset of the test reaches the second environment, which the FEM solver draws again
-            self.set_replacement(None)
+            # The FEM solver draws the cloth again in the environments the reset reaches
+            for i_b in tensor_to_array(self._context._sanitize_envs_idx(envs_idx)).tolist():
+                self.replacements.pop(i_b, None)
 
     scene = gs.Scene(
         coupler_options=RetopoOptions(),
@@ -302,7 +302,7 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
         lookat=(0.0, 0.0, 0.5),
         fov=40,
     )
-    scene.build(n_envs=2)
+    scene.build(n_envs=3)
     coupler, fem_solver = scene.sim.coupler, scene.sim.fem_solver
     assert isinstance(coupler.render_context, RetopoScopedRenderContext)
 
@@ -312,42 +312,52 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
 
     masks_init = render_masks()
     assert masks_init[0].any()
-    assert (masks_init[1] == masks_init[0]).all()
+    assert (masks_init == masks_init[0]).all()
 
     # The FEM solver draws the cloth in the first environment alone
-    fem_solver.render_context.set_entity_envs_active(cloth, torch.tensor([True, False], device=gs.device))
+    fem_solver.render_context.set_entity_envs_active(cloth, torch.tensor([True, False, False], device=gs.device))
     masks = render_masks()
     assert (masks[0] == masks_init[0]).all()
-    assert not masks[1].any()
+    assert not masks[1:].any()
 
-    # The coupler draws a square facing the camera in the second environment, of other vertices and triangles, larger
+    # The coupler draws a square facing the camera in the other environments, of other vertices and triangles, larger
     # than the cloth
-    verts = torch.tensor(
-        [[[0.0, -0.2, 0.3], [0.0, 0.2, 0.3], [0.0, 0.2, 0.7], [0.0, -0.2, 0.7]]], dtype=gs.tc_float, device=gs.device
-    )
     faces = torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=gs.tc_int, device=gs.device)
-    coupler.render_context.set_replacement(
-        DynamicMesh(
-            faces,
-            gs.surfaces.Default(),
-            verts,
-            seg_keys=cloth.vgeoms[0].seg_keys,
-            envs_idx=torch.tensor([1], dtype=gs.tc_int, device=gs.device),
-            invalidated_by={fem_solver: (StateChange.GEOMETRY,)},
+    for i_b in (1, 2):
+        verts = torch.tensor(
+            [[[0.0, -0.2, 0.3], [0.0, 0.2, 0.3], [0.0, 0.2, 0.7], [0.0, -0.2, 0.7]]],
+            dtype=gs.tc_float,
+            device=gs.device,
         )
-    )
+        coupler.render_context.set_replacement(
+            i_b,
+            DynamicMesh(
+                faces,
+                gs.surfaces.Default(),
+                verts,
+                seg_keys=cloth.vgeoms[0].seg_keys,
+                envs_idx=torch.tensor([i_b], dtype=gs.tc_int, device=gs.device),
+                invalidated_by={fem_solver: (StateChange.GEOMETRY,)},
+            ),
+        )
     masks_replaced = render_masks()
     assert (masks_replaced[0] == masks_init[0]).all()
-    assert masks_replaced[1].sum() > 2 * masks_init[0].sum()
+    assert (masks_replaced[1:].sum(axis=(1, 2)) > 2 * masks_init[0].sum()).all()
 
-    # The mesh of the coupler follows the state of the scene from one step to the next, moving right in the image
+    # The meshes of the coupler follow the state of the scene from one step to the next, moving right in the image
     scene.step()
-    masks = render_masks()
-    assert (masks[0] == masks_init[0]).all()
-    assert masks[1].nonzero()[1].mean() > masks_replaced[1].nonzero()[1].mean() + 1.0
+    masks_stepped = render_masks()
+    assert (masks_stepped[0] == masks_init[0]).all()
+    for i_b in (1, 2):
+        assert masks_stepped[i_b].nonzero()[1].mean() > masks_replaced[i_b].nonzero()[1].mean() + 1.0
 
-    # A reset shows the cloth again in the environments it reaches
+    # A reset shows the cloth again in the environments it reaches alone
     scene.reset(envs_idx=[1])
+    masks = render_masks()
+    assert (masks[:2] == masks_init[0]).all()
+    assert (masks[2] == masks_stepped[2]).all()
+
+    scene.reset()
     masks = render_masks()
     assert (masks == masks_init[0]).all()
 
