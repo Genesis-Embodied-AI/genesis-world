@@ -78,11 +78,11 @@ def step_overwrites(backend, monkeypatch):
         structs = [arg for arg in args if dataclasses.is_dataclass(arg)]
         launch_key = (key, *(id(struct) for struct in structs))
         if launch_key not in structs_arrays_used:
-            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            used_argument_paths = kernel._used_py_dataclass_parameters_by_key_enforcing.get(key)
             arrays = []
             stack = [
                 ((arg_meta.name,), arg)
-                for arg_meta, arg in zip(kernel.arg_metas, args)
+                for arg_meta, arg in zip(kernel._declared_arg_metas, args)
                 if dataclasses.is_dataclass(arg)
             ]
             while stack:
@@ -98,7 +98,7 @@ def step_overwrites(backend, monkeypatch):
             structs_arrays_used[launch_key] = (structs, arrays)
         _, arrays = structs_arrays_used[launch_key]
         yield from arrays
-        for arg_meta, arg in zip(kernel.arg_metas, args):
+        for arg_meta, arg in zip(kernel._declared_arg_metas, args):
             if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
                 yield (arg_meta.name,), arg
 
@@ -380,10 +380,10 @@ def adjoint_check(request, precision, monkeypatch):
         launch_key = (key, *(id(struct) for struct in structs))
         launch_info = launch_info_cache.get(launch_key)
         if launch_info is None:
-            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            used_argument_paths = kernel._used_py_dataclass_parameters_by_key_enforcing.get(key)
             paths_written = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None).paths_written
             arrays_with_grad, arrays_written = {}, []
-            for arg_meta, arg in zip(kernel.arg_metas, args):
+            for arg_meta, arg in zip(kernel._declared_arg_metas, args):
                 if dataclasses.is_dataclass(arg):
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)

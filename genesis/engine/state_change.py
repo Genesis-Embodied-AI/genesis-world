@@ -2044,7 +2044,7 @@ class _LaunchTracker:
             )
             template_positions = tuple(
                 i
-                for i, arg_meta in enumerate(kernel.arg_metas)
+                for i, arg_meta in enumerate(kernel._declared_arg_metas)
                 if i not in positions and isinstance(arg_meta.annotation, qd.types.annotations.Template)
             )
             kernel_effects = self._kernels_effects[kernel] = (positions, template_positions, [])
@@ -2180,7 +2180,7 @@ def _get_write_effects(
 
 def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...]) -> _LaunchEffect | None:
     """Return what a launch of a kernel reads and writes among the tracked arrays, None if it reaches none of them."""
-    names = [arg_meta.name for arg_meta in kernel.arg_metas]
+    names = [arg_meta.name for arg_meta in kernel._declared_arg_metas]
     # A kernel of Quadrants itself moves data, such as the copy of an array to the host, which reads it as it stands
     is_moving_data = kernel.func.__module__.startswith("quadrants.")
     owner = args[0] if kernel.is_classkernel else None
@@ -2193,7 +2193,7 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
     used_argument_paths = None
     if not is_moving_data and any([dataclasses.is_dataclass(args[i]) for i in positions]):
         key = kernel.ensure_compiled(*args)
-        used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+        used_argument_paths = kernel._used_py_dataclass_parameters_by_key_enforcing.get(key)
     used = _resolve_paths(access.paths_used, paths_objects, used_argument_paths)
     if not used:
         return None
