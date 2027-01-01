@@ -245,6 +245,74 @@ def test_reset_control(robot_path, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("n_envs, batch_dofs_info", [(0, False), (2, True)])
+def test_dofs_no_load_velocity(n_envs, batch_dofs_info, show_viewer, tol):
+    FORCE_MAX = 60.0
+    STALL_FORCE = 40.0
+    N_STEPS = 40
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            batch_dofs_info=batch_dofs_info,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.5, -2.0, 1.0),
+            camera_lookat=(0.5, 0.0, 0.0),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+        ),
+    )
+    scene.build(n_envs=n_envs)
+
+    box.set_dofs_force_range(-FORCE_MAX, FORCE_MAX, dofs_idx_local=0)
+    box.set_dofs_no_load_velocity([[1.0], [1.5]] if n_envs else 1.0, dofs_idx_local=0)
+    no_load_vel, stall_force = box.get_dofs_no_load_velocity(dofs_idx_local=0)
+    assert_equal(stall_force, FORCE_MAX)
+
+    # Force under a saturating command, for velocities given as a fraction of the no-load velocity
+    box.set_dofs_no_load_velocity(no_load_vel, STALL_FORCE, dofs_idx_local=0)
+    for vel_ratio, force_ctrl, force_expected in (
+        (0.0, 1e3, 40.0),  # stall force at rest
+        (0.5, 1e3, 20.0),  # weaker with speed
+        (-0.5, -1e3, -20.0),  # same when moving backward
+        (0.25, -1e3, -50.0),  # stronger against the motion
+        (1.0, -1e3, -60.0),  # capped by the force range
+        (1.5, 1e3, -20.0),  # brakes above the no-load velocity
+    ):
+        box.set_dofs_velocity(vel_ratio * no_load_vel, dofs_idx_local=0)
+        box.control_dofs_force(force_ctrl, dofs_idx_local=0)
+        scene.step()
+        assert_allclose(box.get_dofs_control_force(dofs_idx_local=0), force_expected, tol=tol)
+
+    # The box settles at the no-load velocity under a constant forward command
+    box.control_dofs_force(1e3, dofs_idx_local=0)
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(box.get_dofs_velocity(dofs_idx_local=0), no_load_vel, tol=tol)
+
+    # Infinity turns the curve off, which leaves the force range as the only limit. The curve would give no force here
+    box.set_dofs_no_load_velocity(np.inf, STALL_FORCE, dofs_idx_local=0)
+    scene.step()
+    assert_allclose(box.get_dofs_control_force(dofs_idx_local=0), FORCE_MAX, tol=tol)
+
+    with pytest.raises(gs.GenesisException):
+        box.set_dofs_no_load_velocity(0.0, STALL_FORCE, dofs_idx_local=0)
+    # No finite stall force to default to, the force range of this dof being infinite
+    with pytest.raises(gs.GenesisException):
+        box.set_dofs_no_load_velocity(1.0, dofs_idx_local=1)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("n_envs, substeps", [(0, 5), (2, 1)])
 def test_drone_propellers_force_application(n_envs, substeps, show_viewer, tol):
     BASE_RPM = 15000

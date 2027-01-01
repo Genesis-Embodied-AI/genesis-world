@@ -487,6 +487,8 @@ class KinematicSolver(Solver[KinematicOptions]):
                 np.concatenate([joint.desc.dofs_act_gain for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_act_bias for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_force_range for joint in joints], dtype=gs.np_float),
+                np.concatenate([joint.desc.dofs_stall_force for joint in joints], dtype=gs.np_float),
+                np.concatenate([joint.desc.dofs_motor_damping for joint in joints], dtype=gs.np_float),
                 self.dyn_state,
                 self.dyn_info,
                 self.rigid_info,
@@ -722,6 +724,8 @@ class KinematicSolver(Solver[KinematicOptions]):
             (dofs_info.act_gain, "dofs_act_gain"),
             (dofs_info.act_bias, "dofs_act_bias"),
             (dofs_info.force_range, "dofs_force_range"),
+            (dofs_info.stall_force, "dofs_stall_force"),
+            (dofs_info.motor_damping, "dofs_motor_damping"),
         )
         dofs_values = [qd_to_numpy(field, transpose=False, copy=True) for field, _ in dofs_fields]
 

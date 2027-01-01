@@ -109,6 +109,7 @@ from .abd.accessor import (
     kernel_set_dofs_kv,
     kernel_set_dofs_limit,
     kernel_set_dofs_position,
+    kernel_set_dofs_stall_force,
     kernel_set_dofs_stiffness,
     kernel_set_dofs_vel_limit,
     kernel_set_drone_rpm,
@@ -2713,6 +2714,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             "act_gain",
             "act_bias",
             "force_range",
+            "stall_force",
             "stiffness",
             "damping",
             "frictionloss",
@@ -2733,6 +2735,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 kv = torch.as_tensor(tensor_list[0], dtype=gs.tc_float, device=gs.device)
                 act_bias = qd_to_torch(self.dyn_info.dofs.act_bias, transpose=True, copy=False)
                 assign_indexed_tensor(act_bias, (*mask, ..., 2), -kv)
+            elif name == "stall_force":
+                stall_force = qd_to_torch(self.dyn_info.dofs.stall_force, transpose=True, copy=False)
+                assign_indexed_tensor(stall_force, mask, tensor_list[0])
+                motor_damping = qd_to_torch(self.dyn_info.dofs.motor_damping, transpose=True, copy=False)
+                assign_indexed_tensor(motor_damping, mask, tensor_list[1])
             else:
                 data = qd_to_torch(getattr(self.dyn_info.dofs, name), transpose=True, copy=False)
                 n_values = len(tensor_list)
@@ -2762,6 +2769,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             kernel_set_dofs_kv(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "force_range":
             kernel_set_dofs_force_range(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
+        elif name == "stall_force":
+            kernel_set_dofs_stall_force(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "stiffness":
             kernel_set_dofs_stiffness(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "armature":
@@ -2796,6 +2805,28 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
 
     def set_dofs_force_range(self, lower, upper, dofs_idx=None, envs_idx=None):
         self._set_dofs_info([lower, upper], dofs_idx, "force_range", envs_idx)
+
+    def set_dofs_no_load_velocity(self, no_load_velocity, stall_force=None, dofs_idx=None, envs_idx=None):
+        no_load_velocity = torch.as_tensor(no_load_velocity, dtype=gs.tc_float, device=gs.device)
+        if stall_force is None:
+            force_lower, force_upper = self.get_dofs_force_range(
+                dofs_idx, envs_idx if self._options.batch_dofs_info else None
+            )
+            stall_force = torch.maximum(-force_lower, force_upper)
+        else:
+            stall_force = torch.as_tensor(stall_force, dtype=gs.tc_float, device=gs.device)
+        is_curve_off = torch.isinf(no_load_velocity)
+        # The comparisons are negated so that NaN is refused too
+        is_stall_force_invalid = ~((stall_force > 0.0) & torch.isfinite(stall_force)) & ~is_curve_off
+        if (~(no_load_velocity > 0.0) | is_stall_force_invalid).any():
+            gs.raise_exception(
+                "'no_load_velocity' and 'stall_force' must be positive, and 'stall_force' must be finite. If you leave "
+                "out 'stall_force', set a finite force range first."
+            )
+        # Turning the curve off overrides the given stall force (see func_apply_drive in abd/forward_dynamics.py)
+        motor_damping = torch.where(is_curve_off, 0.0, stall_force / no_load_velocity)
+        stall_force = torch.where(is_curve_off, torch.inf, stall_force)
+        self._set_dofs_info([stall_force, motor_damping], dofs_idx, "stall_force", envs_idx)
 
     def set_dofs_stiffness(self, stiffness, dofs_idx=None, envs_idx=None):
         self._set_dofs_info([stiffness], dofs_idx, "stiffness", envs_idx)
@@ -3294,6 +3325,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         if self.n_envs == 0 and self._options.batch_dofs_info:
             tensor = tensor[0]
         return tensor[..., 0], tensor[..., 1]
+
+    def get_dofs_no_load_velocity(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
+        if not self._options.batch_dofs_info and envs_idx is not None:
+            gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
+        stall_force = qd_to_torch(self.dyn_info.dofs.stall_force, envs_idx, dofs_idx, transpose=True, copy=copy)
+        motor_damping = qd_to_torch(self.dyn_info.dofs.motor_damping, envs_idx, dofs_idx, transpose=True)
+        if self.n_envs == 0 and self._options.batch_dofs_info:
+            stall_force, motor_damping = stall_force[0], motor_damping[0]
+        return stall_force / motor_damping, stall_force
 
     def get_dofs_stiffness(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
         if not self._options.batch_dofs_info and envs_idx is not None:

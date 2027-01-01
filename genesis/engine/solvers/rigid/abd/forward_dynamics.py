@@ -2545,7 +2545,10 @@ def func_apply_drive(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Clamp the force of the drive of one dof to its force range, and store it along with the implicit damping.
+    """Clamp the force of the drive of one dof to its limits, and store it along with the implicit damping.
+
+    The limits are the force range and the torque-speed curve of the motor (see `set_dofs_no_load_velocity`), evaluated
+    at the velocity at the start of the substep.
 
     The velocity gain `kv` of the drive is made implicit under the velocity-implicit integrators. Once the force is
     clamped, the gain is reduced: full at the limit, and zero for a drive staying clamped over the whole substep. For a
@@ -2559,8 +2562,13 @@ def func_apply_drive(
     `n_dofs_group` is the number of dofs sharing one inverse weight, 3 for a free or spherical joint and 1 otherwise.
     """
     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-    force_min = dyn_info.dofs.force_range[I_d][0]
-    force_max = dyn_info.dofs.force_range[I_d][1]
+    # The motor damping is zero where the torque-speed curve is off, along with an infinite stall force, so that neither
+    # the bounds nor their gradient with respect to the velocity involve an infinity times zero
+    stall_force = dyn_info.dofs.stall_force[I_d]
+    force_damping = dyn_info.dofs.motor_damping[I_d] * dyn_state.dofs.vel[i_d, i_b]
+    force_range = dyn_info.dofs.force_range[I_d]
+    force_min = qd.math.clamp(-stall_force - force_damping, force_range[0], force_range[1])
+    force_max = qd.math.clamp(stall_force - force_damping, force_range[0], force_range[1])
     force_clamped = qd.math.clamp(force, force_min, force_max)
     dyn_state.dofs.qf_applied[i_d, i_b] = force_clamped
 

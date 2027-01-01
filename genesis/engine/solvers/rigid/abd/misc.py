@@ -366,6 +366,8 @@ def kernel_init_dof_fields(
     dofs_act_gain: qd.types.ndarray(),
     dofs_act_bias: qd.types.ndarray(),
     dofs_force_range: qd.types.ndarray(),
+    dofs_stall_force: qd.types.ndarray(),
+    dofs_motor_damping: qd.types.ndarray(),
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
@@ -399,6 +401,8 @@ def kernel_init_dof_fields(
         dyn_info.dofs.damping[I_d] = dofs_damping[i_d]
         dyn_info.dofs.frictionloss[I_d] = dofs_frictionloss[i_d]
         dyn_info.dofs.act_gain[I_d] = dofs_act_gain[i_d]
+        dyn_info.dofs.stall_force[I_d] = dofs_stall_force[i_d]
+        dyn_info.dofs.motor_damping[I_d] = dofs_motor_damping[i_d]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.ctrl_mode))):
