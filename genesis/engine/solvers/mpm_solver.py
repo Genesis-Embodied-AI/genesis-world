@@ -1143,6 +1143,8 @@ def kernel_transfer_particles_to_grid(
             qd.loop_config(block_dim=P2G_BLOCK_DIM)
             for i_t_, tid in qd.ndrange(mpm_state.shared_p2g.n_active[0], P2G_BLOCK_DIM):
                 sh_mass = qd.simt.block.SharedArray((216,), gs.qd_float)
+                # FIXME: quadrants#1296 - atomic_add on vector SharedArray uses wrong offsets, requiring scalar (216, 3)
+                # storage and component-wise loops instead of SharedArray((216,), qd.types.vector(3, gs.qd_float)).
                 sh_mom = qd.simt.block.SharedArray((216, 3), gs.qd_float)
                 for i_chunk_ in qd.static(range(2)):
                     i_c_ = i_chunk_ * P2G_BLOCK_DIM + tid
