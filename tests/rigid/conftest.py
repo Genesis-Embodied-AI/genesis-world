@@ -1228,20 +1228,19 @@ def compound_joint():
 def slide_and_ball_joints():
     """Generate an MJCF model of two pendulums moving through a slide and a ball joint each, in either order.
 
-    Every joint carries a spring.
+    Every joint carries a spring. The rest position of the spring of a slide joint differs from the neutral position of
+    the joint, stated by the first model and left to its default of 0 by the second.
     """
     mjcf = ET.Element("mujoco", model="slide_and_ball_joints")
     worldbody = ET.SubElement(mjcf, "worldbody")
-    for name, pos, joints_type in (
-        ("slide_ball", "0 0 1", ("slide", "ball")),
-        ("ball_slide", "1 0 1", ("ball", "slide")),
+    for name, pos, joints_type, slide_attrs in (
+        ("slide_ball", "0 0 1", ("slide", "ball"), {"ref": "0.1", "springref": "0.3"}),
+        ("ball_slide", "1 0 1", ("ball", "slide"), {"ref": "0.1"}),
     ):
         body = ET.SubElement(worldbody, "body", name=name, pos=pos)
         for joint_type in joints_type:
-            stiffness = {"slide": "30", "ball": "1"}[joint_type]
-            ET.SubElement(
-                body, "joint", name=f"{name}_{joint_type}", type=joint_type, axis="0.3 -0.2 1", stiffness=stiffness
-            )
+            attrs = {"slide": {"stiffness": "30", **slide_attrs}, "ball": {"stiffness": "1"}}[joint_type]
+            ET.SubElement(body, "joint", name=f"{name}_{joint_type}", type=joint_type, axis="0.3 -0.2 1", **attrs)
         ET.SubElement(
             body, "geom", type="capsule", size="0.02", fromto="0 0 0 0.1 0.05 -0.3", contype="0", conaffinity="0"
         )

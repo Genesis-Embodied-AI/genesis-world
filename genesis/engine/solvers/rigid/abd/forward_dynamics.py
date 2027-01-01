@@ -2661,8 +2661,7 @@ def func_torque_and_passive_force(
             I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
             joint_type = dyn_info.joints.type[I_j]
             if joint_type == gs.JOINT_TYPE.REVOLUTE or joint_type == gs.JOINT_TYPE.PRISMATIC:
-                # dofs.pos = qpos - qpos0 pulls the joint toward qpos0, where qpos would pull it toward 0
-                qf = qf - dyn_state.dofs.pos[i_d, i_b] * dyn_info.dofs.stiffness[I_d]
+                qf = qf - dyn_info.dofs.stiffness[I_d] * (dyn_state.dofs.pos[i_d, i_b] - dyn_info.dofs.springref[I_d])
             dyn_state.dofs.qf_passive[i_d, i_b] = qf
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
