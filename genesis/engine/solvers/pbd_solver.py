@@ -39,6 +39,7 @@ from genesis.utils.misc import qd_to_torch
 
 from .base_solver import SimulatorInfo, SimulatorState, Solver, func_get_time
 from .particle_solver import ParticlesInfo, ParticlesState, ParticleScopedRenderContext, ParticleSolver
+from .rigid.abd.forward_dynamics import func_vel_at_point
 from .rigid.data import LinksState
 
 if TYPE_CHECKING:
@@ -1190,9 +1191,7 @@ def kernel_animate_particles_by_link(pbd_state: PBDState, links_state: LinksStat
                 links_state.pos[i_l, i_b],
                 links_state.quat[i_l, i_b],
             )
-            link_com_in_world = links_state.root_COM[i_l, i_b] + links_state.inertial_pos[i_l, i_b]
-            world_arm = target_world_pos - link_com_in_world
-            target_world_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(world_arm)
+            target_world_vel = func_vel_at_point(i_l, i_b, target_world_pos, links_state)
 
             pos_correction = target_world_pos - pbd_state.particles.pos[i_p, i_b]
             corrective_vel = pos_correction * pbd_info.animate_inv_dt[None]

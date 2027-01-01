@@ -1300,72 +1300,60 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 self.rigid_solver.collider.sdf.sdf_info,
             )
 
-    def couple_mpm(self, i_substep: int) -> None:
-        """Advance the material point method (MPM) grid and couple MPM particles with the other active solvers."""
-        kernel_mpm_grid_update(
-            i_substep,
-            self.sim.sim_state,
-            self.mpm_solver.mpm_state,
-            self.sph_solver.sph_state,
-            self.pbd_solver.pbd_state,
-            self.rigid_solver.dyn_state.geoms,
-            self.rigid_solver.dyn_state.links,
-            self.sim.sim_info,
-            self.mpm_solver.mpm_info,
-            self.sph_solver.sph_info,
-            self.pbd_solver.pbd_info,
-            self.rigid_solver.dyn_info.geoms,
-            self.rigid_solver.rigid_info,
-            self.rigid_solver.collider.sdf.sdf_info,
-            self.legacy_coupler_info,
-            self.mpm_solver.mpm_config,
-            self.legacy_coupler_config,
-            self.mpm_solver.force_fields,
-            is_backward=False,
-        )
-
-    def couple_rigid_pbd(self, i_substep: int) -> None:
-        """Resolve collisions between position-based dynamics (PBD) particles and rigid geometries."""
-        kernel_pbd_rigid_collide(
-            self.pbd_solver.pbd_state,
-            self.rigid_solver.dyn_state.geoms,
-            self.rigid_solver.dyn_state.links,
-            self.pbd_solver.pbd_info,
-            self.rigid_solver.dyn_info.geoms,
-            self.rigid_solver.rigid_info,
-            self.rigid_solver.collider.sdf.sdf_info,
-        )
-
-    def couple_fem(self, i_substep: int) -> None:
-        """Apply surface coupling forces between finite element method (FEM) entities and the other active solvers."""
-        kernel_fem_surface_force(
-            self.fem_solver.fem_state,
-            self.mpm_solver.mpm_state,
-            self.sph_solver.sph_state,
-            self.rigid_solver.dyn_state.geoms,
-            self.rigid_solver.dyn_state.links,
-            self.sph_boundaries,
-            self.fem_solver.fem_info,
-            self.mpm_solver.mpm_info,
-            self.sph_solver.sph_info,
-            self.rigid_solver.dyn_info.geoms,
-            self.rigid_solver.rigid_info,
-            self.rigid_solver.collider.sdf.sdf_info,
-            self.legacy_coupler_info,
-            self.legacy_coupler_config,
-        )
-
     def couple(self, i_substep: int) -> None:
         # MPM <-> all others
         if self.mpm_solver.is_active:
-            self.couple_mpm(i_substep)
+            kernel_mpm_grid_update(
+                i_substep,
+                self.sim.sim_state,
+                self.mpm_solver.mpm_state,
+                self.sph_solver.sph_state,
+                self.pbd_solver.pbd_state,
+                self.rigid_solver.dyn_state.geoms,
+                self.rigid_solver.dyn_state.links,
+                self.sim.sim_info,
+                self.mpm_solver.mpm_info,
+                self.sph_solver.sph_info,
+                self.pbd_solver.pbd_info,
+                self.rigid_solver.dyn_info.geoms,
+                self.rigid_solver.rigid_info,
+                self.rigid_solver.collider.sdf.sdf_info,
+                self.legacy_coupler_info,
+                self.mpm_solver.mpm_config,
+                self.legacy_coupler_config,
+                self.mpm_solver.force_fields,
+                is_backward=False,
+            )
 
         # PBD <-> Rigid
         if self.legacy_coupler_config.has_rigid_pbd:
-            self.couple_rigid_pbd(i_substep)
+            kernel_pbd_rigid_collide(
+                self.pbd_solver.pbd_state,
+                self.rigid_solver.dyn_state.geoms,
+                self.rigid_solver.dyn_state.links,
+                self.pbd_solver.pbd_info,
+                self.rigid_solver.dyn_info.geoms,
+                self.rigid_solver.rigid_info,
+                self.rigid_solver.collider.sdf.sdf_info,
+            )
 
         if self.fem_solver.is_active:
-            self.couple_fem(i_substep)
+            kernel_fem_surface_force(
+                self.fem_solver.fem_state,
+                self.mpm_solver.mpm_state,
+                self.sph_solver.sph_state,
+                self.rigid_solver.dyn_state.geoms,
+                self.rigid_solver.dyn_state.links,
+                self.sph_boundaries,
+                self.fem_solver.fem_info,
+                self.mpm_solver.mpm_info,
+                self.sph_solver.sph_info,
+                self.rigid_solver.dyn_info.geoms,
+                self.rigid_solver.rigid_info,
+                self.rigid_solver.collider.sdf.sdf_info,
+                self.legacy_coupler_info,
+                self.legacy_coupler_config,
+            )
 
     def postprocess(self, i_substep: int) -> None:
         # The rigid geoms push the MPM particles up to the end of the substep of the MPM solver, with CPIC
