@@ -940,7 +940,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
         if not self.is_active:
             return
         kernel_compute_pos(self.fem_state, self.fem_info, self._errno)
-        if not self._use_implicit_solver:
+        if not self._use_implicit_solver and self._handover_stage != FEM_STAGE.SUBSTEP_START:
             kernel_apply_hard_constraints(
                 self.fem_state, self._sim.rigid_solver.dyn_state.links, self.vertex_constraints, self._errno
             )

@@ -7,6 +7,12 @@ import genesis as gs
 from genesis.engine.couplers import Coupler
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
+from genesis.engine.solvers.rigid.constraint.island import func_group_rows_by_island_per_env
+from genesis.engine.solvers.rigid.constraint.solver import (
+    func_cholesky_solve_per_island,
+    func_hessian_and_cholesky_factor_direct,
+    func_update_constraint,
+)
 from genesis.options.options import Options
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.base_renderer import Renderer
@@ -103,6 +109,11 @@ def test_custom_coupler(n_envs, plugin_registries, tmp_path, show_viewer, tol):
     )
     scene.build(n_envs=n_envs)
     verts_pos_init = soft_box.get_verts_pos()
+    # A hard vertex constraint stays under the coupler's ownership on FEM_STAGE.SUBSTEP_START
+    soft_box.set_vertex_constraints(
+        verts_idx_local=[0],
+        target_poss=verts_pos_init[..., [0], :].clone(),
+    )
     slipping_verts_pos_init = slipping_box.get_verts_pos()
     pbd_pos_init = pbd_particle.get_particles_pos()
     pbd_particle.fix_particles()
@@ -279,6 +290,98 @@ def test_custom_coupler_constraint_solve(
     # The pose of a link lags the integration by one step in compatibility mode, unlike the configuration.
     fall = 0.5 * (9.81 - LIFT) * DT**2 * N_STEPS * (N_STEPS + 1)
     assert_allclose(box.get_qpos()[..., :3], (0.0, 0.0, 0.5 - fall), tol=tol)
+
+    # Verify extra_hessian and func_update_constraint hooks on Newton's direct island Cholesky path
+    if constraint_solver == gs.constraint_solver.Newton:
+        EXTRA_DIAG = 10.0
+
+        @qd.data_oriented
+        class DiagonalExtraHessian:
+            has_extra_hessian = True
+
+            def __init__(self, shift: float):
+                self.shift = shift
+
+            @qd.func
+            def func_add_island_hessian_per_island(
+                self,
+                i_b: int,
+                i_island: int,
+                island_state,
+                constraint_state,
+                rigid_config: qd.template(),
+            ):
+                start = island_state.dof_slices.start[i_island, i_b]
+                n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+                for i_slot in range(n_dofs):
+                    i_d = island_state.dofs_idx[start + i_slot, i_b]
+                    constraint_state.nt_H[i_b, i_d, i_d] = constraint_state.nt_H[i_b, i_d, i_d] + self.shift
+
+        @qd.kernel
+        def kernel_check_hooks(
+            rhs: qd.types.ndarray(),
+            out: qd.types.ndarray(),
+            cost: qd.types.ndarray(),
+            Ma: qd.types.ndarray(),
+            dyn_state,
+            island_state,
+            constraint_state,
+            rigid_info,
+            rigid_config: qd.template(),
+            extra_hessian: qd.template(),
+        ):
+            n_envs = cost.shape[0]
+            func_update_constraint(
+                constraint_state.qacc,
+                Ma,
+                cost,
+                dyn_state,
+                island_state,
+                constraint_state,
+                rigid_info,
+                rigid_config,
+                n_envs,
+            )
+            for i_b in range(n_envs):
+                func_group_rows_by_island_per_env(i_b, 0, island_state, constraint_state, rigid_info, rigid_config)
+                for i_island in range(island_state.n_islands[i_b]):
+                    constraint_state.island.is_improved[i_island, i_b] = True
+            func_hessian_and_cholesky_factor_direct(
+                island_state,
+                constraint_state,
+                rigid_info,
+                rigid_config,
+                compute_envelope=True,
+                extra_hessian=extra_hessian,
+            )
+            for i_b in range(n_envs):
+                for i_island in range(island_state.n_islands[i_b]):
+                    func_cholesky_solve_per_island(
+                        i_b, i_island, rhs, out, island_state, constraint_state, rigid_config
+                    )
+
+        rigid_solver = scene.rigid_solver
+        n_dofs = rigid_solver.n_dofs_
+        rhs = np.zeros((n_dofs, 2), dtype=gs.np_float)
+        rhs[box.dof_start + 2, :] = 1.0
+        out = np.zeros_like(rhs)
+        cost = np.zeros((2,), dtype=gs.np_float)
+        Ma = np.zeros_like(rhs)
+        kernel_check_hooks(
+            rhs,
+            out,
+            cost,
+            Ma,
+            rigid_solver.dyn_state,
+            rigid_solver.island_state,
+            rigid_solver.constraint_solver.constraint_state,
+            rigid_solver.rigid_info,
+            rigid_solver.rigid_config,
+            DiagonalExtraHessian(EXTRA_DIAG),
+        )
+        # Box z-DOF has zero contacts, so (M + EXTRA_DIAG * I)^{-1} e_z = 1 / (m_box + EXTRA_DIAG)
+        assert_allclose(out[box.dof_start + 2], 1.0 / (BOX_RHO * BOX_SIZE**3 + EXTRA_DIAG), tol=tol)
+        assert (cost >= 0.0).all()
 
 
 @pytest.mark.required
