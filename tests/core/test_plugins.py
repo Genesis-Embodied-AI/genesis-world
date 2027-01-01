@@ -6,7 +6,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
-from genesis.engine.render_context import DynamicMesh, ScopedRenderContext, select_view_shapes
+from genesis.engine.render_context import DynamicMesh, Lines, Points, ScopedRenderContext, select_view_shapes
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.engine.solvers.rigid.constraint.island import func_group_rows_by_island_per_env
@@ -286,6 +286,11 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
                 self.replacements.pop(i_b, None)
 
     scene = gs.Scene(
+        fem_options=gs.options.FEMOptions(
+            vis=gs.options.FEMVisOptions(
+                constraints=True,
+            ),
+        ),
         coupler_options=RetopoOptions(),
         show_viewer=show_viewer,
     )
@@ -306,19 +311,32 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
     coupler, fem_solver = scene.sim.coupler, scene.sim.fem_solver
     assert isinstance(coupler.render_context, RetopoScopedRenderContext)
 
+    # Pin one vertex with an offset target so both point and line constraint markers are drawn, and keep it across reset
+    target_pos = cloth.get_verts_pos()[:, [0], :] + torch.tensor([0.0, 0.0, 0.1], dtype=gs.tc_float, device=gs.device)
+    cloth.set_vertex_constraints(verts_idx_local=[0], target_poss=target_pos)
+    scene.reset(scene.get_state())
+
     def render_masks():
         _, _, segmentation, _ = camera.render(rgb=False, segmentation=True)
         return segmentation > 0
 
+    def get_constraint_markers_active():
+        markers = scene.sim.render_context.get_markers()
+        points_marker = next(shape for shape in markers if isinstance(shape, Points))
+        lines_marker = next(shape for shape in markers if isinstance(shape, Lines))
+        return points_marker.is_active.any(dim=1).tolist(), lines_marker.is_active.any(dim=1).tolist()
+
     masks_init = render_masks()
     assert masks_init[0].any()
     assert (masks_init == masks_init[0]).all()
+    assert get_constraint_markers_active() == ([True, True, True], [True, True, True])
 
-    # The FEM solver draws the cloth in the first environment alone
+    # The FEM solver draws the cloth and its constraint markers in the first environment alone
     fem_solver.render_context.set_entity_envs_active(cloth, torch.tensor([True, False, False], device=gs.device))
     masks = render_masks()
     assert (masks[0] == masks_init[0]).all()
     assert not masks[1:].any()
+    assert get_constraint_markers_active() == ([True, False, False], [True, False, False])
 
     # The coupler draws a square facing the camera in the other environments, of other vertices and triangles, larger
     # than the cloth
@@ -351,15 +369,23 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
     for i_b in (1, 2):
         assert masks_stepped[i_b].nonzero()[1].mean() > masks_replaced[i_b].nonzero()[1].mean() + 1.0
 
-    # A reset shows the cloth again in the environments it reaches alone
+    # A reset shows the cloth and its constraint markers again in the environments it reaches alone
     scene.reset(envs_idx=[1])
     masks = render_masks()
     assert (masks[:2] == masks_init[0]).all()
     assert (masks[2] == masks_stepped[2]).all()
+    assert get_constraint_markers_active() == ([True, True, False], [True, True, False])
 
     scene.reset()
     masks = render_masks()
     assert (masks == masks_init[0]).all()
+    assert get_constraint_markers_active() == ([True, True, True], [True, True, True])
+
+    # Hiding every environment empties the constraint markers, and passing None restores them without a reset
+    fem_solver.render_context.set_entity_envs_active(cloth, torch.tensor([False, False, False], device=gs.device))
+    assert get_constraint_markers_active() == ([False, False, False], [False, False, False])
+    fem_solver.render_context.set_entity_envs_active(cloth, None)
+    assert get_constraint_markers_active() == ([True, True, True], [True, True, True])
 
 
 @pytest.mark.required

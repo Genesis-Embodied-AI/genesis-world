@@ -1331,8 +1331,9 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         self._shapes = tuple(shapes)
         # The points at the constrained vertices and the lines to their targets, made as they are first drawn
         self._constraints_markers: tuple[Points, Lines] | None = None
-        # The changes of the solver since the markers were last drawn
+        # The changes of the solver since the markers were last drawn, and whether entity visibility changed since
         self._constraints_tracker = solver.changelog.track()
+        self._is_constraints_visibility_dirty = False
 
     def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
         return select_view_shapes(self._shapes, view)
@@ -1341,9 +1342,10 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         """Show the meshes of an entity in some environments alone, or in all of them again.
 
         A coupler simulating an entity in some environments in data of its own, such as a topology it changed there,
-        hides the meshes of the entity in these environments and draws the entity there itself, from its own scoped
-        context. The meshes are those of its visual geoms and the surface of its tetrahedra, which keep drawing the
-        other environments. A reset of the scene shows them again in the environments it reaches (see 'reset').
+        hides the meshes and constraint markers of the entity in these environments and draws the entity there itself,
+        from its own scoped context. The meshes are those of its visual geoms and the surface of its tetrahedra, which
+        keep drawing the other environments. A reset of the scene shows them again in the environments it reaches (see
+        'reset').
 
         Parameters
         ----------
@@ -1368,6 +1370,7 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         for i_s in shapes_idx:
             shapes[i_s] = shapes[i_s].fork(is_active=is_active)
         self._shapes = tuple(shapes)
+        self._is_constraints_visibility_dirty = True
         self._context.invalidate((self,))
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
@@ -1382,7 +1385,8 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                 is_active[envs_idx_sanitized] = True
                 if is_active.all():
                     self.set_entity_envs_active(entity, None)
-            # The meshes still hidden in other environments show again in those the reset reaches
+            # The meshes and constraint markers still hidden in other environments show again in those the reset reaches
+            self._is_constraints_visibility_dirty = True
             self._context.invalidate((self,))
 
     def update_markers(self, envs_idx: torch.Tensor) -> tuple[Shape, ...]:
@@ -1408,20 +1412,27 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                 ),
             )
         points_marker, lines_marker = self._constraints_markers
-        # The constraints are drawn anew once the solver changed, for every environment at once
-        if self._constraints_tracker.pull() is not None:
+        # The constraints are drawn anew once the solver or entity visibility changed, for every environment at once
+        if self._constraints_tracker.pull() is not None or self._is_constraints_visibility_dirty:
+            self._is_constraints_visibility_dirty = False
             constraint = solver.get_vertices_constraint()
-            verts_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
+            is_constrained = constraint.is_constrained
+            for entity, is_active in self._entities_is_active.items():
+                v_slice = slice(entity.v_start, entity.v_start + entity.n_vertices)
+                is_constrained[:, v_slice] = torch.logical_and(is_constrained[:, v_slice], is_active[:, None])
+            verts_idx = torch.nonzero(is_constrained.any(dim=0))[:, 0]
             points_marker = self.resize_marker(points_marker, len(verts_idx))
             lines_marker = self.resize_marker(lines_marker, len(verts_idx))
             self._constraints_markers = (points_marker, lines_marker)
             if len(verts_idx) > 0:
                 verts_pos = qd_to_torch(solver.fem_state.vertices.pos, None, verts_idx, transpose=True)
-                has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, verts_idx]
+                is_active_verts = is_constrained[:, verts_idx]
+                has_line = is_active_verts & ~constraint.is_link_target[:, verts_idx]
                 points_marker.pos[:] = verts_pos
-                points_marker.is_active[:] = constraint.is_constrained[:, verts_idx]
+                points_marker.is_active[:] = is_active_verts
                 lines_marker.start[:] = verts_pos
                 lines_marker.end[:] = torch.where(has_line[..., None], constraint.target_pos[:, verts_idx], verts_pos)
+                lines_marker.is_active[:] = has_line
         return self._constraints_markers
 
 
