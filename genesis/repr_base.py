@@ -12,12 +12,15 @@ def get_public_name(cls: type) -> str:
     """Return the path of a class under ``gs``, such as 'entities.Rigid', unique among the classes of Genesis.
 
     The path is the shortest alias of the class that ``gs`` exposes, so it follows the public API rather than the module
-    defining the class. A class that ``gs`` does not expose keeps the path of its module, without the 'genesis' prefix.
+    defining the class. A class that ``gs`` does not expose keeps the path of its module, without the 'genesis' prefix
+    for built-in classes and with its package prefix for external plugin classes.
     """
     class_name = cls.__qualname__
     if getattr(gs, class_name, None) is cls:
         return class_name
-    _module, *submodule = cls.__module__.split(".")
+    module, *submodule = cls.__module__.split(".")
+    if module != "genesis":
+        return f"{cls.__module__}.{class_name}"
     # Greedily strip redundant submodule segments (front first, then back)
     for strip_end in (False, True):
         while submodule:

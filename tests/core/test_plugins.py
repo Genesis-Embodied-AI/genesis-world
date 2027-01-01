@@ -7,6 +7,7 @@ import genesis as gs
 from genesis.engine.couplers import Coupler
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
+from genesis.options.options import Options
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.base_renderer import Renderer
 from genesis.vis.rasterizer import Rasterizer
@@ -16,7 +17,7 @@ from ..utils.assertions import assert_allclose
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol):
+def test_custom_coupler(n_envs, plugin_registries, tmp_path, show_viewer, tol):
     DT = 0.01
     N_STEPS = 10
     SPEED = 0.5
@@ -129,6 +130,29 @@ def test_custom_coupler(n_envs, plugin_registries, show_viewer, tol):
         scene.step()
     fall = 0.5 * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)
     assert_allclose(pbd_particle.get_particles_pos()[..., 2] - pbd_pos_attached[..., 2], -fall, tol=tol)
+
+    # A plugin options class sharing its short name with a built-in Genesis options class stays distinct on export/load
+    class PluginEntry(Options):
+        gain: float = 1.0
+
+    class IPCCouplerOptions(gs.options.BaseCouplerOptions):
+        entry: PluginEntry = PluginEntry()
+
+    class PluginIPCCoupler(ConveyorCoupler, Coupler[IPCCouplerOptions]):
+        pass
+
+    plugin_scene = gs.Scene(
+        coupler_options=IPCCouplerOptions(
+            entry=PluginEntry(
+                gain=2.5,
+            ),
+        ),
+        show_viewer=False,
+    )
+    plugin_scene.export(tmp_path / "plugin_ipc.gscene")
+    restored = gs.Scene.load(tmp_path / "plugin_ipc.gscene", show_viewer=False)
+    assert isinstance(restored.sim.coupler, PluginIPCCoupler)
+    assert_allclose(restored.options.coupler.entry.gain, 2.5, tol=tol)
 
 
 @pytest.mark.required

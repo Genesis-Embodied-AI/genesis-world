@@ -205,17 +205,25 @@ def _accepted_classes(expect) -> tuple:
     return (expect,)
 
 
+def _class_tag(cls: type) -> str:
+    """Return the identifier written to a file for a subclass, bare for built-in Genesis classes and qualified outside."""
+    if cls.__module__ == "genesis" or cls.__module__.startswith("genesis."):
+        return cls.__name__
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
 def _classes_by_name(expect) -> dict[str, type]:
-    """Collects every class a file may name where a declaration stands, keyed by class name.
+    """Collects every class a file may name where a declaration stands, keyed by its serialized tag.
 
     A declaration accepting 'Morph' accepts every kind of morph, so 'Morph' and everything extending it may stand
-    there. A name read back is looked up here, so a file naming a class outside the declaration is rejected.
+    there. Built-in Genesis classes are keyed by their short name and external plugin classes by their qualified name,
+    so a plugin subclass sharing a short name with a built-in class stays distinct.
     """
     by_name = {}
     classes = [_unwrap_annotation(arg) for arg in _accepted_classes(expect)]
     while classes:
         cls = classes.pop()
-        by_name[cls.__name__] = cls
+        by_name[_class_tag(cls)] = cls
         classes.extend(cls.__subclasses__())
     return by_name
 
@@ -465,7 +473,7 @@ def _export_value(value, expect, exported: "Exported"):
         # A class saying how it travels may stand where its base is declared, so the file names which one it is.
         if held is None or codec[1] is None or _accepted_classes(expect) == (type(value),):
             return held
-        return {"@class": type(value).__name__, "raw": held}
+        return {"@class": _class_tag(type(value)), "raw": held}
     if _has_declared_fields(expect):
         exported.classes.add(type(value))
         given = value._asdict() if _is_namedtuple(type(value)) else vars(value)
@@ -481,7 +489,7 @@ def _export_value(value, expect, exported: "Exported"):
             # An option object carries the names of the fields the user gave, since rebuilding one needs them. They
             # are sorted, so exporting the same scene twice gives the same file.
             values = {"values": values, "given": sorted(value.model_fields_set & values.keys())}
-        return values if _accepted_classes(expect) == (type(value),) else {"@": type(value).__name__, **values}
+        return values if _accepted_classes(expect) == (type(value),) else {"@": _class_tag(type(value)), **values}
     # A union mixing an option with a sequence of them, such as one morph or several, exports as the argument it holds
     deduced = _deduce_union(expect, value)
     if deduced is not expect:
@@ -521,7 +529,7 @@ def _export_any(value, exported: "Exported"):
     codec = _class_codec(type(value))
     if codec is not None:
         held = codec[0](value, _exporting_into(exported))
-        return held if codec[1] is None else {"@class": type(value).__name__, "raw": held}
+        return held if codec[1] is None else {"@class": _class_tag(type(value)), "raw": held}
     gs.raise_exception(f"A Genesis file cannot hold {type(value).__name__} where 'Any' was declared.")
 
 
@@ -538,7 +546,7 @@ def _load_any(raw, loaded: list[np.ndarray]):
         while classes:
             cls = classes.pop()
             classes.extend(cls.__subclasses__())
-            if cls.__name__ == raw["@class"]:
+            if _class_tag(cls) == raw["@class"]:
                 return _class_codec(cls)[1](raw["raw"], _loading_from(loaded))
         gs.raise_exception(f"A Genesis file holds a '{raw['@class']}', which no class says how it is loaded.")
     gs.raise_exception(f"A Genesis file holds a value this version cannot load where 'Any' stands: {sorted(raw)}.")
