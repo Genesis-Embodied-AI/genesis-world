@@ -8,10 +8,9 @@ from genesis.constants import STRUCTURE
 from genesis.typing import PositiveFloat
 
 from ..base import SamplerType
-from .base import Base
+from .base import MPM_MODEL, Base, func_diagonal_matrix
 
 
-@qd.data_oriented
 class Sand(Base):
     """
     The sand material class for MPM.
@@ -33,8 +32,14 @@ class Sand(Base):
     structure: ClassVar[STRUCTURE] = STRUCTURE.AMORPHOUS
     _default_Jp: ClassVar[float] = 0.0
 
+    # The Drucker-Prager criterion divides by the shear modulus
+    mu: PositiveFloat | None = None
     sampler: SamplerType = "random"
     friction_angle: PositiveFloat = 45.0
+
+    @property
+    def model_id(self) -> MPM_MODEL:
+        return MPM_MODEL.SAND
 
     @property
     def alpha(self) -> float:
@@ -42,42 +47,35 @@ class Sand(Base):
         sin_phi = math.sin(math.radians(self.friction_angle))
         return math.sqrt(2 / 3) * 2 * sin_phi / (3 - sin_phi)
 
-    @qd.func
-    def _func_sand_projection(self, S, Jp, eps):
-        S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
-        epsilon = qd.Vector.zero(gs.qd_float, 3)
-        for i in qd.static(range(3)):
-            epsilon[i] = qd.log(max(abs(S[i, i]), 1e-4))
-            S_proj[i, i] = 1
-        tr = epsilon.sum() + Jp
-        epsilon_hat = epsilon - tr / 3
-        epsilon_hat_norm = epsilon_hat.norm(eps)
 
-        Jp_proj = gs.qd_float(0.0)
-        if tr >= 0.0:
-            Jp_proj = tr
-        else:
-            Jp_proj = 0.0
-            delta_gamma = epsilon_hat_norm + (3 * self.lam + 2 * self.mu) / (2 * self.mu) * tr * self.alpha
-            for i in qd.static(range(3)):
-                S_proj[i, i] = qd.exp(epsilon[i] - max(0, delta_gamma) / epsilon_hat_norm * epsilon_hat[i])
+@qd.func
+def func_sand_projection(sigma: qd.types.vector(3), Jp: float, mu: float, lam: float, alpha: float, eps: float):
+    """
+    Return the singular values projected back onto the Drucker-Prager yield surface, and the new volume correction.
 
-        return S_proj, Jp_proj
+    The volume correction `Jp` is the logarithmic volume change that the sand has taken under tension, added to the
+    trace of its log strain. It holds the trace under tension and resets to zero under compression.
+    """
+    epsilon = qd.log(qd.max(qd.abs(sigma), 1e-4))
+    tr = epsilon.sum() + Jp
+    epsilon_hat = epsilon - tr / 3.0
+    epsilon_hat_norm = epsilon_hat.norm(eps)
+    sigma_proj = qd.Vector([1.0, 1.0, 1.0], dt=gs.qd_float)
+    Jp_proj = tr
+    if tr < 0.0:
+        Jp_proj = 0.0
+        delta_gamma = epsilon_hat_norm + (3.0 * lam + 2.0 * mu) / (2.0 * mu) * tr * alpha
+        sigma_proj = qd.exp(epsilon - qd.max(delta_gamma, 0.0) / epsilon_hat_norm * epsilon_hat)
+    return sigma_proj, Jp_proj
 
-    @qd.func
-    def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        S_proj, Jp_proj = self._func_sand_projection(S, Jp, eps)
-        F_proj = U @ S_proj @ V.transpose()
-        return F_proj, S_proj, Jp_proj
 
-    @qd.func
-    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        log_S_sum = gs.qd_float(0.0)
-        piola_principal = qd.Matrix.zero(gs.qd_float, 3, 3)
-        for i in qd.static(range(3)):
-            log_S_sum += qd.log(S[i, i])
-            piola_principal[i, i] = 2.0 * self.mu * qd.log(S[i, i]) * (1 / S[i, i])
-        for i in qd.static(range(3)):
-            piola_principal[i, i] += self.lam * log_S_sum * (1 / S[i, i])
-        stress = U @ piola_principal @ V.transpose() @ F_new.transpose()
-        return stress
+@qd.func
+def func_sand_stress(mu: float, lam: float, U: qd.types.matrix(3, 3), sigma: qd.types.vector(3)):
+    """
+    Return the Kirchhoff stress of the Hencky model of the sand.
+
+    `U` and `sigma` are the left singular vectors and the singular values of the deformation gradient, which are the
+    principal directions of the stress and the exponentials of the principal log strains.
+    """
+    epsilon = qd.log(sigma)
+    return U @ func_diagonal_matrix(2.0 * mu * epsilon + lam * epsilon.sum()) @ U.transpose()

@@ -232,87 +232,184 @@ def test_elasto_plastic_uniaxial_yield_stress(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("variant", ["svd", "no_svd"])
-def test_perf_dispatch(variant, show_viewer):
-    if variant == "svd":
-        elastic_model = "corotation"
-        liquid_viscous = True
-    else:
-        elastic_model = "neohooken"
-        liquid_viscous = False
+def test_material_dispatch(variant, show_viewer):
+    GRAVITY = 9.81
+    N_STEPS = 80
+    N_STEPS_END = 15
+
+    elastic_model = "corotation" if variant == "svd" else "neohooken"
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=2e-3,
             substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
         ),
         mpm_options=gs.options.MPMOptions(
             grid_density=64,
-            lower_bound=(-0.4, -0.4, -0.05),
-            upper_bound=(0.4, 0.4, 0.5),
+            lower_bound=(-0.6, -0.55, -0.05),
+            upper_bound=(1.0, 0.55, 0.3),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.2, -1.6, 1.0),
+            camera_lookat=(0.2, 0.0, 0.0),
         ),
         show_viewer=show_viewer,
     )
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    elastic = scene.add_entity(
+    # The blocks have the same size and hit the ground at the same speed, clear of each other and of the walls, so that
+    # their materials alone make them behave differently
+    impacts = {}
+    impacts["elastic"] = scene.add_entity(
         morph=gs.morphs.Box(
+            pos=(-0.5, 0.35, 0.045),
             size=(0.08, 0.08, 0.08),
-            pos=(-0.1, 0.0, 0.2),
         ),
         material=gs.materials.MPM.Elastic(
-            E=3e5,
-            nu=0.2,
-            rho=200.0,
+            sampler="regular",
             model=elastic_model,
         ),
     )
-    elastic_twin = scene.add_entity(
+    impacts["liquid"] = scene.add_entity(
         morph=gs.morphs.Box(
+            pos=(0.4, 0.0, 0.045),
             size=(0.08, 0.08, 0.08),
-            pos=(-0.1, 0.2, 0.2),
-        ),
-        material=gs.materials.MPM.Elastic(
-            E=3e5,
-            nu=0.2,
-            rho=200.0,
-            model=elastic_model,
-        ),
-    )
-    liquid = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.08, 0.08, 0.08),
-            pos=(0.15, 0.0, 0.2),
         ),
         material=gs.materials.MPM.Liquid(
-            viscous=liquid_viscous,
+            sampler="regular",
         ),
     )
+    # In free fall during the whole test
+    elastic_twin = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.5, -0.35, 0.2),
+            size=(0.08, 0.08, 0.08),
+        ),
+        material=gs.materials.MPM.Elastic(
+            sampler="regular",
+            model=elastic_model,
+        ),
+    )
+    # The sand, the elasto-plastic blocks, the snow and the viscous liquid read the singular value decomposition
+    if variant == "svd":
+        impacts["viscous_liquid"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(-0.25, -0.35, 0.045),
+                size=(0.08, 0.08, 0.08),
+            ),
+            material=gs.materials.MPM.Liquid(
+                sampler="regular",
+                viscous=True,
+            ),
+        )
+        impacts["von_mises"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(-0.5, 0.12, 0.045),
+                size=(0.08, 0.08, 0.08),
+            ),
+            material=gs.materials.MPM.ElastoPlastic(
+                sampler="regular",
+            ),
+        )
+        # A low compression bound makes the yield clamp flatten the block for good
+        impacts["yield_clamp"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(-0.25, 0.12, 0.045),
+                size=(0.08, 0.08, 0.08),
+            ),
+            material=gs.materials.MPM.ElastoPlastic(
+                sampler="regular",
+                yield_lower=5e-3,
+                use_von_mises=False,
+            ),
+        )
+        # The snow differs from an elasto-plastic block of the same yield bounds by its hardening under compression
+        impacts["snow"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(-0.5, -0.12, 0.045),
+                size=(0.08, 0.08, 0.08),
+            ),
+            material=gs.materials.MPM.Snow(
+                sampler="regular",
+            ),
+        )
+        impacts["unhardened"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(-0.25, -0.12, 0.045),
+                size=(0.08, 0.08, 0.08),
+            ),
+            material=gs.materials.MPM.ElastoPlastic(
+                sampler="regular",
+                use_von_mises=False,
+            ),
+        )
+        impacts["sand"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(-0.25, 0.35, 0.045),
+                size=(0.08, 0.08, 0.08),
+            ),
+            material=gs.materials.MPM.Sand(
+                sampler="regular",
+            ),
+        )
     scene.build(n_envs=2)
 
     # Aggregate SVD flag must match the variant for the dispatch path under test to actually run.
     assert scene.mpm_solver.mpm_config.is_svd_needed == (variant == "svd")
     # Materials of the same class and options are one material, which dispatches to one branch of the kernels
-    assert elastic_twin.material == elastic.material != liquid.material
-    assert len({elastic.material, elastic_twin.material, liquid.material}) == 2
+    assert elastic_twin.material == impacts["elastic"].material != impacts["liquid"].material
+    assert len({elastic_twin.material, impacts["elastic"].material, impacts["liquid"].material}) == 2
 
-    init_elastic_pos = elastic.get_particles_pos()
-    init_liquid_pos = liquid.get_particles_pos()
-
-    for _ in range(100):
+    twin_init_pos = elastic_twin.get_particles_pos()
+    init_heights = {}
+    for name, entity in impacts.items():
+        entity.set_velocity((0.0, 0.0, -2.0))
+        z = entity.get_particles_pos()[..., 2]
+        init_heights[name] = z.amax(dim=-1) - z.amin(dim=-1)
+    # The blocks vibrate after the impact, so their height and speed are recorded over the last steps
+    flattening, speeds = ({name: [] for name in impacts} for _ in range(2))
+    for i_step in range(N_STEPS):
         scene.step()
+        for name, entity in impacts.items():
+            pos = entity.get_particles_pos()
+            # No ground penetration, the plane being at z=0
+            assert (pos[..., 2] > -1e-4).all()
+            if i_step >= N_STEPS - N_STEPS_END:
+                height = pos[..., 2].amax(dim=-1) - pos[..., 2].amin(dim=-1)
+                flattening[name].append(1.0 - height / init_heights[name])
+                speeds[name].append(entity.get_particles_vel().norm(dim=-1).amax(dim=-1))
+    flattening = {name: torch.stack(values) for name, values in flattening.items()}
+    max_speeds = {name: torch.stack(values).amax(dim=0) for name, values in speeds.items()}
+    spreads = {}
+    for name, entity in impacts.items():
+        pos = entity.get_particles_pos()
+        spreads[name] = (pos - pos.mean(dim=-2, keepdim=True))[..., :2].norm(dim=-1).mean(dim=-1)
 
-    final_elastic_pos = elastic.get_particles_pos()
-    final_liquid_pos = liquid.get_particles_pos()
+    # Free fall under the semi-implicit integration of each substep
+    n_substeps = N_STEPS * scene.sim.substeps
+    fall = 0.5 * GRAVITY * scene.sim.substep_dt**2 * n_substeps * (n_substeps + 1)
+    assert_allclose(twin_init_pos - elastic_twin.get_particles_pos(), (0.0, 0.0, fall), tol=2e-6)
 
-    # Gravity acted: particles moved down on average.
-    assert init_elastic_pos[..., 2].mean() - final_elastic_pos[..., 2].mean() > 0.05
-    assert init_liquid_pos[..., 2].mean() - final_liquid_pos[..., 2].mean() > 0.05
-
-    # No ground penetration (plane is at z=0). Non-viscous liquid spreads thin enough that a sub-grid-cell penetration
-    # is normal for the MPM coupling, so allow up to 2mm.
-    assert final_elastic_pos[..., 2].min() > -1e-3
-    assert final_liquid_pos[..., 2].min() > -2e-3
+    # The elastic block recovers its height after the impact, and the inviscid liquid spreads over the ground
+    assert (flattening["elastic"].abs() < 2e-2).all()
+    assert (flattening["liquid"] > 5e-1).all()
+    assert (spreads["liquid"] > 1e-1).all()
+    if variant == "svd":
+        # The plastic blocks stay flattened
+        assert ((5e-2 < flattening["von_mises"]) & (flattening["von_mises"] < 2e-1)).all()
+        assert ((1e-1 < flattening["yield_clamp"]) & (flattening["yield_clamp"] < 5e-1)).all()
+        # The sand collapses, and its friction slows its spreading compared to the liquid
+        assert (flattening["sand"] > 5e-1).all()
+        assert ((5e-2 < spreads["sand"]) & (1.5 * spreads["sand"] < spreads["liquid"])).all()
+        # The snow comes to rest before the elastic block, and flattens less than the block without hardening
+        assert (max_speeds["snow"] < 1e-1).all()
+        assert (max_speeds["elastic"] > 2e-1).all()
+        assert (flattening["unhardened"] - flattening["snow"] > 1e-2).all()
+        # The viscous liquid resists the shear that spreads the inviscid one
+        assert ((1e-1 < flattening["viscous_liquid"]) & (flattening["viscous_liquid"] < 5e-1)).all()
+        assert (spreads["liquid"] > 2.0 * spreads["viscous_liquid"]).all()
 
 
 @pytest.mark.required
