@@ -632,6 +632,7 @@ class Data:
         for node in nodes:
             if node.member is not None:
                 structs[node.path] = object.__new__(node.member)
+        metal_bytes_left = 0
         for node in nodes:
             holder = structs[node.path[:-1]]
             if node.path in binds:
@@ -643,7 +644,9 @@ class Data:
                 node_sizes = {}
                 for depth in range(len(node.path) + 1):
                     node_sizes.update(sizes.get(node.path[:depth], {}))
-                value = _allocate(name, node, properties[node.path], node_sizes, values, requires_grad)
+                value, metal_bytes_left = _allocate(
+                    name, node, properties[node.path], node_sizes, values, requires_grad, metal_bytes_left
+                )
             object.__setattr__(holder, node.path[-1], value)
 
         # Quadrants assumes the arrays of a kernel argument distinct, so the structs and arrays bound may share none
@@ -758,9 +761,9 @@ def _selection_depth(scope, items, leaf) -> int | None:
     return max(depths, default=None)
 
 
-def _allocate(struct_name, leaf, properties, sizes, values, requires_grad):
+def _allocate(struct_name, leaf, properties, sizes, values, requires_grad, metal_bytes_left):
     if properties.get("unused"):
-        return None
+        return None, metal_bytes_left
     # The element type, its base resolved to the precision of the simulation and its element shape to the sizes
     dtype, element_shape = leaf.spec.dtype if isinstance(leaf.spec.dtype, tuple) else (leaf.spec.dtype, ())
     if isinstance(dtype, types.FunctionType):
@@ -772,14 +775,6 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad):
         dtype = qd.types.vector(*element_dims, dtype)
     elif len(element_dims) == 2:
         dtype = qd.types.matrix(*element_dims, dtype)
-    if leaf.is_constant:
-        value = values
-        for name in leaf.path:
-            value = value[name]
-        if isinstance(value, tuple):
-            value = qd.Vector(value, dt=dtype.dtype)
-        return V(dtype=dtype, shape=(), fill=value)
-
     dims, axes = [], []
     for dim in leaf.shape:
         # A size given as () drops its dimension
@@ -790,6 +785,36 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad):
         except TypeError as err:
             raise TypeError(f"{struct_name}.{'.'.join(leaf.path)}: {err}") from None
         axes.append(dim)
+
+    # A tensor holds at most 2^31 - 1 elements, and at most 2 GiB on Metal
+    # FIXME: quadrants#963 - Metal silently mis-addresses the tensors above 2 GiB instead of raising.
+    n_elements = math.prod([*dims, *[dim for dim in element_dims if isinstance(dim, int)]])
+    if gs.backend == gs.metal:
+        n_bytes = n_elements * np.dtype(to_numpy_type(base_dtype)).itemsize
+        is_addressable = n_bytes <= 2**31
+    else:
+        is_addressable = n_elements <= np.iinfo(np.int32).max
+    if not is_addressable:
+        gs.raise_exception(
+            f"{struct_name}.{'.'.join(leaf.path)} shape {tuple(dims)} is too large. {leaf.spec.oversize_hint}".rstrip()
+        )
+    needs_grad = leaf.spec.has_grad and requires_grad
+    if gs.backend == gs.metal and not (gs.use_ndarray or leaf.spec.is_ndarray):
+        # FIXME: quadrants#1295 - Splitting Metal field groups costs an extra sync per group at build time.
+        # Reserve half the buffer for alignment padding. A field and its gradient need no padding between them.
+        payload = n_bytes * (2 if needs_grad else 1)
+        if payload > metal_bytes_left:
+            qd.sync()
+            metal_bytes_left = 2**31
+        metal_bytes_left -= payload
+    if leaf.is_constant:
+        value = values
+        for name in leaf.path:
+            value = value[name]
+        if isinstance(value, tuple):
+            value = qd.Vector(value, dt=dtype.dtype)
+        return V(dtype=dtype, shape=(), fill=value), metal_bytes_left
+
     layout, env_first = properties.get("layout"), properties.get("env_first")
     i_env = next((i for i, dim in enumerate(axes) if dim is ENVS or dim is WORKERS), None)
     # A CPU thread runs a contiguous range of environments, which the environment-first order keeps apart in memory
@@ -801,20 +826,9 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad):
         order = [i for i in range(len(axes)) if i != i_env]
         order = [i_env, *order] if env_first else [*order, i_env]
         layout = tuple(order) if order != list(range(len(axes))) else None
-    # A tensor holds at most 2^31 - 1 elements, and at most 2 GiB on Metal
-    # FIXME: quadrants#963 - Metal silently mis-addresses the tensors above 2 GiB instead of raising.
-    n_elements = math.prod([*dims, *[dim for dim in element_dims if isinstance(dim, int)]])
-    if gs.backend == gs.metal:
-        is_addressable = n_elements * np.dtype(to_numpy_type(base_dtype)).itemsize <= 2**31
-    else:
-        is_addressable = n_elements <= np.iinfo(np.int32).max
-    if not is_addressable:
-        gs.raise_exception(
-            f"{struct_name}.{'.'.join(leaf.path)} shape {tuple(dims)} is too large. {leaf.spec.oversize_hint}".rstrip()
-        )
     if leaf.spec.is_ndarray:
-        return qd.tensor(dtype, shape=tuple(dims), backend=qd.Backend.NDARRAY)
-    return V(dtype=dtype, shape=tuple(dims), layout=layout, needs_grad=leaf.spec.has_grad and requires_grad)
+        return qd.tensor(dtype, shape=tuple(dims), backend=qd.Backend.NDARRAY), metal_bytes_left
+    return V(dtype=dtype, shape=tuple(dims), layout=layout, needs_grad=needs_grad), metal_bytes_left
 
 
 class DataKind(IntEnum):
