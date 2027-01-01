@@ -1,5 +1,84 @@
 # Genesis Release Note
 
+## 1.8.0
+
+This release opens up Genesis to third-party solvers, couplers, renderers, and viewer plugins. SPH liquid simulation and surface reconstruction have been overhauled for contained pours, detached droplets, and smooth GPU-accelerated rendering, while long articulated chains, cable manipulation, legged robots, and differentiable rigid rollouts are substantially faster on CPU and GPU. Built-in assets are now downloaded on demand from Hugging Face with explicit user consent.
+
+### Breaking / Changing
+
+* [FEATURE] Support batched lights in physical units, replacing per-camera and 'VisOptions' lights with 'scene.add_light'. (@Milotrince) (#4193)
+* [BUG FIX] Fix joints accelerating too slowly at their actuator force limit. (@duburcqa) (#4231)
+* [BUG FIX] Fix ball joints sharing a link with other joints, and their springs and position control. (@duburcqa) (#4224, #4229)
+* [BUG FIX] Fix SPH liquids leaking and floating bodies turning unstable during pours, and default SPH sampling to 'regular-min-volume'. (@duburcqa) (#4174, #4225)
+* [BUG FIX] Fix MPM elasto-plastic materials yielding above their declared 'von_mises_yield_stress'. (@duburcqa) (#4261)
+* [MISC] Return per-environment images from batched rasterizer cameras instead of a single side-by-side image. (@duburcqa) (#4262)
+* [MISC] Distribute built-in assets on demand from Hugging Face with explicit user consent instead of bundling them in the package. (@duburcqa) (#4213)
+
+### New Features
+
+* Support custom solvers, couplers, renderers, and viewer plugins. (@duburcqa) (#4262)
+* Support setting friction per material pair via 'Scene.set_material_pair' and assigning materials per link or collision geom. (@duburcqa) (#4263)
+* Add 'surface_nets' liquid surface reconstruction with detached droplets (default for SPH). (@duburcqa) (#4216)
+* Support tracking individual particles across environments via 'Scene.draw_debug_particles'. (@duburcqa) (#4216)
+* Support moving, recoloring, dimming, and attaching lights to robot links at runtime. (@Milotrince) (#4218)
+* Support soft area-light shadows, per-environment tiled shadows, and unbounded shadow distance in the rasterizer. (@Milotrince) (#4244)
+
+### Bug Fixes
+
+* Fix edge-contact jitter, resting contact instability, and GPU nondeterminism in non-convex mesh collision. (@duburcqa) (#4158, #4275)
+* Fix false contacts between curved non-convex meshes with fine features under automatic SDF resolution. (@duburcqa) (#4230)
+* Fix tilted contact normals on flat triangulated mesh surfaces in rigid collision. (@duburcqa) (#4171)
+* Fix unstable contacts on folded meshes produced during collision mesh wrapping and fusion. (@duburcqa) (#4181)
+* Fix invalid convex hulls and crashing on nearly coplanar or needle-like meshes during convexification and mesh fusion. (@Milotrince) (#4206)
+* Fix rigid bodies falling through planes beyond their drawn size, misoriented X/Y USD planes, and tilted planes in motion planning. (@duburcqa) (#4221)
+* Fix rigid contact responses differing across environments due to inconsistent residual reduction order on CPU. (@duburcqa) (#4195)
+* Fix rigid constraint line search silently accepting non-finite trial steps instead of reporting numerical failure. (@duburcqa) (#4276)
+* Fix no-slip friction solver taking an extra iteration after meeting its convergence tolerance. (@duburcqa) (#4277)
+* Fix instability of long articulated chains in fp32. (@duburcqa) (#4239)
+* Fix small rigid bodies ignoring weak external torques and losing small wrench contributions under cancellation. (@duburcqa) (#4170)
+* Fix geared MJCF joint actuators producing residual torque at their target position. (@badger751) (#4267)
+* Fix spurious detours and held-object collision detection in batched motion planning. (@duburcqa) (#4274)
+* Fix small rigid bodies falling through fine convex meshes in differentiable scenes in fp32. (@pschoc) (#4121)
+* Fix inaccurate contact gradients for cylinders and ellipsoids rolling or resting on a plane in differentiable rigid scenes. (@duburcqa) (#4250)
+* Fix differentiable rigid scenes silently returning wrong gradients for terrain and non-convex mesh contacts by raising an error. (@duburcqa) (#4249)
+* Fix missing or wrong gradients for energies, joint forces, link accelerations, joint anchors, and geom poses in differentiable rigid scenes. (@duburcqa) (#4248)
+* Fix gradients failing through indexed link, DOF, or environment state on Metal. (@duburcqa) (#4240)
+* Fix overwritten simulation arrays not being preserved before backpropagation when setters mutate state between steps. (@duburcqa) (#4177)
+* Fix incorrect simulation results and stalls when large fields share a buffer in large batches on Metal. (@duburcqa) (#4280)
+* Fix state resets and trajectory replay losing contact warm starts, delayed sensor readings, noise sequences, and pending forces. (@duburcqa) (#4169, #4204)
+* Fix partial scene resets failing on strided slices, indices, or masks and selecting wrong environments for NumPy masks. (@duburcqa) (#4205)
+* Fix trajectory recording failing on CUDA with zero-copy disabled and failing at scene build with SAP lagged friction. (@duburcqa) (#4211)
+* Fix meshes importing at the wrong scale when assets declare non-meter length units such as COLLADA '<unit>'. (@duburcqa) (#4243)
+* Fix URDF visual-geometry mismatch when sibling joints are reordered relative to '<link>' declaration order. (@duburcqa) (#4255)
+* Fix stack-overflow crashing when loading MJCF or URDF robots with deeply nested link chains on Windows. (@duburcqa) (#4253)
+* Fix SPH liquid boundary initialization failing or using the wrong plane pose with heterogeneous rigid entities. (@duburcqa) (#4202)
+* Fix cached particle samplers returning stale particle counts after small changes in mesh dimensions. (@duburcqa) (#4175)
+* Fix momentum non-conservation in MPM-to-liquid particle coupling and PBD liquids using density as particle mass. (@duburcqa) (#4172)
+* Fix 'PBDSolver.release_particles' failing without rigid coupling and unify PBD link-attachment velocity across couplers. (@duburcqa) (#4271)
+* Fix intermittent FFT crashes in temperature and tactile grid sensors on Windows CPU. (@duburcqa) (#4189, #4203, #4207)
+* Fix temperature grid sensor bounds on rotated links and scale radiation and convection cooling by exposed surface area. (@duburcqa) (#4222)
+* Fix water disappearing behind overlapping translucent surfaces in the rasterizer. (@duburcqa) (#4159, #4184, #4188)
+* Fix missing smooth normals and inconsistent shading on mesh upload and update in the rasterizer. (@duburcqa) (#4173, #4176)
+* Fix missing shadows and slow rendering caused by inactive particles in partially emitted particle entities. (@duburcqa) (#4227)
+* Fix interactive viewer freezing silently when drawing a frame raises an exception. (@duburcqa) (#4220)
+* Fix 'Camera(GUI=True)' hanging on Linux. (@duburcqa) (#4273)
+* Fix 'Viewer.save_image' reading stale back buffers. (@duburcqa) (#4278)
+* Fix ImGui registration warnings when importing Genesis with IPC installed. (@duburcqa) (#4252)
+
+### Miscellaneous
+
+* Speed up long articulated chains and rigid cable manipulation on CPU and GPU. (@duburcqa) (#4239, #4241, #4264, #4270, #4272)
+* Speed up rigid simulation with conjugate gradient and no-slip friction on GPU. (@duburcqa) (#4279)
+* Speed up rigid simulation of legged robots, humanoids, and dexterous hands on GPU. (@duburcqa) (#4247, #4257, #4260)
+* Speed up non-convex and contact-rich rigid scenes on GPU. (@duburcqa) (#4238)
+* Speed up compilation and backpropagation for differentiable rigid simulation on CPU and GPU. (@Kashu7100, @duburcqa) (#4208, #4209, #4210, #4233, #4240)
+* Speed up SPH fluid simulation, GPU liquid surface reconstruction, and dynamic mesh rendering. (@duburcqa) (#4219, #4223, #4232, #4236, #4237)
+* Speed up interactive viewer refreshes when calling state setters. (@duburcqa) (#4226)
+* Reduce memory use for large batches of articulated chains in contact. (@duburcqa) (#4281)
+* Promote the OpenGL rasterizer to 'genesis.vis.rasterizer' and retire 'genesis.ext.pyrender'. (@duburcqa) (#4256, #4259, #4273)
+* Drop the 'opencv-python' dependency in favor of 'pyglet' and 'Pillow'. (@duburcqa) (#4273)
+* Maintain compatibility with newer Quadrants versions. (@hughperkins) (#4194)
+
 ## 1.7.0
 
 This release introduces a batched, GPU-first motion planner supporting joint-space and Cartesian goals with continuous-time collision certification. Non-convex rigid collision has been overhauled end to end with robust mesh preprocessing and a faster, more accurate narrowphase with a smaller memory footprint. The sensor framework has also been redesigned for much faster CPU and GPU stepping, with full support for preserving sensors across scene export, checkpoints, and trajectories.
