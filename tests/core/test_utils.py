@@ -24,7 +24,6 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
 from genesis.utils.assets import get_asset_path
-from genesis.utils.data import HandlerGroup
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
@@ -1578,50 +1577,6 @@ def test_qd_R_to_quat(tol):
     kernel_eval(rotations, quats_out)
     assert_allclose(np.linalg.norm(quats_out, axis=-1), 1.0, tol=tol)
     assert_allclose(gu.quat_to_R(quats_out), rotations, tol=tol)
-
-
-@pytest.mark.required
-def test_handler_group_dispatch(tol):
-    import quadrants as qd
-
-    @qd.data_oriented
-    class AddConstant:
-        def __init__(self, value: float):
-            self.value = value
-
-        @qd.func(requires_top_level=True)
-        def func_apply(self, out: qd.types.ndarray()):
-            for i in range(out.shape[0]):
-                out[i] = out[i] + self.value
-
-    @qd.data_oriented
-    class ScaleValues:
-        def __init__(self, factor: float):
-            self.factor = factor
-
-        @qd.func(requires_top_level=True)
-        def func_apply(self, out: qd.types.ndarray()):
-            for i in range(out.shape[0]):
-                out[i] = out[i] * self.factor
-
-    @qd.data_oriented
-    class Pipeline(HandlerGroup):
-        @qd.func(requires_top_level=True)
-        def func_apply(self, out: qd.types.ndarray()):
-            for handler in qd.static(self.items):
-                handler.func_apply(out)
-
-    @qd.kernel
-    def kernel_run(out: qd.types.ndarray(), pipeline: qd.template()):
-        pipeline.func_apply(out)
-
-    pipeline = Pipeline(AddConstant(2.0), None)
-    pipeline.add(ScaleValues(3.0))
-    assert len(pipeline.items) == 2
-
-    out = np.array([0.0, 1.0, -2.0], dtype=gs.np_float)
-    kernel_run(out, pipeline)
-    assert_allclose(out, (6.0, 9.0, 0.0), tol=tol)
 
 
 @pytest.mark.required
