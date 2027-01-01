@@ -204,36 +204,39 @@ def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
     B = A
     Q = qd.Matrix.identity(gs.qd_float, N)
     frobenius_sq = (A * A).sum()
+    converged = False
     for _ in range(max_sweeps):
-        # Summed over the off-diagonal entries alone, since the total minus the diagonal would cancel to rounding noise
-        B_off = B
-        for i in qd.static(range(N)):
-            B_off[i, i] = 0.0
-        off_sq = (B_off * B_off).sum()
-        if off_sq < tolerance * tolerance * frobenius_sq:
-            break
-        for p in range(N - 1):
-            for q in range(p + 1, N):
-                b_pq = B[p, q]
-                if qd.abs(b_pq) > TINY:
-                    tau = (B[q, q] - B[p, p]) / (2.0 * b_pq)
-                    t = 1.0 / (qd.abs(tau) + qd.sqrt(1.0 + tau * tau))
-                    if tau < 0.0:
-                        t = -t
-                    c = 1.0 / qd.sqrt(1.0 + t * t)
-                    s = t * c
-                    col_p = B[:, p]
-                    col_q = B[:, q]
-                    B[:, p] = c * col_p - s * col_q
-                    B[:, q] = s * col_p + c * col_q
-                    row_p = B[p, :]
-                    row_q = B[q, :]
-                    B[p, :] = c * row_p - s * row_q
-                    B[q, :] = s * row_p + c * row_q
-                    q_col_p = Q[:, p]
-                    q_col_q = Q[:, q]
-                    Q[:, p] = c * q_col_p - s * q_col_q
-                    Q[:, q] = s * q_col_p + c * q_col_q
+        if not converged:
+            # Summed over the off-diagonal entries alone, since the total minus the diagonal would cancel to rounding noise
+            B_off = B
+            for i in qd.static(range(N)):
+                B_off[i, i] = 0.0
+            off_sq = (B_off * B_off).sum()
+            if off_sq < tolerance * tolerance * frobenius_sq:
+                converged = True
+            else:
+                for p in range(N - 1):
+                    for q in range(p + 1, N):
+                        b_pq = B[p, q]
+                        if qd.abs(b_pq) > TINY:
+                            tau = (B[q, q] - B[p, p]) / (2.0 * b_pq)
+                            t = 1.0 / (qd.abs(tau) + qd.sqrt(1.0 + tau * tau))
+                            if tau < 0.0:
+                                t = -t
+                            c = 1.0 / qd.sqrt(1.0 + t * t)
+                            s = t * c
+                            col_p = B[:, p]
+                            col_q = B[:, q]
+                            B[:, p] = c * col_p - s * col_q
+                            B[:, q] = s * col_p + c * col_q
+                            row_p = B[p, :]
+                            row_q = B[q, :]
+                            B[p, :] = c * row_p - s * row_q
+                            B[q, :] = s * row_p + c * row_q
+                            q_col_p = Q[:, p]
+                            q_col_q = Q[:, q]
+                            Q[:, p] = c * q_col_p - s * q_col_q
+                            Q[:, q] = s * q_col_p + c * q_col_q
     eigenvalues = qd.Vector.zero(gs.qd_float, N)
     for i in qd.static(range(N)):
         eigenvalues[i] = B[i, i]

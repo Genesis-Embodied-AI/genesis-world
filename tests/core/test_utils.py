@@ -1511,6 +1511,9 @@ def test_symmetric_eigen_and_project_psd(tol):
     mats = 0.5 * (raw + raw.swapaxes(-1, -2))
     mats[0] = np.diag([-3.0, 0.0, 2.0, -1.0])
     mats[1] = np.zeros((4, 4))
+    # Non-diagonal rank-2 indefinite matrix exercising the low-rank (max_rank=2) projection branch
+    v1, v2 = rng.standard_normal((2, 4))
+    mats[2] = 2.0 * np.outer(v1, v1) - 3.0 * np.outer(v2, v2)
     mats = mats.astype(gs.np_float)
 
     n = len(mats)
