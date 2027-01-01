@@ -480,14 +480,21 @@ def func_noslip_per_island(
 
     scale = 1.0 / (rigid_info.meaninertia[i_b] * qd.max(1.0, n_dofs))
 
-    for i_iter in range(rigid_info.noslip_iterations[None]):
+    # No-slip removes the regularization cost of the initial forces. Read both edges of every friction pair before
+    # either can change, since updating the first row also updates its partner.
+    improvement = gs.qd_float(0.0)
+    for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
+        i_row_ = i_chunk_ * N_LANES + tid
+        if i_row_ < n_rows:
+            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+            force = constraint_state.efc_force[i_row, i_b]
+            improvement = improvement + 0.5 * force**2 * constraint_state.diag[i_row, i_b]
+
+    for _ in range(rigid_info.noslip_iterations[None]):
         func_refresh_qacc_per_island(
             i_b, i_island, tid, n_colors, dyn_state, island_state, constraint_state, rigid_info, rigid_config
         )
 
-        improvement = gs.qd_float(0.0)
-
-        # Equality and joint limit rows only contribute to the iter-0 improvement correction.
         for i_color in range(n_colors):
             for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
                 i_row_ = i_chunk_ * N_LANES + tid
@@ -497,10 +504,6 @@ def func_noslip_per_island(
                     if qd.static(rigid_config.enable_cooperative_noslip):
                         is_own_row = constraint_state.noslip_rows_color[i_row, i_b] == i_color
                     if is_own_row:
-                        if i_iter == 0:
-                            improvement += (
-                                0.5 * constraint_state.efc_force[i_row, i_b] ** 2 * constraint_state.diag[i_row, i_b]
-                            )
                         i_lane = i_b * N_LANES + tid
                         improvement -= func_noslip_update_row(
                             i_row, i_b, i_lane, ne, nef, i_row_contact_end, EPS, constraint_state, rigid_info
@@ -512,10 +515,9 @@ def func_noslip_per_island(
             # The exit test below must be lane-uniform (see qd_block_sum in utils/simt.py)
             improvement = su.qd_block_sum(improvement)
 
-        improvement *= scale
-
-        if improvement < rigid_info.noslip_tolerance[None]:
+        if improvement * scale < rigid_info.noslip_tolerance[None]:
             break
+        improvement = gs.qd_float(0.0)
 
 
 @qd.func

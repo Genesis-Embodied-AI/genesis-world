@@ -101,6 +101,50 @@ def test_frictionloss_advanced(show_viewer, tol):
     assert_allclose(box.get_dofs_velocity(), 0.0, tol=50 * tol)
 
 
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_noslip_convergence(show_viewer, tol):
+    # The first sweep reduces the scaled cost by 10.394, including the regularization of the initial forces.
+    # A tolerance of 10.5 must stop the solve there even when a second sweep is available.
+    velocities = []
+    for n_iters in (1, 2):
+        scene = gs.Scene(
+            sim_options=gs.options.SimOptions(
+                dt=0.005,
+            ),
+            rigid_options=gs.options.RigidOptions(
+                noslip_iterations=n_iters,
+                noslip_tolerance=10.5,
+            ),
+            vis_options=gs.options.VisOptions(
+                debug=True,
+            ),
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(0.22, -0.22, 0.15),
+                camera_lookat=(0.0, 0.0, 0.04),
+            ),
+            show_viewer=show_viewer,
+        )
+        scene.add_entity(
+            gs.morphs.Plane(),
+        )
+        box = scene.add_entity(
+            gs.morphs.Box(
+                pos=(0.0, 0.0, 0.049),
+                size=(0.12, 0.08, 0.1),
+            ),
+            material=gs.materials.Rigid(
+                friction=0.6,
+            ),
+        )
+        scene.build()
+        box.set_dofs_velocity((0.1, -0.1, -0.1), dofs_idx_local=slice(0, 3))
+        scene.step()
+        velocities.append(box.get_dofs_velocity())
+        scene.destroy()
+
+    assert_allclose(velocities[1], velocities[0], tol=tol)
+
+
 @pytest.mark.debug(False)  # Disable debug for speedup
 @pytest.mark.parametrize(
     "backend, mode, friction, n_boxes, solver, scale, mesh_boxes",
