@@ -1209,6 +1209,7 @@ def kernel_transfer_particles_to_grid(
                                     mpm_state.grid.dirty_cells_idx[i_cell_dirty_] = i_cell
                 if tid == 0:
                     mpm_state.shared_p2g.tiles_n_particles[i_t, i_b] = 0
+                qd.simt.block.sync()
 
             for _ in range(1):
                 mpm_state.shared_p2g.n_active[0] = 0
@@ -1434,6 +1435,7 @@ def func_gather_particles(
                 func_store_gathered_cell(
                     i_b, cell, mass_cell, momentum, vel_out_grad, is_fixed, mpm_state, mpm_config, is_g2p_backward
                 )
+            qd.simt.block.sync()
     else:
         for i_t_, i_cell_, i_b_ in qd.ndrange(mpm_state.tiles.n_active[0], N_CELLS_TILE, N_ENVS_GROUP):
             i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * N_ENVS_GROUP + i_b_
