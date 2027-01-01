@@ -686,8 +686,10 @@ class RigidConfig(Config):
     # Whether the constraint solver runs the subgroup-cooperative GPU kernels (linesearch refinement, friction rows,
     # mass-matrix assembly) on environment-first arrays (see COOPERATIVE)
     enable_cooperative_constraint_kernels: bool = False
-    # A noslip sweep needs the individual Jacobian entries of every contact
-    enable_noslip: bool = False
+    # Largest island a warp sweeps with its mass factor in shared memory, zero on a scalar backend
+    noslip_tile_cap: int = 0
+    # Whether a no-slip sweep may need the scalar solve
+    has_scalar_noslip: bool = False
     # Whether the arrays labeled COOPERATIVE are stored environment-first, under the cooperative constraint
     # kernels, on CPU or under serialized execution. Loops whose order follows the memory order key on it, and the
     # choice of the cooperative algorithms on enable_cooperative_constraint_kernels.
@@ -707,14 +709,9 @@ class RigidConfig(Config):
     enable_multiblock_island_factor: bool = False
 
     @property
-    def enable_cooperative_noslip(self) -> bool:
-        """Whether the noslip sweep runs on one block per island.
-
-        Lanes update the rows of one color in parallel, since they act on disjoint mass blocks. As with the other
-        cooperative kernels, use a block only when there are too few environments to occupy the device with one thread
-        each.
-        """
-        return self.enable_cooperative_constraint_kernels and self.enable_noslip
+    def enable_noslip(self) -> bool:
+        """Whether the solver runs the no-slip sweep, which needs the individual Jacobian entries of every contact."""
+        return self.noslip_tile_cap > 0 or self.has_scalar_noslip
 
     @property
     def rows_per_contact(self) -> int:

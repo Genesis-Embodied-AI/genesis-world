@@ -17,8 +17,6 @@ CONE_ROWS = CONTACTS * ROWS_PER_CONTACT
 NT_VEC_SLOTS = Size("nt_vec_slots")
 # Dofs a Jacobian row reaches at most (see jac_dofs_idx)
 JAC_DOFS = Size("jac_dofs")
-# Lanes of the cooperative noslip sweep, one without it (see noslip_MinvJT)
-NOSLIP_LANES = Size("noslip_lanes")
 # Size classes of the work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILE_CLASSES = Size("tile_classes")
 # Islands factored concurrently in one wave of the multi-block above-cap Cholesky (see above_cap_wave_work_idx)
@@ -35,7 +33,6 @@ CONE_INCREMENTAL = "cone_incremental"
 SIGNORINI = "signorini"
 CONE_FREE_REUSE = "cone_free_reuse"
 NOSLIP = "noslip"
-NOSLIP_COOPERATIVE = "noslip_cooperative"
 # The work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILED_ISLAND_SEED = "tiled_island_seed"
 # The graph-mode cursor of the multi-block above-cap Cholesky factor (see _kernel_solve_above_cap_graph)
@@ -181,14 +178,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     n_iters_left_next: qd.Tensor = field(qd.i32, shape=())
     # Diagonal of the Hessian without its cone blocks (see nt_H)
     nt_H_cone_free_diag: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=CONE_FREE_REUSE)
-    # M^-1 J^T of the two rows of the pair the noslip sweep updates, in the two columns of the env, or of the lane of
-    # the cooperative sweep at [i_d, 2 * (i_b * 32 + tid) + i_row_] (see func_noslip_update_row in noslip.py)
-    noslip_MinvJT: qd.Tensor = field(float, shape=(DOFS, 2 * NOSLIP_LANES * ENVS), labels=NOSLIP)
-    # Row coloring of the cooperative noslip sweep (see func_color_rows_per_island in noslip.py): the color of each row,
-    # the color count of each island and the next free color of the mass block starting at each dof
-    noslip_rows_color: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
-    noslip_islands_n_colors: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
-    noslip_blocks_n_colors: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
+    # Inverse-mass products for the pair of rows the scalar no-slip sweep updates, in two columns per environment
+    noslip_MinvJT: qd.Tensor = field(float, shape=(DOFS, 2 * ENVS), labels=NOSLIP)
     # Whether any island hit pivot breakdown in the fast tiled Cholesky pass and needs the shifted retry pass
     has_indefinite_island: qd.Tensor = field(qd.i32, shape=(), labels=NEWTON)
     island: IslandSolve

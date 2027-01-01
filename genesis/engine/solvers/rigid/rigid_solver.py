@@ -939,7 +939,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             enable_level_sweep=enable_level_sweep,
             enable_tiled_island_seed=enable_tiled_island_seed,
             enable_cooperative_constraint_kernels=enable_cooperative_constraint_kernels,
-            enable_noslip=self._options.noslip_iterations > 0,
+            has_scalar_noslip=self._options.noslip_iterations > 0,
             is_single_island=is_single_island,
             has_scalar_seed_factor=has_scalar_seed_factor,
             enable_constraint_env_first=enable_constraint_env_first,
@@ -1016,6 +1016,27 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                         small_dofs if not is_generic and self.n_dofs <= small_dofs else large_dofs
                     )
                     rigid_config["tree_shared_words"] = get_gpu_block_shared_memory_bytes() // 4
+
+                # The no-slip sweep visits every island, including the ones the Newton solve assigns to the trees.
+                # A dense island cap would leave some of those to the scalar solve even when the warp could fit them.
+                if self._options.noslip_iterations and enable_cooperative_constraint_kernels:
+                    # A warp holds one component per lane for each group of 32 dofs. Half a tile covers two
+                    # coupled short chains. For longer chains, keep three components per lane when they suffice.
+                    # In performance mode a 40-dof tile covers both Go2 and G1. A smaller tile buys little on Go2.
+                    tile_size = shared_tile_sizes[-1]
+                    medium_dofs = tile_size // 16 * 8
+                    small_dofs = min(40, medium_dofs)
+                    large_dofs = min(3 * 32, tile_size)
+                    noslip_tile_cap = tile_size
+                    if not is_generic and self.n_dofs <= small_dofs:
+                        noslip_tile_cap = small_dofs
+                    elif self.n_dofs <= medium_dofs:
+                        noslip_tile_cap = medium_dofs
+                    elif self.n_dofs <= large_dofs:
+                        noslip_tile_cap = large_dofs
+                    rigid_config.update(
+                        noslip_tile_cap=noslip_tile_cap, has_scalar_noslip=self.n_dofs > noslip_tile_cap
+                    )
 
                 # The cooperative per-island solve stages one island's tile in shared memory, in size classes (see
                 # island_tile_cap_first in rigid/data.py): the last cap is the shared tile of the largest island that

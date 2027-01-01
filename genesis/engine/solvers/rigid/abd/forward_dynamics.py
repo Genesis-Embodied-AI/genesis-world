@@ -1969,6 +1969,41 @@ def func_factor_mass_masked(
 
 
 @qd.func
+def func_stage_mass_factor(
+    i_b: int,
+    i_d_start: int,
+    tid: int,
+    sh_L: qd.template(),
+    island_state: IslandState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    n_dofs: int,
+    is_contiguous: qd.template(),
+):
+    """Pack the strict lower triangle of the mass factor for a warp solving one block or one island.
+
+    A mass block holds consecutive dofs. An island lists its dofs in order within each tree. The factor writes only
+    the ancestors of each dof, so an entry between branches or trees is zero even if the scratch holds a previous
+    value there. The warp leaves in sync.
+    """
+    N_LANES = qd.static(32)
+    n_entries = n_dofs * (n_dofs - 1) // 2
+    for i_chunk_ in range((n_entries + N_LANES - 1) // N_LANES):
+        i_flat = i_chunk_ * N_LANES + tid
+        if i_flat < n_entries:
+            i_d_, j_d_ = func_linear_to_lower_tri(i_flat, is_strict=True)
+            i_d, j_d = i_d_start + i_d_, i_d_start + j_d_
+            if qd.static(not is_contiguous):
+                i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+                j_d = island_state.dofs_idx[i_d_start + j_d_, i_b]
+            L_ij = gs.qd_float(0.0)
+            if rigid_info.mass_parent_mask[i_d, j_d] > 0.0:
+                L_ij = rigid_info.mass_mat_L[i_d, j_d, i_b]
+            sh_L[i_flat] = L_ij
+    su.qd_warp_sync(rigid_config.backend)
+
+
+@qd.func
 def func_solve_mass_block(
     i_b: qd.int32,
     i_d_start: qd.int32,
@@ -1985,42 +2020,48 @@ def func_solve_mass_block(
     range is what lets several chains share one pair of buffers: writing a row outside it would race with the chain
     that owns it.
     """
-    # The LDL^T factor couples a dof with the ancestors that its mass block holds alone (see dofs_parent_idx in
-    # rigid/data.py), a chain which is shorter than its block, so each substitution walks that chain, the backward one
-    # scattering each final value to the ancestors of its dof, which the range holds since it starts on a mass block.
-    # This func is never auto-reversed: the backward pass seeds mass_mat.grad directly via the implicit function theorem
-    # (see kernel_manual_compute_qacc_bw in manual_bw.py).
-    n_dofs = i_d_end - i_d_start
     for i_d in range(i_d_start, i_d_end):
         x[i_d, i_b] = y[i_d, i_b]
+    func_solve_mass_block_in_place(i_b, i_d_start, i_d_end, i_b, x, rigid_info)
 
-    # Step 1: Solve w st. L^T @ w = y
+
+@qd.func
+def func_solve_mass_block_in_place(
+    i_b: int, i_d_start: int, i_d_end: int, i_slot: int, x: qd.Tensor, rigid_info: RigidInfo
+):
+    """Apply the inverse of L^T D L in place to one column over complete mass blocks.
+
+    Each substitution walks only the ancestors in the same mass block. A right-hand side occupies its environment's
+    column, or one of its two columns in the no-slip sweep. The mass factors always come from the environment.
+    """
+    n_dofs = i_d_end - i_d_start
+    # Solve L^T w = y
     for i_d_ in range(n_dofs):
         i_d = i_d_end - i_d_ - 1
-        x_i = x[i_d, i_b]
+        x_i = x[i_d, i_slot]
         i_d_block_start = rigid_info.dofs_mass_block_start[i_d]
         j_d = i_d
         for _ in range(n_dofs - 1):
             j_d = rigid_info.dofs_parent_idx[j_d]
             if j_d < i_d_block_start:
                 break
-            x[j_d, i_b] = x[j_d, i_b] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
+            x[j_d, i_slot] = x[j_d, i_slot] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
 
-    # Step 2: z = D^{-1} w
+    # Scale by the inverse diagonal
     for i_d in range(i_d_start, i_d_end):
-        x[i_d, i_b] = x[i_d, i_b] * rigid_info.mass_mat_D_inv[i_d, i_b]
+        x[i_d, i_slot] = x[i_d, i_slot] * rigid_info.mass_mat_D_inv[i_d, i_b]
 
-    # Step 3: Solve x st. L @ x = z
+    # Solve L x = D^-1 w
     for i_d in range(i_d_start, i_d_end):
-        x_i = x[i_d, i_b]
+        x_i = x[i_d, i_slot]
         i_d_block_start = rigid_info.dofs_mass_block_start[i_d]
         j_d = i_d
         for _ in range(n_dofs - 1):
             j_d = rigid_info.dofs_parent_idx[j_d]
             if j_d < i_d_block_start:
                 break
-            x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * x[j_d, i_b]
-        x[i_d, i_b] = x_i
+            x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * x[j_d, i_slot]
+        x[i_d, i_slot] = x_i
 
 
 @qd.func

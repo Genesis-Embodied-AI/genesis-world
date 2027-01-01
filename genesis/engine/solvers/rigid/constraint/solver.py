@@ -24,6 +24,7 @@ from genesis.engine.solvers.rigid.abd.forward_dynamics import (
     func_pass_link_force,
     func_reduce_tree,
     func_solve_mass_per_env,
+    func_stage_mass_factor,
     func_store_inertia_sqrt,
     func_vel_at_point,
 )
@@ -193,7 +194,6 @@ class ConstraintSolver:
             rows_per_contact=rows_per_contact,
             nt_vec_slots=nt_vec_n_slots,
             jac_dofs=min(solver.n_dofs_, max(2, 2 * solver._links_chain_n_dofs.max(initial=0))),
-            noslip_lanes=32 if config.enable_cooperative_noslip else 1,
             tile_classes=n_tile_classes,
             above_cap_wave=above_cap_wave,
         )
@@ -224,8 +224,7 @@ class ConstraintSolver:
                 cone_incremental=not (config.enable_elliptic_friction and config.backend == gs.cpu),
                 signorini=not config.use_signorini_latch,
                 cone_free_reuse=not config.enable_cone_free_hessian_reuse,
-                noslip=solver._options.noslip_iterations == 0,
-                noslip_cooperative=not config.enable_cooperative_noslip,
+                noslip=not config.has_scalar_noslip,
                 tiled_island_seed=not (config.enable_tiled_island_seed and not config.is_single_island),
                 multiblock_above_cap=not config.enable_multiblock_island_factor,
                 tree_factor=not config.enable_tree_hessian,
@@ -7139,19 +7138,17 @@ def func_update_gradient(
                                 )
                                 constraint_state.grad[i_d, i_b] = grad[i_chunk_]
                                 D_inv[i_chunk_] = rigid_info.mass_mat_D_inv[i_d, i_b]
-                        # The factor writes only the ancestors of each dof. An entry across branches is zero even
-                        # when the scratch array still holds data from another step.
-                        n_entries = n_dofs * (n_dofs - 1) // 2
-                        for i_chunk_ in range((n_entries + N_LANES - 1) // N_LANES):
-                            i_flat = i_chunk_ * N_LANES + tid
-                            if i_flat < n_entries:
-                                i_d_, j_d_ = func_linear_to_lower_tri(i_flat, is_strict=True)
-                                i_d, j_d = i_d_start + i_d_, i_d_start + j_d_
-                                L_ij = gs.qd_float(0.0)
-                                if rigid_info.mass_parent_mask[i_d, j_d] > 0.0:
-                                    L_ij = rigid_info.mass_mat_L[i_d, j_d, i_b]
-                                sh_L[i_flat] = L_ij
-                        su.qd_warp_sync(rigid_config.backend)
+                        func_stage_mass_factor(
+                            i_b,
+                            i_d_start,
+                            tid,
+                            sh_L,
+                            island_state,
+                            rigid_info,
+                            rigid_config,
+                            n_dofs,
+                            is_contiguous=True,
+                        )
                         Mgrad = su.qd_block_solve_ltdl(tid, grad, D_inv, sh_L, n_dofs)
                         for i_chunk_ in qd.static(range(N_CHUNKS)):
                             i_d_ = i_chunk_ * N_LANES + tid
