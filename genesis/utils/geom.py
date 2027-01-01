@@ -190,6 +190,55 @@ def qd_svd(A: qd.types.matrix(3, 3)):
 
 
 @qd.func
+def _qd_jacobi_rotate(p: qd.template(), q: qd.template(), B, Q, tiny: qd.template(), unroll: qd.template()):
+    N = qd.static(B.n)
+    b_pq = B[p, q]
+    if qd.abs(b_pq) > tiny:
+        tau = (B[q, q] - B[p, p]) / (2.0 * b_pq)
+        t = 1.0 / (qd.abs(tau) + qd.sqrt(1.0 + tau**2))
+        if tau < 0.0:
+            t = -t
+        c = 1.0 / qd.sqrt(1.0 + t**2)
+        s = t * c
+        B[p, p] = B[p, p] - t * b_pq
+        B[q, q] = B[q, q] + t * b_pq
+        B[p, q] = 0.0
+        B[q, p] = 0.0
+        if qd.static(unroll):
+            for k in qd.static(range(N)):
+                if qd.static(k != p and k != q):
+                    b_kp = B[k, p]
+                    b_kq = B[k, q]
+                    rot_kp = c * b_kp - s * b_kq
+                    rot_kq = s * b_kp + c * b_kq
+                    B[k, p] = rot_kp
+                    B[p, k] = rot_kp
+                    B[k, q] = rot_kq
+                    B[q, k] = rot_kq
+            for k in qd.static(range(N)):
+                q_kp = Q[k, p]
+                q_kq = Q[k, q]
+                Q[k, p] = c * q_kp - s * q_kq
+                Q[k, q] = s * q_kp + c * q_kq
+        else:
+            for k in range(N):
+                if k != p and k != q:
+                    b_kp = B[k, p]
+                    b_kq = B[k, q]
+                    rot_kp = c * b_kp - s * b_kq
+                    rot_kq = s * b_kp + c * b_kq
+                    B[k, p] = rot_kp
+                    B[p, k] = rot_kp
+                    B[k, q] = rot_kq
+                    B[q, k] = rot_kq
+            q_col_p = Q[:, p]
+            q_col_q = Q[:, q]
+            Q[:, p] = c * q_col_p - s * q_col_q
+            Q[:, q] = s * q_col_p + c * q_col_q
+    return B, Q
+
+
+@qd.func
 def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
     """Decompose a symmetric matrix into Q diag(eigenvalues) Q^T by cyclic Jacobi rotations.
 
@@ -200,6 +249,7 @@ def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
     a matrix.
     """
     N = qd.static(A.n)
+    is_unrolled = qd.static(N <= 4)
     TINY = qd.static(1e-37 if qd.lang.impl.get_runtime().default_fp == qd.f32 else 1e-300)
     B = A
     Q = qd.Matrix.identity(gs.qd_float, N)
@@ -207,36 +257,27 @@ def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
     converged = False
     for _ in range(max_sweeps):
         if not converged:
-            # Summed over the off-diagonal entries alone, since the total minus the diagonal would cancel to rounding noise
-            B_off = B
-            for i in qd.static(range(N)):
-                B_off[i, i] = 0.0
-            off_sq = (B_off * B_off).sum()
-            if off_sq < tolerance * tolerance * frobenius_sq:
-                converged = True
+            # Sum upper-triangle off-diagonal entries alone, since total minus diagonal cancels to rounding noise
+            off_sq = gs.qd_float(0.0)
+            if qd.static(is_unrolled):
+                for p in qd.static(range(N - 1)):
+                    for q in qd.static(range(p + 1, N)):
+                        off_sq = off_sq + B[p, q] ** 2
             else:
                 for p in range(N - 1):
                     for q in range(p + 1, N):
-                        b_pq = B[p, q]
-                        if qd.abs(b_pq) > TINY:
-                            tau = (B[q, q] - B[p, p]) / (2.0 * b_pq)
-                            t = 1.0 / (qd.abs(tau) + qd.sqrt(1.0 + tau * tau))
-                            if tau < 0.0:
-                                t = -t
-                            c = 1.0 / qd.sqrt(1.0 + t * t)
-                            s = t * c
-                            col_p = B[:, p]
-                            col_q = B[:, q]
-                            B[:, p] = c * col_p - s * col_q
-                            B[:, q] = s * col_p + c * col_q
-                            row_p = B[p, :]
-                            row_q = B[q, :]
-                            B[p, :] = c * row_p - s * row_q
-                            B[q, :] = s * row_p + c * row_q
-                            q_col_p = Q[:, p]
-                            q_col_q = Q[:, q]
-                            Q[:, p] = c * q_col_p - s * q_col_q
-                            Q[:, q] = s * q_col_p + c * q_col_q
+                        off_sq = off_sq + B[p, q] ** 2
+            if 2.0 * off_sq <= tolerance**2 * frobenius_sq:
+                converged = True
+            else:
+                if qd.static(is_unrolled):
+                    for p in qd.static(range(N - 1)):
+                        for q in qd.static(range(p + 1, N)):
+                            B, Q = _qd_jacobi_rotate(p, q, B, Q, TINY, unroll=True)
+                else:
+                    for p in range(N - 1):
+                        for q in range(p + 1, N):
+                            B, Q = _qd_jacobi_rotate(p, q, B, Q, TINY, unroll=False)
     eigenvalues = qd.Vector.zero(gs.qd_float, N)
     for i in qd.static(range(N)):
         eigenvalues[i] = B[i, i]
@@ -254,7 +295,9 @@ def qd_project_psd(A, max_rank: qd.template(), rank_tolerance: float, tolerance:
     PSD. 'tolerance' and 'max_sweeps' are those of qd_symmetric_eigen. Returns the projected matrix, exactly symmetric.
     """
     N = qd.static(A.n)
+    is_unrolled = qd.static(N <= 4)
     projected = qd.Matrix.zero(gs.qd_float, N, N)
+    is_full_decomp_needed = True
     if qd.static(max_rank < N):
         frobenius = qd.sqrt((A * A).sum())
         basis = qd.Matrix.zero(gs.qd_float, N, max_rank)
@@ -276,6 +319,7 @@ def qd_project_psd(A, max_rank: qd.template(), rank_tolerance: float, tolerance:
                     is_low_rank = False
 
         if is_low_rank:
+            is_full_decomp_needed = False
             # Padded with zeros beyond the rank, which the rotations of the decomposition skip
             reduced = qd.Matrix.zero(gs.qd_float, max_rank, max_rank)
             for j in range(rank):
@@ -286,24 +330,44 @@ def qd_project_psd(A, max_rank: qd.template(), rank_tolerance: float, tolerance:
                 if eigenvalues[i_eig] > 0.0:
                     axis = basis @ eigenvectors[:, i_eig]
                     projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
+
+    if is_full_decomp_needed:
+        # Overflow-free LDL^T fast path certifies strict SPD for small matrices without running Jacobi sweeps
+        is_spd = False
+        if qd.static(N == 2):
+            d0 = A[0, 0]
+            if d0 > 0.0:
+                a01 = A[0, 1]
+                is_spd = A[1, 1] - (a01 / d0) * a01 > 0.0
+        elif qd.static(N == 3):
+            d0 = A[0, 0]
+            if d0 > 0.0:
+                a01 = A[0, 1]
+                a02 = A[0, 2]
+                l10 = a01 / d0
+                l20 = a02 / d0
+                d1 = A[1, 1] - l10 * a01
+                if d1 > 0.0:
+                    u21 = A[1, 2] - l20 * a01
+                    d2 = A[2, 2] - l20 * a02 - (u21 / d1) * u21
+                    is_spd = d2 > 0.0
+
+        if is_spd:
+            projected = A
         else:
             eigenvalues, eigenvectors = qd_symmetric_eigen(A, tolerance, max_sweeps)
             if eigenvalues.min() >= 0.0:
                 projected = A
+            elif qd.static(is_unrolled):
+                for i_eig in qd.static(range(N)):
+                    if eigenvalues[i_eig] > 0.0:
+                        axis = eigenvectors[:, i_eig]
+                        projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
             else:
                 for i_eig in range(N):
                     if eigenvalues[i_eig] > 0.0:
                         axis = eigenvectors[:, i_eig]
                         projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
-    else:
-        eigenvalues, eigenvectors = qd_symmetric_eigen(A, tolerance, max_sweeps)
-        if eigenvalues.min() >= 0.0:
-            projected = A
-        else:
-            for i_eig in range(N):
-                if eigenvalues[i_eig] > 0.0:
-                    axis = eigenvectors[:, i_eig]
-                    projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
     return 0.5 * (projected + projected.transpose())
 
 

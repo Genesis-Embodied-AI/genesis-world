@@ -610,3 +610,78 @@ def func_exact_sum_take_block(i_s: int, i_b: int, i_lane: int, exact_sums: Exact
     else:
         total = func_exact_sum_take(i_s, i_b, exact_sums, n_slots=32)
     return total
+
+
+# ------------------------------------------------------------------------------------
+# --------------------------- device-wide exclusive sum ------------------------------
+# ------------------------------------------------------------------------------------
+
+# The chunks of the CPU scan, each one summed and scanned by one thread
+_CPU_SCAN_CHUNKS = 256
+# Staircase depth of the GPU scan (256**4 > 2**31 covers every positive 32-bit count)
+_GPU_SCAN_DEPTH = 4
+
+SCAN_SCRATCH = Size("scan_scratch")
+SCAN_PARTIALS = Size("scan_partials")
+
+
+class ExclusiveSumScratch(Data, kind=DataKind.SCRATCH):
+    """Workspace of a device-wide exclusive prefix sum.
+
+    On GPU, `scratch` stages the tile partials of the staircase scan (`qd.algorithms.exclusive_scan_add`). On CPU,
+    `partial` holds the sum of the chunks before each chunk.
+    """
+
+    scratch: qd.Tensor = field(qd.u32, shape=(SCAN_SCRATCH,), ndarray=True)
+    partial: qd.Tensor = field(int, shape=(SCAN_PARTIALS,), ndarray=True)
+
+
+def exclusive_sum_sizes(capacity: int) -> dict[Size, int]:
+    """Return the sizes of the workspace of an exclusive prefix sum over a bounded number of values.
+
+    Parameters
+    ----------
+    capacity : int
+        Maximum number of values the scan covers.
+    """
+    if gs.backend == gs.cpu:
+        return {SCAN_SCRATCH: 1, SCAN_PARTIALS: _CPU_SCAN_CHUNKS}
+    return {
+        SCAN_SCRATCH: qd.algorithms.exclusive_scan_scratch_slots(max(capacity, 1), _GPU_SCAN_DEPTH),
+        SCAN_PARTIALS: 1,
+    }
+
+
+@qd.func(requires_top_level=True)
+def func_exclusive_sum(values: qd.Tensor, output: qd.Tensor, n_values: qd.Tensor, scanner: ExclusiveSumScratch):
+    """Write the exclusive prefix sum of the leading values of an array into a distinct output array.
+
+    The sum covers the first `n_values[()]` values of `values` and lands in `output`. `values` and `output` must be
+    distinct arrays.
+    """
+    SCAN_DEPTH = qd.static(_GPU_SCAN_DEPTH)
+    if qd.static(gs.backend == gs.cpu):
+        n_chunks = scanner.partial.shape[0]
+        qd.loop_config(name="exclusive_sum_cpu_chunks")
+        for i_chunk_ in range(n_chunks):
+            chunk_size = (n_values[()] + n_chunks - 1) // n_chunks
+            total = gs.qd_int(0)
+            for i_item in range(i_chunk_ * chunk_size, qd.min(i_chunk_ * chunk_size + chunk_size, n_values[()])):
+                total += values[i_item]
+            scanner.partial[i_chunk_] = total
+        for _ in range(1):
+            total_before = gs.qd_int(0)
+            for i_chunk_ in range(n_chunks):
+                total = scanner.partial[i_chunk_]
+                scanner.partial[i_chunk_] = total_before
+                total_before += total
+        qd.loop_config(name="exclusive_sum_cpu_scan")
+        for i_chunk_ in range(n_chunks):
+            chunk_size = (n_values[()] + n_chunks - 1) // n_chunks
+            total_before = scanner.partial[i_chunk_]
+            for i_item in range(i_chunk_ * chunk_size, qd.min(i_chunk_ * chunk_size + chunk_size, n_values[()])):
+                value = values[i_item]
+                output[i_item] = total_before
+                total_before += value
+    else:
+        qd.algorithms.exclusive_scan_add(values, output, scanner.scratch, n_values[()], qd.i32, SCAN_DEPTH)
