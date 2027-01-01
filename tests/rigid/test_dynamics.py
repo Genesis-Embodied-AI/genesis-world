@@ -1156,6 +1156,7 @@ def test_chain_impact(xml_path, friction_cone, contact_resolution, impratio, sho
     assert_allclose(heights.amin(dim=-1), 0.005, atol=1e-4)
 
 
+@pytest.mark.required
 @pytest.mark.parametrize("model_name", ["branched_arm"])
 @pytest.mark.parametrize("noslip_iterations", [0, 1])
 def test_cg_joint_friction(xml_path, noslip_iterations, show_viewer, tol):

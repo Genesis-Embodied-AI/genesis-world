@@ -7159,7 +7159,10 @@ def func_update_gradient(
     else:
         qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
         for i_b in range(B):
-            if qd.static(is_seed) or (constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]):
+            is_active = True
+            if qd.static(not is_seed):
+                is_active = constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]
+            if is_active:
                 if qd.static(not is_seed and rigid_config.has_per_env_solve_seed):
                     func_hessian_and_cholesky_factor_direct_per_env(
                         i_b, island_state, constraint_state, rigid_info, rigid_config
