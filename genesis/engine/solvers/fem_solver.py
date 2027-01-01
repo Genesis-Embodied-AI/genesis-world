@@ -1358,18 +1358,31 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         shapes_idx = self._entities_shapes_idx.get(entity)
         if shapes_idx is None:
             gs.raise_exception(f"Entity '{entity.name}' is not an entity of this FEM solver.")
+        new_mask: torch.Tensor | None = None
+        needs_fork = False
         if is_active is None:
-            self._entities_is_active.pop(entity, None)
+            if entity not in self._entities_is_active:
+                return
+            self._entities_is_active.pop(entity)
+            needs_fork = True
         else:
-            # A copy, which the caller may write afterward without changing what is drawn
             envs_shape = (self.owner.n_envs_,)
-            is_active = broadcast_tensor(is_active, gs.tc_bool, envs_shape, ("envs_idx",)).clone()
-            self._entities_is_active[entity] = is_active
-        # The meshes keep their identity, so that a renderer keeps drawing them (see 'Shape.fork')
-        shapes = list(self._shapes)
-        for i_s in shapes_idx:
-            shapes[i_s] = shapes[i_s].fork(is_active=is_active)
-        self._shapes = tuple(shapes)
+            normalized = broadcast_tensor(is_active, gs.tc_bool, envs_shape, ("envs_idx",))
+            existing = self._entities_is_active.get(entity)
+            if existing is not None:
+                # Update in place so the forked shapes keep their tensor with zero allocations on repeated updates
+                existing.copy_(normalized)
+            else:
+                # A copy, which the caller may write afterward without changing what is drawn
+                new_mask = normalized.clone()
+                self._entities_is_active[entity] = new_mask
+                needs_fork = True
+        if needs_fork:
+            # The meshes keep their identity, so that a renderer keeps drawing them (see 'Shape.fork')
+            shapes = list(self._shapes)
+            for i_s in shapes_idx:
+                shapes[i_s] = shapes[i_s].fork(is_active=new_mask)
+            self._shapes = tuple(shapes)
         self._is_constraints_visibility_dirty = True
         self._context.invalidate((self,))
 

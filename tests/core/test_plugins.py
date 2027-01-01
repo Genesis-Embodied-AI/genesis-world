@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import quadrants as qd
 
@@ -381,10 +382,45 @@ def test_custom_coupler_render_context(plugin_registries, show_viewer):
     assert (masks == masks_init[0]).all()
     assert get_constraint_markers_active() == ([True, True, True], [True, True, True])
 
-    # Hiding every environment empties the constraint markers, and passing None restores them without a reset
-    fem_solver.render_context.set_entity_envs_active(cloth, torch.tensor([False, False, False], device=gs.device))
+    # Calling set_entity_envs_active with None when no mask is installed is a no-op
+    fem_rc = fem_solver.render_context
+    shapes_before = fem_rc._shapes
+    fem_rc.set_entity_envs_active(cloth, None)
+    assert fem_rc._shapes is shapes_before
+
+    # Hiding every environment installs a mask tensor; a subsequent update reuses it in place with zero aten.clone
+    # calls and preserves the forked Shape identities while remaining insulated from caller mutations
+    mask1 = torch.tensor([False, False, False], dtype=gs.tc_bool, device=gs.device)
+    fem_rc.set_entity_envs_active(cloth, mask1)
+    stored_mask = fem_rc._entities_is_active[cloth]
+    shapes_after_first = fem_rc._shapes
+    assert stored_mask is not mask1
     assert get_constraint_markers_active() == ([False, False, False], [False, False, False])
-    fem_solver.render_context.set_entity_envs_active(cloth, None)
+
+    class _NoCloneMode(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            assert func.overloadpacket is not torch.ops.aten.clone, f"Unexpected {func} during in-place mask update"
+            return func(*args, **(kwargs or {}))
+
+    mask2 = torch.tensor([True, False, True], dtype=gs.tc_bool, device=gs.device)
+    with _NoCloneMode():
+        fem_rc.set_entity_envs_active(cloth, mask2)
+    assert fem_rc._entities_is_active[cloth] is stored_mask
+    assert fem_rc._shapes is shapes_after_first
+    assert all(shape.is_active is stored_mask for shape in fem_rc._shapes)
+    assert stored_mask.to(torch.bool).tolist() == [True, False, True]
+    mask2[:] = False
+    assert stored_mask.to(torch.bool).tolist() == [True, False, True]
+    masks_updated = render_masks()
+    assert (masks_updated[0] == masks_init[0]).all()
+    assert not masks_updated[1].any()
+    assert (masks_updated[2] == masks_init[0]).all()
+    assert get_constraint_markers_active() == ([True, False, True], [True, False, True])
+
+    # Passing None restores visibility for every environment without a reset
+    fem_rc.set_entity_envs_active(cloth, None)
+    assert cloth not in fem_rc._entities_is_active
+    assert all(shape.is_active is None for shape in fem_rc._shapes)
     assert get_constraint_markers_active() == ([True, True, True], [True, True, True])
 
 
