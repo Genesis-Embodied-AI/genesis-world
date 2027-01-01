@@ -933,9 +933,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),
-            # A flat row loop keeps LLVM from peeling off the first CPU environment and reassociating its dot
-            # products differently. On GPU, distribute the rows when the environments alone cannot fill the device.
-            enable_parallel_init=gs.backend == gs.cpu or is_generic or self.n_envs <= get_gpu_core_count(),
+            # On GPU, distribute the rows when the environments alone cannot fill the device. On CPU, walk only the
+            # active rows of each environment (see _func_initialize_Jaref_serial).
+            enable_parallel_init=gs.backend != gs.cpu and (is_generic or self.n_envs <= get_gpu_core_count()),
             enable_level_sweep=enable_level_sweep,
             enable_tiled_island_seed=enable_tiled_island_seed,
             enable_cooperative_constraint_kernels=enable_cooperative_constraint_kernels,
