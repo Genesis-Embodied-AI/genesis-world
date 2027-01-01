@@ -458,7 +458,7 @@ def parse_link(mj, i_l, scale):
                 # Special case where all tendon are attached to joint. Very common in practice.
                 if (mj.wrap_type == mujoco.mjtWrap.mjWRAP_JOINT).all():
                     if i_j in mj.wrap_objid:
-                        (m,) = np.nonzero((mj.wrap_objid == i_j) & (np.abs(mj.wrap_prm) > gs.EPS))[0]
+                        (m,) = np.nonzero((mj.wrap_objid == i_j) & (np.abs(mj.wrap_prm) > mujoco.mjMINVAL))[0]
                         i_t = bisect_right(np.cumsum(mj.tendon_num), m)
                         actuator_mask_t = (mj.actuator_trnid[:, 0] == i_t) & (
                             mj.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON
@@ -512,7 +512,10 @@ def parse_link(mj, i_l, scale):
                 # A negative gear swaps the bounds.
                 force_ranges.append(np.sort(force_gear * mj.actuator_ctrlrange[i_a]))
             if mj.actuator_forcelimited[i_a]:
-                force_ranges.append(np.sort(force_gear * mj.actuator_forcerange[i_a]))
+                force_range = mj.actuator_forcerange[i_a]
+                if mj.actuator_trntype[i_a] == mujoco.mjtTrn.mjTRN_TENDON:
+                    force_range = np.sort(force_gear * force_range)
+                force_ranges.append(force_range)
         elif gs_type not in (gs.JOINT_TYPE.FIXED, gs.JOINT_TYPE.FREE):
             gs.logger.debug(f"(MJCF) No actuator found for joint `{j_info['name']}`")
 
