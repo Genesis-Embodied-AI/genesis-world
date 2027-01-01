@@ -1094,12 +1094,6 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
         envs_idx : None | int | array_like, shape (M,), optional
             The indices of the environments to set. If None, all environments will be considered. Defaults to None.
         """
-        # Imported here to avoid a circular dependency, the couplers depending on the solvers
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._sim.coupler, IPCCoupler):
-            gs.raise_exception("Vertex constraints are not supported by the IPC coupler.")
-
         is_target_current = target_poss is None
         target_poss, verts_idx, envs_idx = self._sanitize_io_variables(
             target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), batched_idx=True

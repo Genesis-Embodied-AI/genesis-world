@@ -33,7 +33,7 @@ class Base(Material["FEMEntity"]):
         Friction coefficient. Default is 0.1.
     contact_resistance : float | None, optional
         IPC contact resistance/stiffness override for this material. ``None`` means
-        use the IPC coupler global default (``IPCCouplerOptions.contact_resistance``).
+        use the IPC coupler global default.
     """
 
     structure: ClassVar[STRUCTURE] = STRUCTURE.DEFORMABLE
