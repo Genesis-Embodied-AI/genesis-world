@@ -4130,8 +4130,9 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         # The arrows of the normals, forces and (when torsional friction is enabled) torques of the contacts, made as
         # they are first drawn
         self._contacts_markers: tuple[Arrows, Arrows, CircularArrows | None] | None = None
-        # The changes of the solver since the arrows were last drawn
+        # The changes of the solver and of entity visibility since the arrows were last drawn
         self._contacts_tracker = solver.changelog.track()
+        self._contacts_visibility_tracker = self.changelog.track(StateChange.VISUAL)
         # The collision geoms as drawn
         self._geoms_collision: list[MeshGeometry] = []
         # The representations whose read makes the surfaces of the SDF of the collision geoms, until one is read: the
@@ -4547,8 +4548,13 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 torques_marker,
             )
         normals_marker, forces_marker, torques_marker = self._contacts_markers
-        # The contacts are drawn anew once the solver changed, or as the arrows are made, for every environment at once
-        if self._contacts_tracker.pull() is not None or is_created:
+        # The contacts are drawn anew once the solver or entity visibility changed, or as the arrows are made, for
+        # every environment at once
+        if (
+            self._contacts_tracker.pull() is not None
+            or self._contacts_visibility_tracker.pull() is not None
+            or is_created
+        ):
             contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, copy=None)
             if contacts is None:
                 n_contacts, has_forces, has_torques = 0, False, False
@@ -4569,9 +4575,19 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 )
                 radius = torch.clamp(arrows_scale * 0.04, max=0.005)
                 # Each arrow of a contact points along the vector at its geom A, and the opposite way at its geom B,
-                # the arrows of the geoms showing no contact and of the padding being inactive.
-                is_shown_a = self._geoms_is_contact_shown[contacts["geom_a"]]
-                is_shown_b = self._geoms_is_contact_shown[contacts["geom_b"]]
+                # the arrows of the geoms showing no contact, hidden entities, and padding being inactive.
+                if self._entities_visible:
+                    geoms_is_shown = self._geoms_is_contact_shown.expand(solver.n_envs_, -1).clone()
+                    for entity in solver.entities:
+                        is_visible = self._entities_visible.get(entity.idx)
+                        if is_visible is not None:
+                            geoms_is_shown[:, entity.geom_start : entity.geom_end] &= is_visible[:, None]
+                    envs_arange = torch.arange(solver.n_envs_, device=gs.device)[:, None]
+                    is_shown_a = geoms_is_shown[envs_arange, contacts["geom_a"]]
+                    is_shown_b = geoms_is_shown[envs_arange, contacts["geom_b"]]
+                else:
+                    is_shown_a = self._geoms_is_contact_shown[contacts["geom_a"]]
+                    is_shown_b = self._geoms_is_contact_shown[contacts["geom_b"]]
                 is_active = torch.cat((is_shown_a, is_shown_b), dim=1)
                 normal_vec = contacts["normal"] * arrows_scale[..., None]
                 markers_spec = [(normals_marker, normal_vec, radius * CONTACT_NORMAL_RADIUS_SCALE)]

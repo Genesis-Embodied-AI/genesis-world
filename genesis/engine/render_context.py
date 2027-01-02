@@ -1705,16 +1705,23 @@ class RenderContext:
             for shape_copies in copies.values():
                 for dst, ref in shape_copies:
                     dst.copy_(ref.view(is_per_env=True))
-            # Re-mask shapes whose base active tensor may have updated in place or via copy refresh above
-            if not is_markers and scoped_context._entities_visible:
-                view_shapes = record.views_shapes[view]
+            # Re-mask shapes or markers whose base active tensor may have updated in place or via copy refresh above
+            if scoped_context._entities_visible:
+                if is_markers and gs.backend == gs.metal:
+                    qd.sync()
+                target_shapes = record.markers_drawn if is_markers else record.views_shapes[view]
                 updated_shapes = []
                 is_any_updated = False
-                for resolved in view_shapes:
-                    recorded = self._shapes_record[resolved]
+                for resolved in target_shapes:
+                    recorded = self._shapes_record.get(resolved)
                     # StaticMeshBatch base activity is build-time constant (heterogeneous variants), so only dynamic
-                    # shapes whose base active tensor changes per step need re-masking here
-                    if recorded.base_is_active is not None and not isinstance(resolved, StaticMeshBatch):
+                    # shapes or markers whose base active tensor changes per step need re-masking here
+                    if (
+                        recorded is not None
+                        and recorded.base_is_active is not None
+                        and not isinstance(resolved, StaticMeshBatch)
+                        and not (is_markers and scoped_context.is_hidden(recorded.returned))
+                    ):
                         is_active = self._get_active(
                             record, recorded.resolved, recorded.base_is_active, recorded.resolved.envs_idx
                         )
@@ -1724,7 +1731,10 @@ class RenderContext:
                             is_any_updated = True
                     updated_shapes.append(resolved)
                 if is_any_updated:
-                    record.views_shapes[view] = tuple(updated_shapes)
+                    if is_markers:
+                        record.markers_drawn = tuple(updated_shapes)
+                    else:
+                        record.views_shapes[view] = tuple(updated_shapes)
             scoped_context.changelog.add(StateChange.GEOMETRY, envs_idx=envs_idx)
         # Quadrants kernels write the arrays of the shapes, and torch reads them. On Metal, torch does not wait for these
         # kernels to finish, so wait for them here, or the shapes would show the state before the last change.
