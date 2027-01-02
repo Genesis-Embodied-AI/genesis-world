@@ -958,9 +958,9 @@ def kernel_get_links_spatial_inertia_inv(
 def kernel_get_terrain_height(
     envs_idx: qd.types.ndarray(),
     i_l: qd.i32,
-    xy_scale: float,
+    cell_size: float,
     positions: qd.types.ndarray(),
-    height_field: qd.types.ndarray(),
+    terrain_heights: qd.types.ndarray(),
     heights: qd.types.ndarray(),
     dyn_state: DynState,
     rigid_config: qd.template(),
@@ -978,10 +978,10 @@ def kernel_get_terrain_height(
         link_quat = dyn_state.links.quat[i_l, i_b]
         query_pos = qd.Vector([positions[i_b_pos, i_p, 0], positions[i_b_pos, i_p, 1], link_pos[2]], dt=gs.qd_float)
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
-        hf_x = local_pos[0] / xy_scale
-        hf_y = local_pos[1] / xy_scale
-        i_hf_x_last = height_field.shape[0] - 1
-        i_hf_y_last = height_field.shape[1] - 1
+        hf_x = local_pos[0] / cell_size
+        hf_y = local_pos[1] / cell_size
+        i_hf_x_last = terrain_heights.shape[0] - 1
+        i_hf_y_last = terrain_heights.shape[1] - 1
 
         is_valid = (
             link_quat[1:3].norm_sqr() <= tilt_sin_half_sq
@@ -998,10 +998,10 @@ def kernel_get_terrain_height(
             frac_x = hf_x - i_hf_x
             frac_y = hf_y - i_hf_y
 
-            h_00 = height_field[i_hf_x, i_hf_y]
-            h_10 = height_field[i_hf_x + 1, i_hf_y]
-            h_01 = height_field[i_hf_x, i_hf_y + 1]
-            h_11 = height_field[i_hf_x + 1, i_hf_y + 1]
+            h_00 = terrain_heights[i_hf_x, i_hf_y]
+            h_10 = terrain_heights[i_hf_x + 1, i_hf_y]
+            h_01 = terrain_heights[i_hf_x, i_hf_y + 1]
+            h_11 = terrain_heights[i_hf_x + 1, i_hf_y + 1]
             if frac_x + frac_y <= 1.0:
                 heights[i_b_, i_p] = h_00 + frac_x * (h_10 - h_00) + frac_y * (h_01 - h_00) + link_pos[2]
             else:

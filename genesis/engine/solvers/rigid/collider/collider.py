@@ -430,15 +430,20 @@ class Collider:
         else:
             options.max_contacts = min(options.max_contacts, max_raw_contacts)
 
-        terrain_hf_shape = (1, 1)
+        terrain_heights_shape = (1, 1)
+        terrain_cell_size = 0.0
         terrain_aabb_min = terrain_aabb_max = (0.0, 0.0, 0.0)
         for geom in self._solver.geoms:
             if geom.type == gs.GEOM_TYPE.TERRAIN:
-                terrain_hf = geom.entity.terrain_hf
-                terrain_hf_shape = terrain_hf.shape
-                xy_scale = geom.entity.terrain_scale[0]
-                terrain_aabb_min = (0.0, 0.0, terrain_hf.min() - 1.0)
-                terrain_aabb_max = (terrain_hf_shape[0] * xy_scale, terrain_hf_shape[1] * xy_scale, terrain_hf.max())
+                terrain_heights = geom.entity.heights
+                terrain_heights_shape = terrain_heights.shape
+                terrain_cell_size = geom.entity.cell_size
+                terrain_aabb_min = (0.0, 0.0, terrain_heights.min() - 1.0)
+                terrain_aabb_max = (
+                    terrain_heights_shape[0] * terrain_cell_size,
+                    terrain_heights_shape[1] * terrain_cell_size,
+                    terrain_heights.max(),
+                )
                 break
 
         nonconvex_data = self._nonconvex_data
@@ -455,8 +460,8 @@ class Collider:
                 vert_chunks=len(nonconvex_data.vert_chunks_center) if nonconvex_data is not None else 0,
                 valid_geom_pairs=self._n_valid_geom_pairs,
                 valid_link_pairs=n_valid_link_pairs,
-                terrain_rows=terrain_hf_shape[0],
-                terrain_cols=terrain_hf_shape[1],
+                terrain_rows=terrain_heights_shape[0],
+                terrain_cols=terrain_heights_shape[1],
             ),
             unused=dict(nonconvex=not self.collider_config.has_nonconvex_nonterrain),
             values=dict(
@@ -464,6 +469,7 @@ class Collider:
                 max_broad_pairs=max_broad_pairs,
                 max_contacts=options.max_contacts,
                 n_valid_link_pairs=n_valid_link_pairs,
+                terrain_cell_size=terrain_cell_size,
                 terrain_aabb_min=terrain_aabb_min,
                 terrain_aabb_max=terrain_aabb_max,
                 MC_PERTURBATION=self._mc_perturbation,
@@ -1127,11 +1133,9 @@ class Collider:
                 entity_idx = entity_idx[0]
             entity = solver._entities[entity_idx]
 
-            terrain_shape = np.array(entity.terrain_hf.shape, dtype=gs.np_int)
-
-            self.collider_info.terrain_hf.from_numpy(entity.terrain_hf)
-            self.collider_info.terrain_shape.from_numpy(terrain_shape)
-            self.collider_info.terrain_scale.from_numpy(entity.terrain_scale)
+            terrain_heights = entity.heights
+            self.collider_info.terrain_heights.from_numpy(terrain_heights)
+            self.collider_info.terrain_shape.from_numpy(np.array(terrain_heights.shape, dtype=gs.np_int))
 
     def reset(self, envs_idx=None) -> None:
         """Drop the warm start of the detection in the environments of a mask or of indices, all of them for None.
