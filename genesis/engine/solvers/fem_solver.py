@@ -575,6 +575,13 @@ class FEM_STAGE(IntEnum):
     'Coupler.couple' writes the velocity of every vertex as for 'SUBSTEP_START'. The implicit solver alone has this
     stage, the explicit one running its substep whole.
     """
+    FULL_SUBSTEP = 2
+    """The coupler owns the entire substep of the FEM entities.
+
+    The solver skips both its pre-coupling and post-coupling substeps. 'Coupler.couple' writes the vertex positions and
+    velocities (`vertices.pos`, `vertices.vel`) directly for the entities and environments stored in the solver, leaving
+    any others untouched.
+    """
 
 
 class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
@@ -920,7 +927,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
     def substep_pre_coupling(self, i_substep: int) -> None:
         if not self.is_active:
             return
-        if self._handover_stage == FEM_STAGE.SUBSTEP_START:
+        if self._handover_stage in (FEM_STAGE.SUBSTEP_START, FEM_STAGE.FULL_SUBSTEP):
             return
         links_state = self._sim.rigid_solver.dyn_state.links
         if self._use_implicit_solver:
@@ -937,7 +944,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
             kernel_apply_soft_constraints(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
 
     def substep_post_coupling(self, i_substep: int) -> None:
-        if not self.is_active:
+        if not self.is_active or self._handover_stage == FEM_STAGE.FULL_SUBSTEP:
             return
         kernel_compute_pos(self.fem_state, self.fem_info, self._errno)
         if not self._use_implicit_solver and self._handover_stage != FEM_STAGE.SUBSTEP_START:
@@ -1282,8 +1289,9 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         self._shapes = tuple(shapes)
         # The points at the constrained vertices and the lines to their targets, made as they are first drawn
         self._constraints_markers: tuple[Points, Lines] | None = None
-        # The changes of the solver since the markers were last drawn
+        # The changes of the solver and of entity visibility since the markers were last drawn
         self._constraints_tracker = solver.changelog.track()
+        self._constraints_visibility_tracker = self.changelog.track(StateChange.VISUAL)
 
     def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
         return select_view_shapes(self._shapes, view)
@@ -1311,20 +1319,29 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                 ),
             )
         points_marker, lines_marker = self._constraints_markers
-        # The constraints are drawn anew once the solver changed, for every environment at once
-        if self._constraints_tracker.pull() is not None:
+        # The constraints are drawn anew once the solver or entity visibility changed, for every environment at once
+        if self._constraints_tracker.pull() is not None or self._constraints_visibility_tracker.pull() is not None:
             constraint = solver.get_vertices_constraint()
-            verts_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
+            is_constrained = constraint.is_constrained
+            if self._entities_visible:
+                for entity in solver.entities:
+                    is_visible = self._entities_visible.get(entity.idx)
+                    if is_visible is not None:
+                        v_slice = slice(entity.v_start, entity.v_start + entity.n_vertices)
+                        is_constrained[:, v_slice] = is_constrained[:, v_slice] & is_visible[:, None]
+            verts_idx = torch.nonzero(is_constrained.any(dim=0))[:, 0]
             points_marker = self.resize_marker(points_marker, len(verts_idx))
             lines_marker = self.resize_marker(lines_marker, len(verts_idx))
             self._constraints_markers = (points_marker, lines_marker)
             if len(verts_idx) > 0:
                 verts_pos = qd_to_torch(solver.fem_state.vertices.pos, None, verts_idx, transpose=True)
-                has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, verts_idx]
+                is_active_verts = is_constrained[:, verts_idx]
+                has_line = is_active_verts & ~constraint.is_link_target[:, verts_idx]
                 points_marker.pos[:] = verts_pos
-                points_marker.is_active[:] = constraint.is_constrained[:, verts_idx]
+                points_marker.is_active[:] = is_active_verts
                 lines_marker.start[:] = verts_pos
                 lines_marker.end[:] = torch.where(has_line[..., None], constraint.target_pos[:, verts_idx], verts_pos)
+                lines_marker.is_active[:] = has_line
         return self._constraints_markers
 
 

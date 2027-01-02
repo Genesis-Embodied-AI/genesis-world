@@ -318,6 +318,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The systems are listed as they are built, so that a scene whose build fails frees those built (see 'destroy')
         self._active_systems.append(self._coupler)
         self._coupler.build(n_envs)
+        # Register the coupler with the render context once build has settled whether it is active
+        self._coupler.render_context = self._render_context.register(
+            self._coupler, is_empty=not self._coupler.is_active
+        )
         for solver in self._solvers:
             solver._is_coupled = self._coupler.is_active
         # The errors and the checkpoints of every system are handled at each step without further checks

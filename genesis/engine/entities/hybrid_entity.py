@@ -29,6 +29,7 @@ from .base_entity import Entity, EntityDescription
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
+    from genesis.typing import IndexType
 
 
 class MPMHybridPart(NamedTuple):
@@ -221,6 +222,15 @@ class HybridEntity(Entity):
         if isinstance(morph, gs.morphs.Mesh):
             return Path(morph.file).stem
         return "hybrid"
+
+    @gs.assert_built
+    def set_visible(self, visible: "bool | np.ndarray | torch.Tensor", envs_idx: "IndexType | None" = None) -> None:
+        self._part_rigid.set_visible(visible, envs_idx)
+        self._part_soft.set_visible(visible, envs_idx)
+
+    @gs.assert_built
+    def get_visible(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
+        return self._part_soft.get_visible(envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- basic ops --------------------------------------

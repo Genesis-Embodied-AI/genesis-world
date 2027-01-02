@@ -13,6 +13,7 @@ from genesis.utils.registry import Registry
 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import EntityDescription
+    from genesis.engine.render_context import ScopedRenderContext
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers.base_solver import Solver
 
@@ -35,6 +36,9 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
     A coupler implements 'build' and 'couple'. It allocates its data as it builds, the error flags it registers with
     'ErrnoMixin.register_errors' included. A coupler whose whole state lives in the arrays 'data' yields sets
     `is_checkpointable` (see 'CheckpointMixin').
+
+    A coupler drawing part of the scene itself declares a scoped render context class for its own class, such as
+    ``class MyScopedRenderContext(ScopedRenderContext[MyCoupler])``, which it holds as `render_context`.
     """
 
     is_differentiable: bool = False
@@ -83,6 +87,9 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
     def __init__(self, simulator: "Simulator", options: OptionsT) -> None:
         self.sim = simulator
         self.options = options
+        # The part of the render context the coupler draws, registered by the simulator once the coupler is built. It
+        # reads empty for a coupler whose class records no scoped context.
+        self.render_context: "ScopedRenderContext | None" = None
 
     @gs.assert_unbuilt
     @abstractmethod

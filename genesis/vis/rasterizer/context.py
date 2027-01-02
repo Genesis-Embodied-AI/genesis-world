@@ -202,7 +202,7 @@ class ShapeNodes:
     floors_idx: list[int] | None = None
     # The tetrahedra drawing the particles of a Points shape drawn as such
     tets_mesh: trimesh.Trimesh | None = None
-    # The rows of a DynamicMesh shape drawn, a change of which makes its nodes anew
+    # The rows of a DynamicMesh or StaticMeshBatch shape drawn, a change of which makes its nodes anew
     rows_shown: np.ndarray | None = None
     # The views drawing each node (see 'ViewFlags')
     nodes_views: np.ndarray | None = None
@@ -603,12 +603,26 @@ class RasterizerContext(BuildableMixin):
             if shape.tint is not None:
                 tints = np.zeros((len(self.rendered_envs_idx), len(shape), 4), dtype=np.float32)
                 tints[selection.envs_pos] = self._read(shape.tint, shape_nodes, arrays_host)
-            # A tint gained or lost makes the nodes anew, since the shaders of the meshes take it as an attribute
+            is_active = None
+            # A marker hides some of its meshes in some environments by their transforms alone, set above
+            if shape.is_active is not None and not is_marker:
+                is_active = np.zeros((len(self.rendered_envs_idx), len(shape)), dtype=np.bool_)
+                is_active[shape_nodes.selection.envs_pos] = self._read(
+                    shape.is_active, shape_nodes, arrays_host, dtype=np.bool_
+                )
+            # A tint or active mask gained, lost, or changed makes the nodes anew, since the shaders and instance
+            # selections depend on them
             primitives = shape_nodes.primitives
-            if not is_new and primitives and (tints is None) != (primitives[0].inst_tints is None):
+            is_active_changed = (is_active is None) != (shape_nodes.rows_shown is None) or (
+                is_active is not None and (is_active != shape_nodes.rows_shown).any()
+            )
+            if not is_new and (
+                is_active_changed or (primitives and (tints is None) != (primitives[0].inst_tints is None))
+            ):
                 self._remove_nodes(shape_nodes)
                 is_new = True
             if is_new:
+                shape_nodes.rows_shown = None if is_active is None else is_active.copy()
                 # One node per mesh, holding one instance per rendered environment holding it. Among the textured
                 # meshes, a single material is reused per genesis surface and per trimesh material (see
                 # 'surface_uvs_to_trimesh_visual'), so that meshes sharing either one (e.g. the many textured submeshes
@@ -621,13 +635,6 @@ class RasterizerContext(BuildableMixin):
                 # The material of each surface and of each trimesh material made so far, found by identity
                 vis_materials: list[tuple[tuple, "Material"]] = []
                 envs_mask = self._get_envs_mask(shape_nodes)
-                is_active = None
-                # A marker hides some of its meshes in some environments by their transforms alone, set above
-                if shape.is_active is not None and not is_marker:
-                    is_active = np.zeros((len(self.rendered_envs_idx), len(shape)), dtype=np.bool_)
-                    is_active[shape_nodes.selection.envs_pos] = self._read(
-                        shape.is_active, shape_nodes, arrays_host, dtype=np.bool_
-                    )
                 for i_m, geometry in enumerate(shape.geometries):
                     envs = envs_mask if is_active is None else is_active[:, i_m]
                     if envs is not None and not envs.any():
