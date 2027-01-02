@@ -1213,7 +1213,7 @@ class PBDScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[PB
                 ArrayRef(solver._particles_pos),
                 radius=solver.particle_radius * FIXED_PARTICLE_SIZE_SCALE,
                 color=CONSTRAINT_COLOR,
-                is_active=torch.zeros((solver.n_envs_, solver.n_particles), dtype=gs.tc_bool, device=gs.device),
+                is_active=torch.zeros((solver.n_envs_, solver.n_particles), dtype=torch.bool, device=gs.device),
                 invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)},
             )
 

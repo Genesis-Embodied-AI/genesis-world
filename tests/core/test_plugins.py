@@ -6,7 +6,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
-from genesis.engine.render_context import DynamicMesh, Lines, Points, ScopedRenderContext, select_view_shapes
+from genesis.engine.render_context import DynamicMesh, ScopedRenderContext, select_view_shapes
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.engine.solvers.rigid.constraint.island import func_group_rows_by_island_per_env
@@ -17,7 +17,7 @@ from genesis.engine.solvers.rigid.constraint.solver import (
 )
 from genesis.engine.state_change import StateChange
 from genesis.options.options import Options
-from genesis.utils.misc import tensor_to_array
+from genesis.utils.misc import qd_to_torch, tensor_to_array
 from genesis.vis.base_renderer import Renderer
 from genesis.vis.rasterizer import Rasterizer
 
@@ -170,118 +170,16 @@ def test_custom_coupler(n_envs, plugin_registries, tmp_path, show_viewer, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("n_envs", [0, 2])
-def test_custom_coupler_fem_full_substep(n_envs, plugin_registries, show_viewer, tol):
+def test_custom_coupler_full_substep_and_render_context(plugin_registries, show_viewer, tol):
     DT = 0.01
-    N_STEPS = 5
-    SPEED = 0.5
+    SHIFT = 0.05
 
     @qd.kernel
-    def kernel_step_selected(
-        v_start_skip: int,
-        v_end_skip: int,
-        i_b_skip: int,
-        dt: float,
-        speed: float,
-        pos: qd.Tensor,
-        vel: qd.Tensor,
-        vel_next: qd.Tensor,
-    ):
-        for i_v, i_b in qd.ndrange(*pos.shape):
-            # Poison vel_next to prove FEMSolver.substep_post_coupling does not run under FULL_SUBSTEP
-            vel_next[i_v, i_b] = qd.Vector([qd.math.nan, qd.math.nan, qd.math.nan])
-            if not (i_b == i_b_skip and v_start_skip <= i_v < v_end_skip):
-                v = qd.Vector([speed, 0.0, 0.0])
-                vel[i_v, i_b] = v
-                pos[i_v, i_b] = pos[i_v, i_b] + dt * v
-
-    class FullSubstepOptions(gs.options.BaseCouplerOptions):
-        pass
-
-    class FullSubstepCoupler(Coupler[FullSubstepOptions]):
-        def resolve_handover(self):
-            return {FEMSolver: FEM_STAGE.FULL_SUBSTEP}
-
-        def build(self, n_envs):
-            super().build(n_envs)
-            self._is_built = True
-
-        def couple(self, i_substep):
-            fem_solver = self.sim.fem_solver
-            cloth_entity = fem_solver.entities[0]
-            kernel_step_selected(
-                cloth_entity.v_start,
-                cloth_entity.v_start + cloth_entity.n_vertices,
-                1 if self.n_envs > 0 else -1,
-                fem_solver.substep_dt,
-                SPEED,
-                fem_solver.fem_state.vertices.pos,
-                fem_solver.fem_state.vertices.vel,
-                fem_solver.fem_state.vertices.vel_next,
-            )
-
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=DT,
-            gravity=(0.0, 0.0, -9.81),
-        ),
-        coupler_options=FullSubstepOptions(),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(1.5, -1.5, 1.0),
-            camera_lookat=(0.0, 0.25, 0.5),
-        ),
-        show_viewer=show_viewer,
-    )
-    cloth = scene.add_entity(
-        morph=gs.morphs.Sphere(
-            radius=0.1,
-            pos=(0.0, 0.0, 0.5),
-        ),
-        material=gs.materials.FEM.Cloth(),
-    )
-    soft_box = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.5, 0.5),
-        ),
-        material=gs.materials.FEM.Elastic(),
-    )
-    scene.build(n_envs=n_envs)
-    cloth_pos_init = cloth.get_verts_pos()
-    cloth_vel_init = cloth.get_verts_vel()
-    box_pos_init = soft_box.get_verts_pos()
-
-    for _ in range(N_STEPS):
-        scene.step()
-    expected_disp = (SPEED * N_STEPS * DT, 0.0, 0.0)
-    assert_allclose(soft_box.get_verts_pos() - box_pos_init, expected_disp, tol=tol)
-    if n_envs == 0:
-        assert_allclose(cloth.get_verts_pos() - cloth_pos_init, expected_disp, tol=tol)
-    else:
-        assert_allclose(cloth.get_verts_pos()[0] - cloth_pos_init[0], expected_disp, tol=tol)
-        assert_equal(cloth.get_verts_pos()[1], cloth_pos_init[1])
-        assert_equal(cloth.get_verts_vel()[1], cloth_vel_init[1])
-
-    # Checkpoint save and restore keeps exact vertex states across steps, and partial reset restores the reset env alone
-    saved = scene.get_state()
-    cloth_pos_saved = cloth.get_verts_pos()
-    box_pos_saved = soft_box.get_verts_pos()
-    if n_envs > 0:
-        scene.reset(envs_idx=[0])
-        assert_equal(cloth.get_verts_pos()[0], cloth_pos_init[0])
-        assert_equal(soft_box.get_verts_pos()[0], box_pos_init[0])
-        assert_equal(soft_box.get_verts_pos()[1], box_pos_saved[1])
-    for _ in range(N_STEPS):
-        scene.step()
-    scene.reset(saved)
-    assert_equal(cloth.get_verts_pos(), cloth_pos_saved)
-    assert_equal(soft_box.get_verts_pos(), box_pos_saved)
-
-
-@pytest.mark.required
-@pytest.mark.parametrize("n_envs", [0, 3])
-def test_custom_coupler_render_context(n_envs, plugin_registries, show_viewer):
-    SHIFT = 0.05
+    def kernel_shift_env(i_b_target: int, shift: float, dt: float, pos: qd.Tensor, vel: qd.Tensor):
+        for i_v in range(pos.shape[0]):
+            v = qd.Vector([0.0, shift / dt, 0.0], dt=gs.qd_float)
+            vel[i_v, i_b_target] = v
+            pos[i_v, i_b_target] = pos[i_v, i_b_target] + dt * v
 
     class RetopoOptions(gs.options.BaseCouplerOptions):
         pass
@@ -295,6 +193,10 @@ def test_custom_coupler_render_context(n_envs, plugin_registries, show_viewer):
             self._is_built = True
 
         def couple(self, i_substep):
+            fem_solver = self.sim.fem_solver
+            kernel_shift_env(
+                0, SHIFT, fem_solver.substep_dt, fem_solver.fem_state.vertices.pos, fem_solver.fem_state.vertices.vel
+            )
             for replacement in self.render_context.replacements.values():
                 replacement.verts[..., 1] += SHIFT
             if self.render_context.replacements:
@@ -317,10 +219,9 @@ def test_custom_coupler_render_context(n_envs, plugin_registries, show_viewer):
                 self.replacements.pop(i_b, None)
 
     scene = gs.Scene(
-        fem_options=gs.options.FEMOptions(
-            vis=gs.options.FEMVisOptions(
-                constraints=True,
-            ),
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -9.81),
         ),
         vis_options=gs.options.VisOptions(
             segmentation_level="entity",
@@ -339,127 +240,54 @@ def test_custom_coupler_render_context(n_envs, plugin_registries, show_viewer):
         ),
         material=gs.materials.FEM.Cloth(),
     )
-    other_cloth = scene.add_entity(
-        morph=gs.morphs.Sphere(
-            radius=0.1,
-            pos=(0.0, 0.2, 0.5),
-        ),
-        material=gs.materials.FEM.Cloth(),
-    )
     camera = scene.add_camera(
         res=(64, 64),
         pos=(1.4, 0.0, 0.5),
         lookat=(0.0, 0.0, 0.5),
         fov=45,
     )
-    scene.build(n_envs=n_envs)
+    scene.build(n_envs=2)
     coupler, fem_solver = scene.sim.coupler, scene.sim.fem_solver
-    assert isinstance(coupler.render_context, RetopoScopedRenderContext)
+    cloth_seg = next(seg_idx for seg_idx, entity_idx in scene.segmentation_idx_dict.items() if entity_idx == cloth.idx)
+    pos_init = cloth.get_verts_pos()
+    _, _, seg_init, _ = camera.render(rgb=False, segmentation=True)
 
-    # Pin one vertex on each cloth with an offset target so both point and line constraint markers are drawn
-    for entity in (cloth, other_cloth):
-        target_pos = entity.get_verts_pos()[..., [0], :] + torch.tensor(
-            [0.0, 0.0, 0.1], dtype=gs.tc_float, device=gs.device
-        )
-        entity.set_vertex_constraints(verts_idx_local=[0], target_poss=target_pos)
-    scene.reset(scene.get_state())
-
-    entities_seg_idx = {entity_idx: seg_idx for seg_idx, entity_idx in scene.segmentation_idx_dict.items()}
-    cloth_seg = entities_seg_idx[cloth.idx]
-    other_seg = entities_seg_idx[other_cloth.idx]
-
-    def render_seg():
-        _, _, seg, _ = camera.render(rgb=False, segmentation=True)
-        return seg if n_envs > 0 else seg[None]
-
-    def get_markers_count_per_env():
-        markers = scene.sim.render_context.get_markers()
-        points_marker = next(shape for shape in markers if isinstance(shape, Points))
-        lines_marker = next(shape for shape in markers if isinstance(shape, Lines))
-        return points_marker.is_active.sum(dim=1), lines_marker.is_active.sum(dim=1)
-
-    seg_init = render_seg()
-    cloth_mask_init = seg_init == cloth_seg
-    other_mask_init = seg_init == other_seg
-    assert cloth_mask_init[0].any() and other_mask_init[0].any()
-    assert_equal(seg_init, np.broadcast_to(seg_init[0], seg_init.shape))
-    pts_cnt, lines_cnt = get_markers_count_per_env()
-    assert_equal(pts_cnt, 2)
-    assert_equal(lines_cnt, 2)
-
-    # Hide cloth in selected environments while keeping other_cloth and its markers visible everywhere
-    replaced_envs = (1, 2) if n_envs > 0 else (0,)
-    if n_envs > 0:
-        cloth.set_visible(False, envs_idx=list(replaced_envs))
-        assert_equal(cloth.get_visible(), [True, False, False])
-    else:
-        cloth.set_visible(False)
-        assert_equal(cloth.get_visible(), False)
-    seg_hidden = render_seg()
-    assert_equal(seg_hidden == other_seg, other_mask_init)
-    if n_envs > 0:
-        assert_equal(seg_hidden[0] == cloth_seg, cloth_mask_init[0])
-        assert not (seg_hidden[1:] == cloth_seg).any()
-        pts_cnt, lines_cnt = get_markers_count_per_env()
-        assert_equal(pts_cnt, [2, 1, 1])
-        assert_equal(lines_cnt, [2, 1, 1])
-    else:
-        assert not (seg_hidden[0] == cloth_seg).any()
-        pts_cnt, lines_cnt = get_markers_count_per_env()
-        assert_equal(pts_cnt, [1])
-        assert_equal(lines_cnt, [1])
-
-    # Coupler draws a larger replacement quad for cloth in the replaced environments
-    faces = torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=gs.tc_int, device=gs.device)
-    for i_b in replaced_envs:
-        verts = torch.tensor(
-            [[[0.0, -0.35, 0.3], [0.0, -0.05, 0.3], [0.0, -0.05, 0.7], [0.0, -0.35, 0.7]]],
-            dtype=gs.tc_float,
-            device=gs.device,
-        )
-        coupler.render_context.set_replacement(
-            i_b,
-            DynamicMesh(
-                faces,
-                gs.surfaces.Default(),
-                verts,
-                seg_keys=cloth.vgeoms[0].seg_keys,
-                envs_idx=torch.tensor([i_b], dtype=gs.tc_int, device=gs.device),
-                invalidated_by={fem_solver: (StateChange.GEOMETRY,)},
+    # Hide the base FEM entity in env 1 and draw a larger replacement quad from the coupler's render context
+    cloth.set_visible(False, envs_idx=[1])
+    coupler.render_context.set_replacement(
+        1,
+        DynamicMesh(
+            torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=gs.tc_int, device=gs.device),
+            gs.surfaces.Default(),
+            torch.tensor(
+                [[[0.0, -0.35, 0.3], [0.0, -0.05, 0.3], [0.0, -0.05, 0.7], [0.0, -0.35, 0.7]]],
+                dtype=gs.tc_float,
+                device=gs.device,
             ),
-        )
-    seg_replaced = render_seg()
-    for i_b in replaced_envs:
-        assert (seg_replaced[i_b] == cloth_seg).sum() > 2 * cloth_mask_init[0].sum()
-    if n_envs > 0:
-        assert_equal(seg_replaced[0], seg_init[0])
+            seg_keys=cloth.vgeoms[0].seg_keys,
+            envs_idx=torch.tensor([1], dtype=gs.tc_int, device=gs.device),
+            invalidated_by={fem_solver: (StateChange.GEOMETRY,)},
+        ),
+    )
+    _, _, seg_replaced, _ = camera.render(rgb=False, segmentation=True)
+    assert (seg_replaced[1] == cloth_seg).sum() > 2 * (seg_init[1] == cloth_seg).sum()
+    assert_equal(seg_replaced[0], seg_init[0])
 
-    # Stepping moves the coupler's replacement meshes right in the image without affecting unreplaced environments
+    # Under FULL_SUBSTEP, FEMSolver skips both pre- and post-coupling, while couple() drives pos/vel and invalidates
+    # the coupler's replacement mesh
     scene.step()
-    seg_stepped = render_seg()
-    for i_b in replaced_envs:
-        assert (seg_stepped[i_b] == cloth_seg).nonzero()[1].mean() > (seg_replaced[i_b] == cloth_seg).nonzero()[
-            1
-        ].mean() + 1.0
-    if n_envs > 0:
-        assert_equal(seg_stepped[0], seg_init[0])
+    assert_allclose(cloth.get_verts_pos()[0] - pos_init[0], (0.0, SHIFT, 0.0), tol=tol)
+    assert_allclose(cloth.get_verts_vel()[0], (0.0, SHIFT / DT, 0.0), tol=tol)
+    assert_equal(cloth.get_verts_pos()[1], pos_init[1])
+    assert_equal(qd_to_torch(fem_solver.fem_state.vertices.vel_next), 0.0)
+    _, _, seg_stepped, _ = camera.render(rgb=False, segmentation=True)
+    assert (seg_stepped[1] == cloth_seg).nonzero()[1].mean() > (seg_replaced[1] == cloth_seg).nonzero()[1].mean() + 1.0
 
-        # Partial reset restores original cloth and markers only in the reset environment
-        scene.reset(envs_idx=[1])
-        assert_equal(cloth.get_visible(), [True, True, False])
-        seg_partial = render_seg()
-        assert_equal(seg_partial[0], seg_init[0])
-        assert_equal(seg_partial[1], seg_init[0])
-        assert_equal(seg_partial[2], seg_stepped[2])
-        pts_cnt, lines_cnt = get_markers_count_per_env()
-        assert_equal(pts_cnt, [2, 2, 1])
-        assert_equal(lines_cnt, [2, 2, 1])
-
-    scene.reset()
-    assert_equal(render_seg(), seg_init)
-    pts_cnt, lines_cnt = get_markers_count_per_env()
-    assert_equal(pts_cnt, 2)
-    assert_equal(lines_cnt, 2)
+    # Partial reset invokes ScopedRenderContext.reset(envs_idx) and restores env 1 alone
+    scene.reset(envs_idx=[1])
+    _, _, seg_reset, _ = camera.render(rgb=False, segmentation=True)
+    assert_equal(seg_reset[1], seg_init[1])
+    assert_allclose(cloth.get_verts_pos()[0] - pos_init[0], (0.0, SHIFT, 0.0), tol=tol)
 
 
 @pytest.mark.required

@@ -12,7 +12,7 @@ from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSu
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.render_context import Frames
+from genesis.engine.render_context import Frames, Lines, Points
 from genesis.engine.solvers.fem_solver import FEMScopedRenderContext
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import RasterizerCameraOptions
@@ -4202,6 +4202,16 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
                 link_frames=True,
             ),
         ),
+        fem_options=gs.options.FEMOptions(
+            vis=gs.options.FEMVisOptions(
+                constraints=True,
+            ),
+        ),
+        pbd_options=gs.options.PBDOptions(
+            vis=gs.options.PBDVisOptions(
+                constraints=True,
+            ),
+        ),
         vis_options=gs.options.VisOptions(
             segmentation_level="entity",
         ),
@@ -4265,6 +4275,15 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         )
     scene.build(n_envs=n_envs, env_spacing=(3.0, 3.0))
 
+    # Pin one FEM vertex with an offset target and one PBD particle so point and line constraint markers are drawn
+    fem_sphere.set_vertex_constraints(
+        verts_idx_local=[0],
+        target_poss=fem_sphere.get_verts_pos()[..., [0], :]
+        + torch.tensor([0.0, 0.0, 0.1], dtype=gs.tc_float, device=gs.device),
+    )
+    pbd_box.fix_particles(particles_idx_local=[0])
+    scene.reset(scene.get_state())
+
     # Refusals: foreign entity and envs_idx on non-parallelized scene
     with pytest.raises(gs.GenesisException, match="does not belong"):
         scene.sim.fem_solver.render_context.set_visible(rigid_box, False)
@@ -4282,35 +4301,47 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         _, _, seg, _ = camera.render(rgb=False, segmentation=True)
         return seg if n_envs > 0 else seg[None]
 
-    def get_link_frames_active():
-        frames = next(shape for shape in scene.sim.render_context.get_markers() if isinstance(shape, Frames))
-        return frames.is_active
+    def get_markers_state():
+        markers = scene.sim.render_context.get_markers()
+        frames = next(shape for shape in markers if isinstance(shape, Frames))
+        fem_lines = next(shape for shape in markers if isinstance(shape, Lines))
+        points_cnt = sum(shape.is_active.sum(dim=1) for shape in markers if isinstance(shape, Points))
+        return frames.is_active, fem_lines.is_active.sum(dim=1), points_cnt
 
     seg_normal_init = render_segs(is_debug=False)
     seg_debug_init = render_segs(is_debug=True)
     sensor_rgb_init = None if cam_sensor is None else cam_sensor.read().rgb.clone()
-    assert get_link_frames_active() is None
+    frames_active, lines_cnt, pts_cnt = get_markers_state()
+    assert frames_active is None
+    assert_equal(lines_cnt, 1)
+    assert_equal(pts_cnt, 2)
     for seg_id in seg_ids:
         assert (seg_normal_init == seg_id).any(axis=(1, 2)).all()
         assert (seg_debug_init == seg_id).any(axis=(1, 2)).all()
 
     if n_envs == 0:
-        # Hiding each entity removes it from normal view, debug view, link-frame markers, and camera sensor cache
+        # Hiding each entity removes it from normal view, debug view, markers, and camera sensor cache
         with torch.inference_mode():
             for entity in entities:
                 entity.set_visible(False)
         for entity in entities:
             assert_equal(entity.get_visible(), False)
-        assert_equal(get_link_frames_active(), [[False]])
+        frames_active, lines_cnt, pts_cnt = get_markers_state()
+        assert_equal(frames_active, [[False]])
+        assert_equal(lines_cnt, [0])
+        assert_equal(pts_cnt, [0])
         assert_equal(render_segs(is_debug=False), 0)
         assert_equal(render_segs(is_debug=True), 0)
         assert not torch.equal(cam_sensor.read().rgb, sensor_rgb_init)
 
-        # Showing entities again outside inference_mode restores visibility and link-frame markers
+        # Showing entities again outside inference_mode restores visibility and markers
         for entity in entities:
             entity.set_visible(True)
             assert_equal(entity.get_visible(), True)
-        assert get_link_frames_active() is None
+        frames_active, lines_cnt, pts_cnt = get_markers_state()
+        assert frames_active is None
+        assert_equal(lines_cnt, [1])
+        assert_equal(pts_cnt, [2])
         assert_equal(render_segs(is_debug=False), seg_normal_init)
         assert_equal(render_segs(is_debug=True), seg_debug_init)
         assert_equal(cam_sensor.read().rgb, sensor_rgb_init)
@@ -4323,7 +4354,10 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         expected = ([True, False, True], [True, False, False], [False, True, False])
         for entity, exp in zip(entities, expected):
             assert_equal(entity.get_visible(), exp)
-        assert_equal(get_link_frames_active(), [[True], [False], [True]])
+        frames_active, lines_cnt, pts_cnt = get_markers_state()
+        assert_equal(frames_active, [[True], [False], [True]])
+        assert_equal(lines_cnt, [1, 0, 0])
+        assert_equal(pts_cnt, [1, 1, 0])
         for is_debug in (False, True):
             seg = render_segs(is_debug=is_debug)
             for seg_id, exp in zip(seg_ids, expected):
@@ -4338,21 +4372,28 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         # Updating visibility outside inference_mode works cleanly
         rigid_box.set_visible(True, envs_idx=[1])
         assert_equal(rigid_box.get_visible(), [True, True, True])
-        assert get_link_frames_active() is None
+        frames_active, _, _ = get_markers_state()
+        assert frames_active is None
         assert (render_segs(is_debug=False)[1] == seg_ids[0]).any()
 
-        # Partial reset restores visibility only in the reset environment
+        # Partial reset restores visibility and markers only in the reset environment
         scene.reset(envs_idx=[1])
         assert_equal(fem_sphere.get_visible(), [True, True, False])
         assert_equal(pbd_box.get_visible(), [False, True, False])
+        _, lines_cnt, pts_cnt = get_markers_state()
+        assert_equal(lines_cnt, [1, 1, 0])
+        assert_equal(pts_cnt, [1, 2, 0])
         seg_partial = render_segs(is_debug=False)
         assert_equal((seg_partial == seg_ids[1]).any(axis=(1, 2)), [True, True, False])
         assert_equal((seg_partial == seg_ids[2]).any(axis=(1, 2)), [False, True, False])
 
-        # Full reset restores all entities across all environments
+        # Full reset restores all entities and markers across all environments
         scene.reset()
         for entity in entities:
             assert_equal(entity.get_visible(), [True, True, True])
-        assert get_link_frames_active() is None
+        frames_active, lines_cnt, pts_cnt = get_markers_state()
+        assert frames_active is None
+        assert_equal(lines_cnt, 1)
+        assert_equal(pts_cnt, 2)
         assert_equal(render_segs(is_debug=False), seg_normal_init)
         assert_equal(render_segs(is_debug=True), seg_debug_init)
