@@ -615,7 +615,25 @@ def test_sanitize_index_invalid_collections_rejection(index):
 
 
 @pytest.mark.required
-def test_tensor_read_write_mixed_selection():
+def test_tensor_read_write_mixed_selection(monkeypatch):
+    # See 'get_last_occurrence' in genesis/utils/misc.py.
+    def checked_scatter_reduce(fn):
+        def wrapped(*args, **kwargs):
+            tensor = args[0] if args else kwargs["input"]
+            reduce = args[4] if len(args) > 4 else kwargs.get("reduce")
+            if tensor.dtype == torch.int64 and reduce in ("amin", "amax"):
+                raise RuntimeError("64-bit integer atomic scatter_reduce is unsupported on Apple M1 / macOS 14.")
+            return fn(*args, **kwargs)
+
+        return wrapped
+
+    for obj, name, fn in (
+        (torch.Tensor, "scatter_reduce_", torch.Tensor.scatter_reduce_),
+        (torch.Tensor, "scatter_reduce", torch.Tensor.scatter_reduce),
+        (torch, "scatter_reduce", torch.scatter_reduce),
+    ):
+        monkeypatch.setattr(obj, name, checked_scatter_reduce(fn))
+
     tensor_ref = np.arange(20).reshape((4, 5))
     # Every form a selection of one axis takes, with the entries it selects. A trailing None leaves a single axis.
     selections = [

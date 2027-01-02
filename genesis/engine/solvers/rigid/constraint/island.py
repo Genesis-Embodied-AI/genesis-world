@@ -46,10 +46,13 @@ def func_read_factor_worklist(
             i_b = constraint_state.island.factor_worklist_env_idx[i_slot]
             i_island = constraint_state.island.factor_worklist_island_idx[i_slot]
     if is_iterating:
-        is_iterating = constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]
-    if is_iterating:
-        is_iterating = qd.cast(constraint_state.island.is_improved[i_island, i_b], qd.u1)
-        is_iterating = is_iterating and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+        if (
+            constraint_state.n_rows[i_b] <= 0
+            or not constraint_state.is_improved[i_b]
+            or not constraint_state.island.is_improved[i_island, i_b]
+            or func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+        ):
+            is_iterating = False
     if qd.static(rigid_config.has_island_above_tile_cap):
         if is_iterating:
             n_dofs = island_state.dof_slices.n_items[i_island, i_b]
@@ -99,8 +102,8 @@ def func_is_tree_island(
     """Whether the island solves each Newton system along its kinematic trees."""
     is_tree = False
     if qd.static(rigid_config.enable_tree_hessian):
-        if i_island >= 0:
-            is_tree = constraint_state.island.is_tree[i_island, i_b]
+        if i_island >= 0 and constraint_state.island.is_tree[i_island, i_b]:
+            is_tree = True
     return is_tree
 
 

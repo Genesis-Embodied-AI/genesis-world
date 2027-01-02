@@ -146,23 +146,23 @@ def test_custom_coupler(n_envs, plugin_registries, tmp_path, show_viewer, tol):
     class PluginEntry(Options):
         gain: float = 1.0
 
-    class IPCCouplerOptions(gs.options.BaseCouplerOptions):
+    class SAPCouplerOptions(gs.options.BaseCouplerOptions):
         entry: PluginEntry = PluginEntry()
 
-    class PluginIPCCoupler(ConveyorCoupler, Coupler[IPCCouplerOptions]):
+    class PluginSAPCoupler(ConveyorCoupler, Coupler[SAPCouplerOptions]):
         pass
 
     plugin_scene = gs.Scene(
-        coupler_options=IPCCouplerOptions(
+        coupler_options=SAPCouplerOptions(
             entry=PluginEntry(
                 gain=2.5,
             ),
         ),
         show_viewer=False,
     )
-    plugin_scene.export(tmp_path / "plugin_ipc.gscene")
-    restored = gs.Scene.load(tmp_path / "plugin_ipc.gscene", show_viewer=False)
-    assert isinstance(restored.sim.coupler, PluginIPCCoupler)
+    plugin_scene.export(tmp_path / "plugin_sap.gscene")
+    restored = gs.Scene.load(tmp_path / "plugin_sap.gscene", show_viewer=False)
+    assert isinstance(restored.sim.coupler, PluginSAPCoupler)
     assert_allclose(restored.options.coupler.entry.gain, 2.5, tol=tol)
 
 

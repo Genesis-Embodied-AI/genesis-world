@@ -363,12 +363,9 @@ def declared_schema(expect: dict) -> dict:
             if issubclass(declared, (IntEnum, StrEnum)):
                 layout[get_public_name(declared)] = _layout(declared)
             elif _has_declared_fields(declared):
-                for cls in _classes_by_name(declared).values():
-                    if cls in seen and cls is not declared:
-                        continue
-                    seen.add(cls)
-                    layout[get_public_name(cls)] = _layout(cls)
-                    declarations.extend(_declared_fields(cls).values())
+                layout[get_public_name(declared)] = _layout(declared)
+                declarations.extend(_declared_fields(declared).values())
+                declarations.extend(declared.__subclasses__())
     return layout
 
 

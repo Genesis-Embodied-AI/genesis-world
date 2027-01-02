@@ -1,13 +1,13 @@
+from enum import IntEnum, auto
 from typing import TYPE_CHECKING, Annotated, ClassVar
 
-from pydantic import ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 
 import quadrants as qd
-from quadrants.lang._quadrants_callable import QuadrantsCallable
 
 import genesis as gs
 from genesis.constants import STRUCTURE
-from genesis.typing import PositiveFloat, ValidFloat
+from genesis.typing import NonNegativeFloat, PositiveFloat, ValidFloat
 
 from ..base import Material, SamplerType
 
@@ -15,7 +15,19 @@ if TYPE_CHECKING:
     from genesis.engine.entities.mpm_entity import MPMEntity
 
 
-@qd.data_oriented
+class MPM_MODEL(IntEnum):
+    """The constitutive models of the material point method (MPM) materials, on which the kernels dispatch particles."""
+
+    COROTATED = auto()
+    NEOHOOKEAN = auto()
+    VON_MISES = auto()
+    YIELD_CLAMP = auto()
+    LIQUID = auto()
+    VISCOUS_LIQUID = auto()
+    SAND = auto()
+    SNOW = auto()
+
+
 class Base(Material["MPMEntity"]):
     """
     Base class for material point method (MPM) materials.
@@ -35,7 +47,7 @@ class Base(Material["MPMEntity"]):
     lam : float, optional
         The first Lame's parameter. Default is None, computed from E and nu.
     mu : float, optional
-        The second Lame's parameter. Default is None, computed from E and nu.
+        The second Lame's parameter, at least 0. Default is None, computed from E and nu.
     sampler : str, optional
         The default 'pbs' relaxes particles to uniform density inside the shape and caches the result after the slower
         first sampling. 'regular' fits a grid to the bounds, which can leave stair steps on the surface.
@@ -43,19 +55,16 @@ class Base(Material["MPMEntity"]):
         tolerance. 'random' draws points uniformly, which can cause local density fluctuations.
     """
 
-    # The kernel functions of a material are methods, which pydantic would otherwise take for fields
-    model_config = ConfigDict(ignored_types=(QuadrantsCallable,))
-
     structure: ClassVar[STRUCTURE] = STRUCTURE.TEARABLE
 
-    # The plastic volume ratio of a particle at rest
+    # The plastic state of a particle at rest: a volume ratio, or its logarithm for the sand
     _default_Jp: ClassVar[float] = 1.0
 
     E: PositiveFloat = 1e6
     nu: Annotated[ValidFloat, Field(gt=-1.0, lt=0.5)] = 0.2
     rho: PositiveFloat = 1000.0
     lam: ValidFloat | None = None
-    mu: ValidFloat | None = None
+    mu: NonNegativeFloat | None = None
     sampler: SamplerType = "pbs"
 
     # The Lame parameters left out derive from 'E' and 'nu', validated before them as they are declared first. Either
@@ -76,26 +85,41 @@ class Base(Material["MPMEntity"]):
         return lam
 
     @property
-    def needs_svd(self) -> bool:
-        """Whether the material reads the singular value decomposition of the deformation gradient."""
-        return True
-
-    @qd.func
-    def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        """Return the deformation gradient, its singular values and the plastic volume ratio once plasticity applies.
-
-        `F_tmp` is the deformation gradient of the substep, `U`, `S` and `V` its singular value decomposition, `J` its
-        determinant, `Jp` the plastic volume ratio of the particle and `eps` the tolerance of the norms.
-        """
+    def model_id(self) -> MPM_MODEL:
+        """The constitutive model of the material, on which the material point method (MPM) kernels dispatch."""
         raise NotImplementedError
 
-    @qd.func
-    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        """Return the Kirchhoff stress of a particle of deformation gradient `F_new` (see 'update_F_S_Jp').
 
-        `actu` is the actuation of the particle and `m_dir` the direction of its muscle fibers.
-        """
-        stress = 2 * self.mu * (F_new - U @ V.transpose()) @ F_new.transpose() + qd.Matrix.identity(
-            gs.qd_float, 3
-        ) * self.lam * J * (J - 1)
-        return stress
+@qd.func
+def func_diagonal_matrix(v: qd.types.vector(3)):
+    """Return the diagonal matrix whose diagonal entries are the components of a 3-vector."""
+    return qd.Matrix(
+        [
+            [v[0], 0.0, 0.0],
+            [0.0, v[1], 0.0],
+            [0.0, 0.0, v[2]],
+        ],
+        dt=gs.qd_float,
+    )
+
+
+@qd.func
+def func_diagonal(M: qd.types.matrix(3, 3)):
+    """Return the diagonal of a matrix, the inverse of 'func_diagonal_matrix'."""
+    return qd.Vector([M[0, 0], M[1, 1], M[2, 2]], dt=gs.qd_float)
+
+
+@qd.func
+def func_volumetric_stress(lam: float, J: float):
+    """Return the Kirchhoff stress of the volume change alone, which the fixed corotated model and liquids share."""
+    return qd.Matrix.identity(gs.qd_float, 3) * lam * J * (J - 1)
+
+
+@qd.func
+def func_corotated_stress(mu: float, lam: float, J: float, F: qd.types.matrix(3, 3), R: qd.types.matrix(3, 3)):
+    """
+    Return the Kirchhoff stress of the fixed corotated model.
+
+    `R` is the rotation of the polar decomposition of the deformation gradient `F`.
+    """
+    return 2 * mu * (F - R) @ F.transpose() + func_volumetric_stress(lam, J)
