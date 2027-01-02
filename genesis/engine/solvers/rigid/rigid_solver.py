@@ -98,6 +98,7 @@ from .abd.accessor import (
     kernel_control_dofs_position_velocity,
     kernel_control_dofs_velocity,
     kernel_get_links_acc,
+    kernel_get_links_spatial_inertia_inv,
     kernel_get_links_vel,
     kernel_set_dofs_act_bias,
     kernel_set_dofs_act_gain,
@@ -886,6 +887,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         # tile sooner, while the tree factor only needs the paths of its active coupling rows.
         n_gpu_units = max(get_gpu_core_count() // get_gpu_cores_per_unit(), 1)
         max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
+        self._max_chain_dofs = max_chain_dofs
         chain_dofs_min = 30
         is_large_batch = self.n_envs_ >= 32 * n_gpu_units
         if gs.backend != gs.cpu and not is_elliptic:
@@ -3362,6 +3364,73 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             return tensor, mass_mat_D_inv
 
         return tensor
+
+    @scoped_kind(
+        DataKind.DERIVED,
+        *map(attrgetter, ("rigid_info.mass_mat", "rigid_info.mass_mat_L", "rigid_info.mass_mat_D_inv")),
+    )
+    def get_links_spatial_inertia_inv(self, links_idx=None, envs_idx=None, *, pos=None) -> torch.Tensor:
+        """Return the operational-space inverse inertia matrix at a world point on each selected link.
+
+        Evaluates ``J M^-1 J^T`` in the current configuration from the spatial Jacobian ``J`` of each point and the
+        joint-space mass matrix ``M`` of each link's kinematic tree (armature included). The top-left 3x3 block maps a
+        linear impulse at the point to its linear velocity change, the bottom-right 3x3 block maps an angular impulse to
+        the link's angular velocity change, and the off-diagonal blocks capture their coupling.
+
+        Parameters
+        ----------
+        links_idx : None | int | array_like, optional
+            The indices of the links. If None, all links will be considered. Defaults to None.
+        envs_idx : None | int | array_like, optional
+            The environments, all of them if None. Defaults to None.
+        pos : None | array_like, optional
+            World-frame points at which to evaluate the spatial Jacobian, broadcastable to
+            ``(n_envs_selected, n_links_selected, 3)``. Evaluated at the origin of each selected link when None.
+            Defaults to None.
+
+        Returns
+        -------
+        spatial_inertia_inv : torch.Tensor
+            Symmetric positive semi-definite 6x6 inverse inertia matrices, of shape ``(n_links_selected, 6, 6)`` when
+            ``n_envs == 0`` or ``(n_envs_selected, n_links_selected, 6, 6)`` otherwise.
+        """
+        pos_t, links_idx, envs_idx = self._sanitize_io_variables(
+            pos, links_idx, self.n_links, "links_idx", envs_idx, (3,), skip_allocation=True, accumulate=True
+        )
+        n_envs_selected, n_links_selected = len(envs_idx), len(links_idx)
+        if n_links_selected == 0 or n_envs_selected == 0 or self._max_chain_dofs == 0:
+            spatial_inertia_inv = torch.zeros(
+                (n_envs_selected, n_links_selected, 6, 6), dtype=gs.tc_float, device=gs.device
+            )
+            return spatial_inertia_inv[0] if self.n_envs == 0 else spatial_inertia_inv
+
+        spatial_inertia_inv = torch.empty(
+            (n_envs_selected, n_links_selected, 6, 6), dtype=gs.tc_float, device=gs.device
+        )
+        chain_jac_T = torch.empty(
+            (n_links_selected, self._max_chain_dofs, 6, n_envs_selected), dtype=gs.tc_float, device=gs.device
+        )
+        has_pos = pos_t is not None
+        if not has_pos:
+            pos_t = spatial_inertia_inv.new_empty((0, 0, 3))
+        elif self.n_envs == 0:
+            pos_t = pos_t[None]
+
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+        kernel_get_links_spatial_inertia_inv(
+            links_idx,
+            envs_idx,
+            pos_t,
+            spatial_inertia_inv,
+            chain_jac_T,
+            self.dyn_state,
+            self.dyn_info,
+            self.rigid_info,
+            self.rigid_config,
+            has_pos,
+        )
+        return spatial_inertia_inv[0] if self.n_envs == 0 else spatial_inertia_inv
 
     def get_kinetic_energy(self, links_idx=None, dofs_idx=None, envs_idx=None):
         """Get the kinetic energy of the specified links and DOFs in Joules [J] (translational + rotational).

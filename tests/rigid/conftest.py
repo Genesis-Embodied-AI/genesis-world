@@ -1900,6 +1900,36 @@ def urdf_reordered_sibling_joints():
 
 
 @pytest.fixture(scope="session")
+def spatial_inertia_inv_bodies():
+    """Generate an MJCF model containing a free anisotropic rod, a hinged wheel, a prismatic slider, a spherical-joint
+    pendulum, a coupled free-base and hinged-lid tree, and a fixed link."""
+    mjcf = ET.Element("mujoco", model="spatial_inertia_inv_bodies")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    rod = ET.SubElement(worldbody, "body", name="rod", pos="0 0 1")
+    ET.SubElement(rod, "freejoint")
+    ET.SubElement(rod, "geom", type="box", size="0.3 0.02 0.02", density="1000")
+    wheel = ET.SubElement(worldbody, "body", name="wheel", pos="2 0 1")
+    ET.SubElement(wheel, "joint", type="hinge", axis="0 1 0")
+    ET.SubElement(wheel, "geom", type="box", size="0.15 0.03 0.01", density="500")
+    ET.SubElement(wheel, "geom", type="box", size="0.01 0.03 0.15", density="500")
+    slider = ET.SubElement(worldbody, "body", name="slider", pos="4 0 1")
+    ET.SubElement(slider, "joint", type="slide", axis="0 0 1")
+    ET.SubElement(slider, "geom", type="box", size="0.05 0.05 0.05", mass="2.0")
+    ball = ET.SubElement(worldbody, "body", name="ball", pos="6 0 1")
+    ET.SubElement(ball, "joint", type="ball")
+    ET.SubElement(ball, "geom", type="capsule", fromto="0 0 0 0 0 -0.4", size="0.03", mass="1.5")
+    base = ET.SubElement(worldbody, "body", name="base", pos="8 0 1")
+    ET.SubElement(base, "freejoint")
+    ET.SubElement(base, "geom", type="box", size="0.1 0.1 0.09", mass="99")
+    lid = ET.SubElement(base, "body", name="lid", pos="0 0 0.1")
+    ET.SubElement(lid, "joint", type="hinge", axis="0 0 1")
+    ET.SubElement(lid, "geom", type="box", size="0.1 0.1 0.01", mass="1")
+    fixed = ET.SubElement(worldbody, "body", name="fixed", pos="10 0 1")
+    ET.SubElement(fixed, "geom", type="box", size="0.1 0.1 0.1", mass="1")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def three_sliding_boxes():
     """Generate an MJCF model with three free boxes spaced along y."""
     mjcf = ET.Element("mujoco", model="three_sliding_boxes")

@@ -187,7 +187,7 @@ class Visualizer(BuildableMixin, RBC):
         # often the window refreshes ('update_visualizer' of 'Scene.step'). The window only repaints when a refresh is
         # due, so that a loop of setters does not pay one repaint per call.
         def refresh_viewer(changes: frozenset[StateChange], **indices: IndexType | None) -> None:
-            if self._viewer is not None and self._viewer.update_on_setters:
+            if self._is_built and self._viewer is not None and self._viewer.update_on_setters:
                 self._context.update()
                 self._viewer.update()
 

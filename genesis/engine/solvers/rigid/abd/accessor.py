@@ -20,7 +20,7 @@ from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
 
-from .forward_dynamics import func_refresh_links_invweight_and_meaninertia
+from .forward_dynamics import func_link_last_dof, func_refresh_links_invweight_and_meaninertia
 from .misc import func_apply_link_external_wrench, func_equality_links, func_wake_up_island
 
 
@@ -880,6 +880,78 @@ def kernel_get_links_acc(
 
         for i in qd.static(range(3)):
             tensor[i_b_, i_l_, i] = acc_classic_lin[i]
+
+
+@qd.kernel(fastcache=True)
+def kernel_get_links_spatial_inertia_inv(
+    links_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    pos: qd.types.ndarray(element_dim=1),
+    spatial_inertia_inv: qd.types.ndarray(element_dim=2),
+    chain_jac_T: qd.types.ndarray(),
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    has_pos: qd.template(),
+):
+    """Evaluate the operational-space inverse inertia ``J M^-1 J^T`` at a world point on each selected link.
+
+    Because the joint-space mass matrix factors last-to-first as ``M = L^T D L`` with ``L`` nonzero only on ancestors
+    within each mass block, ``L^-T J^T`` stays supported on each link's ancestor chain alone while still carrying the
+    apparent inertia of free descendants and siblings already eliminated into ``L`` and ``D``. The inverse inertia then
+    reduces to ``(L^-T J^T)^T D^-1 (L^-T J^T)`` in a single upward sweep along the ancestor chain.
+    """
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_l_, i_b_ in qd.ndrange(links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(rigid_info.mass_mat_L))):
+        i_l = links_idx[i_l_]
+        i_b = envs_idx[i_b_]
+        i_d_last = func_link_last_dof(i_l, i_b, dyn_info, rigid_config)
+        inertia_inv = qd.Matrix.zero(gs.qd_float, 6, 6)
+        if i_d_last >= 0:
+            point = dyn_state.links.pos[i_l, i_b]
+            if qd.static(has_pos):
+                point = pos[i_b_, i_l_]
+            offset = point - dyn_state.links.root_COM[i_l, i_b]
+
+            n_chain = 0
+            i_d = i_d_last
+            for _ in range(chain_jac_T.shape[1]):
+                if i_d < 0:
+                    break
+                cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
+                cdof_lin = dyn_state.dofs.cdof_vel[i_d, i_b] + cdof_ang.cross(offset)
+                for i in qd.static(range(3)):
+                    chain_jac_T[i_l_, n_chain, i, i_b_] = cdof_lin[i]
+                    chain_jac_T[i_l_, n_chain, i + 3, i_b_] = cdof_ang[i]
+                n_chain = n_chain + 1
+                i_d = rigid_info.dofs_parent_idx[i_d]
+
+            i_d = i_d_last
+            for i_chain in range(n_chain):
+                jac_row = qd.Vector.zero(gs.qd_float, 6)
+                for i in qd.static(range(6)):
+                    jac_row[i] = chain_jac_T[i_l_, i_chain, i, i_b_]
+                d_inv = rigid_info.mass_mat_D_inv[i_d, i_b]
+                for i in qd.static(range(6)):
+                    d_inv_row_i = d_inv * jac_row[i]
+                    for j in qd.static(range(i, 6)):
+                        inertia_inv[i, j] = inertia_inv[i, j] + d_inv_row_i * jac_row[j]
+                i_d_block_start = rigid_info.dofs_mass_block_start[i_d]
+                j_d = rigid_info.dofs_parent_idx[i_d]
+                for j_chain in range(i_chain + 1, n_chain):
+                    if j_d < i_d_block_start:
+                        break
+                    L_ij = rigid_info.mass_mat_L[i_d, j_d, i_b]
+                    for i in qd.static(range(6)):
+                        chain_jac_T[i_l_, j_chain, i, i_b_] = chain_jac_T[i_l_, j_chain, i, i_b_] - L_ij * jac_row[i]
+                    j_d = rigid_info.dofs_parent_idx[j_d]
+                i_d = rigid_info.dofs_parent_idx[i_d]
+
+        for i in qd.static(range(6)):
+            for j in qd.static(range(i + 1, 6)):
+                inertia_inv[j, i] = inertia_inv[i, j]
+        spatial_inertia_inv[i_b_, i_l_] = inertia_inv
 
 
 @qd.kernel(fastcache=True)

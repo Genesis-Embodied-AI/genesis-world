@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING, override
 
 import numpy as np
+import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -23,6 +24,20 @@ if TYPE_CHECKING:
 MIN_PICKABLE_MASS = 1e-3
 # m/s^2 - acceleration a grab pulls with at one 'spring_slack' from the cursor
 GRAB_ACC = 10.0
+# Numerical rank factor for 3x3 operational-space inverse inertia pseudoinverses, scaled by machine epsilon so
+# floating-point nullspace and Schur-complement cancellation noise is discarded without dropping valid axes.
+SPATIAL_INERTIA_INV_RCOND_FACTOR = 100.0
+
+
+def _psd_pinv(matrix: np.ndarray, scale: float | None = None) -> np.ndarray:
+    eigvals, eigvecs = np.linalg.eigh(matrix)
+    scale_ref = float(eigvals[-1]) if scale is None else scale
+    if scale_ref <= gs.EPS:
+        return np.zeros((3, 3), dtype=gs.np_float)
+    rcond = SPATIAL_INERTIA_INV_RCOND_FACTOR * float(np.finfo(gs.np_float).eps)
+    threshold = max(gs.EPS, rcond * scale_ref)
+    eigvals_inv = np.where(eigvals > threshold, 1.0 / np.maximum(eigvals, threshold), 0.0)
+    return (eigvecs * eigvals_inv) @ eigvecs.T
 
 
 class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
@@ -71,6 +86,26 @@ class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
         plane_color = (*self.options.color[:3], self.options.color[3] * 0.5)
         plane_vmesh, _ = create_plane(plane_size=(0.3, 0.3), color_or_texture=plane_color, double_sided=True)
         self._plane_mesh = plane_vmesh
+
+        # Pre-compile every solver kernel and read path the plugin uses during interactive grabs so the first click
+        # neither stalls the viewer nor races a threaded raycast (see quadrants#887 in Raycaster.__init__).
+        solver = scene.rigid_solver
+        if solver.is_active and solver.n_dofs > 0:
+            envs_idx = 0 if solver.n_envs > 0 else None
+            zero_vec = np.zeros(3, dtype=gs.np_float)
+            if self.options.use_force:
+                solver.get_links_vel(0, envs_idx, relative=False)
+                solver.get_links_ang(0, envs_idx)
+                solver.get_links_COM(0, envs_idx if solver.is_links_info_batched else None)
+                solver.get_links_spatial_inertia_inv(0, envs_idx, pos=zero_vec)
+                solver.apply_links_external_wrench(zero_vec, zero_vec, links_idx=(), envs_idx=envs_idx, pos=zero_vec)
+            else:
+                solver.set_base_links_pos(zero_vec, links_idx=(), envs_idx=envs_idx, relative=False)
+                solver.set_dofs_velocity(None, dofs_idx=(), envs_idx=envs_idx)
+                if solver.collider is not None and solver.n_envs > 0:
+                    solver.collider.reset(torch.zeros(solver.n_envs, dtype=torch.bool, device=gs.device))
+            solver.get_links_pos(0, envs_idx, relative=False)
+            solver.get_links_quat(0, envs_idx, relative=False)
 
     @override
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> EVENT_HANDLE_STATE:
@@ -326,85 +361,61 @@ class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
         held_point_env_local = gu.transform_by_trans_quat(self._held_point_local, link_pos, link_quat)
         control_point_env_local = control_point - self._env_offset
 
-        # What the dynamics spins this link about, read live: a center of mass set at runtime moves it, and a drag
-        # worked out around the authored one pulls about a point the solver does not turn on. Per environment only where
-        # link info is batched, which is the only case where the grabbed one has its own.
+        # What the dynamics spins this link about, read live: a center of mass set at runtime moves it. Per environment
+        # only where link info is batched, which is the only case where the grabbed one has its own.
         solver = self._held_link.solver
         envs_idx_info = self._interact_env_idx if solver.is_links_info_batched else None
         com_local = tensor_to_array(solver.get_links_COM(self._held_link.idx, envs_idx_info))[..., 0, :]
-        # The grabbed link drags the rest of its kinematic tree along, so the spring carries the apparent inertia of the
-        # tree at that link rather than the inertia of the link alone. Its constraint inverse weights are the inverse
-        # apparent mass and inertia at its center of mass in the neutral configuration (see 'func_init_link_invweight').
-        # Either is zero where the link cannot move that way, hence inverse quantities throughout.
-        invweight = tensor_to_array(solver.get_links_invweight(self._held_link.idx, envs_idx_info))[..., 0, :]
         if envs_idx_info is not None:
-            com_local, invweight = com_local[0], invweight[0]
-        inv_mass, inv_inertia = invweight
+            com_local = com_local[0]
         arm_in_world = gu.transform_by_quat(self._held_point_local - com_local, link_quat)
 
-        pos_err_v = control_point_env_local - held_point_env_local
+        # Full 6x6 operational-space inverse inertia at the grabbed point in the current configuration (J M^-1 J^T),
+        # capturing kinematic constraints, anisotropic inertia and coupled articulated trees along every direction.
+        spatial_inertia_inv = tensor_to_array(
+            solver.get_links_spatial_inertia_inv(self._held_link.idx, envs_idx, pos=held_point_env_local)
+        )[..., 0, :, :]
+        if envs_idx is not None:
+            spatial_inertia_inv = spatial_inertia_inv[0]
+        lin_inertia_inv = spatial_inertia_inv[:3, :3]
+        coupling_inertia_inv = spatial_inertia_inv[:3, 3:]
+        ang_inertia_inv = spatial_inertia_inv[3:, 3:]
+        lin_inertia_inv_pinv = _psd_pinv(lin_inertia_inv)
+
+        pos_err = control_point_env_local - held_point_env_local
+        point_vel = lin_vel + np.cross(ang_vel, held_point_env_local - link_pos)
 
         # A link at rest hangs below its center of mass with the spring carrying its whole weight, so the slack alone
         # fixes the natural frequency. The correction offsets the step of free fall the softened solve settles short.
         nominal_freq = np.sqrt(GRAB_ACC / self.options.spring_slack)
         natural_freq = nominal_freq / max(1.0 - dt * nominal_freq, gs.EPS)
 
-        # Approximate spring-damper along each axis
-        total_impulse = np.zeros(3, dtype=gs.np_float)
-        for i in range(3):
-            body_point_vel = lin_vel + np.cross(ang_vel, arm_in_world)
-            vel_err_v = -body_point_vel
+        # Implicit critically damped spring-damper along every movable direction of the grabbed point: solving for the
+        # impulse that lands the end-of-step point velocity on the spring-damper response keeps the damping ratio at
+        # unity for any stiffness and timestep, while constrained directions in the nullspace receive zero push.
+        freq_dt = dt * natural_freq
+        denom_inv = 1.0 / (1.0 + freq_dt) ** 2
+        pos_gain = (freq_dt / (1.0 + freq_dt)) ** 2 / dt
+        vel_gain = freq_dt * (2.0 + freq_dt) * denom_inv
+        impulse_spring = lin_inertia_inv_pinv @ (pos_gain * pos_err - vel_gain * point_vel)
 
-            direction = np.zeros(3, dtype=gs.np_float)
-            direction[i] = 1.0
-
-            pos_err = np.dot(direction, pos_err_v)
-            vel_err = np.dot(direction, vel_err_v)
-
-            # Inverse of the virtual mass, the apparent inertia of the grabbed point along the direction. A grabbed
-            # point that cannot move along it takes no impulse.
-            arm_x_dir = np.cross(arm_in_world, direction)
-            inv_virtual_mass = inv_mass + inv_inertia * np.dot(arm_x_dir, arm_x_dir)
-            if inv_virtual_mass < gs.EPS:
-                continue
-
-            # A critically damped spring on the apparent mass of the grabbed point along the direction, which moves
-            # every grabbed point alike, a link whose center of mass cannot translate included.
-            damping_coeff = 2.0 * natural_freq
-            # Solving for the impulse that lands the end-of-step velocity on the spring-damper response holds that
-            # damping ratio at any stiffness. A held force would only do so while dt stays below 1 / frequency.
-            softness = inv_virtual_mass / (dt * (damping_coeff + dt * natural_freq**2))
-            bias_rate = natural_freq**2 / (damping_coeff + dt * natural_freq**2)
-            impulse = (vel_err + bias_rate * pos_err) / (inv_virtual_mass + softness)
-
-            lin_vel += direction * impulse * inv_mass
-            ang_vel += inv_inertia * arm_x_dir * impulse
-
-            total_impulse[i] = impulse
-
-        # A rotation about the grabbed point leaves that point where it is, so the spring-damper above is blind to the
-        # pendulum swinging under the cursor. Twice its frequency damps it at least critically, and the cap keeps a
-        # grab near the center of mass, where the pendulum degenerates, from freezing rotation outright.
+        # A rotation that leaves the grabbed point fixed is invisible to the linear spring above (e.g. a pendulum
+        # swinging under the cursor). Twice its frequency damps it at least critically, and the cap keeps a grab near
+        # the center of mass, where the pendulum degenerates, from freezing rotation outright. Its effective inverse
+        # inertia is the Schur complement of the linear block, which vanishes automatically when no rotation can leave
+        # the grabbed point fixed (such as a rim-grabbed hinge). The reaction impulse keeps this swing damping from
+        # disturbing the grabbed point velocity set by the spring above.
         arm_length = np.linalg.norm(arm_in_world)
         swing_freq = min(2.0 * np.sqrt(GRAB_ACC / (arm_length + gs.EPS)), natural_freq)
-        # That swing pivots about the grabbed point, hence the inertia about it: the apparent inertia, plus the apparent
-        # mass at the arm for the rotations normal to it. Solving for the end-of-step angular velocity keeps the decay
-        # from overshooting when the two differ widely. The apparent inertia being isotropic, the solve splits into the
-        # rotation about the arm and the rotations normal to it. A link that cannot rotate does not swing.
-        torque = np.zeros(3, dtype=gs.np_float)
-        if inv_inertia > gs.EPS:
-            decay = 1.0 + dt * swing_freq
-            ang_vel_next = ang_vel / decay
-            if arm_length > gs.EPS:
-                arm_dir = arm_in_world / arm_length
-                ang_vel_normal = ang_vel - np.dot(ang_vel, arm_dir) * arm_dir
-                # The decay of the normal rotations, scaled by 'inv_mass' like the spring-damper above. A link whose
-                # center of mass cannot translate cannot swing about the grabbed point: its rotations normal to the arm
-                # move that point, which the spring-damper damps already.
-                decay_normal = inv_mass * decay + dt * swing_freq * inv_inertia * arm_length**2
-                decay_normal_inv = inv_mass / decay_normal if inv_mass > gs.EPS else 1.0
-                ang_vel_next += (decay_normal_inv - 1.0 / decay) * ang_vel_normal
-            torque = (ang_vel_next - ang_vel) / (inv_inertia * dt)
+        swing_inertia_inv = ang_inertia_inv - coupling_inertia_inv.T @ lin_inertia_inv_pinv @ coupling_inertia_inv
+        swing_inertia_inv = 0.5 * (swing_inertia_inv + swing_inertia_inv.T)
+        swing_inertia_inv_pinv = _psd_pinv(swing_inertia_inv, scale=float(np.trace(ang_inertia_inv)))
+        ang_vel_post_spring = ang_vel + coupling_inertia_inv.T @ impulse_spring
+        swing_decay = dt * swing_freq / (1.0 + dt * swing_freq)
+        impulse_torque = -swing_decay * (swing_inertia_inv_pinv @ ang_vel_post_spring)
+        impulse_force = impulse_spring - lin_inertia_inv_pinv @ (coupling_inertia_inv @ impulse_torque)
 
         # The force acts at the grabbed point, so its moment about the center of mass swings the body to the cursor
-        self._held_link.apply_external_wrench(total_impulse / dt, torque, envs_idx=envs_idx, pos=held_point_env_local)
+        self._held_link.apply_external_wrench(
+            impulse_force / dt, impulse_torque / dt, envs_idx=envs_idx, pos=held_point_env_local
+        )
