@@ -182,11 +182,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     def _register_solver(self, solver: "Solver") -> None:
         spec_cls = solver.entity_spec_cls
-        if spec_cls is None:
-            gs.raise_exception(
-                f"{type(solver).__name__} declares no entity spec class to simulate. State it as the second generic "
-                "argument of Solver, e.g. 'class MySolver(Solver[MyOptions, MySpec])'."
-            )
         existing = self._solvers_by_spec_cls.get(spec_cls)
         if existing is not None:
             gs.raise_exception(
@@ -205,7 +200,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if "solver_options_cls" in spec_cls.__dict__ and spec_cls.solver_options_cls is not None:
                 solver_options = self.scene.options._resolve_member(spec_cls.solver_options_cls())
                 solver = SOLVERS_MAP.create(solver_options, self)
-                if solver.entity_spec_cls is None or not issubclass(spec_cls, solver.entity_spec_cls):
+                if not issubclass(spec_cls, solver.entity_spec_cls):
                     gs.raise_exception(
                         f"{type(solver).__name__} (registered for {spec_cls.solver_options_cls.__name__}) "
                         f"does not claim entity spec '{spec_cls.__name__}'."
@@ -892,9 +887,13 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for solver in self._solvers:
             if type(solver) is solver_cls:
                 return solver
-        if solver_cls.entity_spec_cls is not None:
+        target_spec_cls = next(
+            (base.__dict__["entity_spec_cls"] for base in solver_cls.__mro__ if "entity_spec_cls" in base.__dict__),
+            None,
+        )
+        if target_spec_cls is not None:
             for solver in self._solvers:
-                if isinstance(solver, solver_cls) and solver.entity_spec_cls is solver_cls.entity_spec_cls:
+                if isinstance(solver, solver_cls) and solver.entity_spec_cls is target_spec_cls:
                     return solver
             return None
         for solver in self._solvers:

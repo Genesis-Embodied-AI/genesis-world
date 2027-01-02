@@ -641,7 +641,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # runs its substep whole (see 'Coupler.resolve_handover')
     stage_cls: ClassVar[type[IntEnum] | None] = None
     # The entity spec class whose entities the solver simulates, recorded from the second generic argument of 'Solver'
-    entity_spec_cls: ClassVar[type[gs.entities.Spec] | None] = None
+    entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.Entity
     # Argument names of '@mutates' methods holding written item indices (see 'ChangeLog')
@@ -649,7 +649,6 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
-        SOLVERS_MAP.record(cls, Solver)
         args = get_stated_args(cls, Solver)
         if len(args) >= 2 and args[1] is not gs.entities.Spec and not isinstance(args[1], TypeVar):
             spec_cls = args[1]
@@ -659,6 +658,16 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                     f"of Solver, got {spec_cls!r}."
                 )
             cls.entity_spec_cls = spec_cls
+        if (
+            args
+            and not isinstance(args[0], TypeVar)
+            and not any("entity_spec_cls" in base.__dict__ for base in cls.__mro__)
+        ):
+            gs.raise_exception(
+                f"{cls.__name__} declares no entity spec class to simulate. State it as the second generic argument "
+                f"of Solver, e.g. 'class {cls.__name__}(Solver[MyOptions, MySpec])'."
+            )
+        SOLVERS_MAP.record(cls, Solver)
 
     def __init__(self, sim: "Simulator", options: OptionsT):
         self._uid = gs.UID()
