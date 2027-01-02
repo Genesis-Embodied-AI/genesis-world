@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from itertools import chain
 from typing import Any, NamedTuple, Protocol
 
+import numpy as np
 import torch
 
 import quadrants as qd
@@ -2297,6 +2298,8 @@ class _MethodWrites(NamedTuple):
     """The indices into each change log's state-refresh table (see 'register_refresh' and '_ARRAY_READERS')."""
     logs_items_params: tuple[tuple["weakref.ref[ChangeLog]", tuple[tuple[str, int], ...]], ...]
     """The arguments naming items a write reaches, with their positional index (-1 if keyword-only), by change log."""
+    selection_params: tuple[tuple[str, int], ...]
+    """The environment and item selection arguments whose emptiness makes a call a no-op."""
 
 
 # What each tagged method writes, by object, cleared by a registration of arrays (see 'ChangeLog.register_arrays').
@@ -2316,10 +2319,14 @@ def _method_writes(
     writes, state_refreshes = _get_write_effects(written, written, inferred=True)
     is_model = any(write.is_model for write in writes)
     logs_items_params = []
+    selection_params = [("envs_idx", i_arg_by_name.get("envs_idx", -1))] if "envs_idx" in param_names else []
     for log in dict.fromkeys((owner_log, *(log for log, _ in written))):
         items_params = tuple((name, i_arg_by_name.get(name, -1)) for name in log._items_args if name in param_names)
         logs_items_params.append((weakref.ref(log), items_params))
-    return _MethodWrites(writes, is_model, state_refreshes, tuple(logs_items_params))
+        selection_params.extend(items_params)
+    return _MethodWrites(
+        writes, is_model, state_refreshes, tuple(logs_items_params), tuple(dict.fromkeys(selection_params))
+    )
 
 
 class scoped_kind:
@@ -2471,6 +2478,19 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                 method_writes = owners_writes[self] = _method_writes(
                     method, self, solver.changelog, self_name, i_arg_by_name, param_names
                 )
+            # A call selecting no environment or item modifies no state: run its validation and kernel compilation
+            # untracked so the change log, eager subscribers and rollout graph stay untouched.
+            n_args = len(args)
+            for name, i_arg in method_writes.selection_params:
+                selection = args[i_arg] if 0 <= i_arg < n_args else kwargs.get(name)
+                if selection is not None and not isinstance(selection, int):
+                    if (isinstance(selection, (tuple, list, range)) and not selection) or (
+                        isinstance(selection, (np.ndarray, torch.Tensor))
+                        and selection.ndim > 0
+                        and selection.shape[0] == 0
+                    ):
+                        with untracked_launches():
+                            return method(self, *args, **kwargs)
             if method_writes.is_model:
                 if solver.is_recording:
                     if has_tracked_tensor((*args, *kwargs.values())):

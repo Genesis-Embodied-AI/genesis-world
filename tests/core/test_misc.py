@@ -972,6 +972,17 @@ def test_solver_state_change_trackers(show_viewer):
     assert_equal(cube.get_links_acc(), links_acc)
     assert not solver.changelog.is_modified()
 
+    # Empty selections modify no state, so they neither record changes nor notify eager subscribers
+    eager_events.clear()
+    solver.apply_links_external_wrench((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), links_idx=(), envs_idx=0)
+    solver.set_base_links_pos((0.0, 0.0, 0.0), links_idx=(), envs_idx=0)
+    solver.set_dofs_velocity(None, dofs_idx=(), envs_idx=0)
+    cube.set_pos((0.0, 0.0, 0.0), envs_idx=[])
+    assert not eager_events
+    assert input_tracker.pull() is None
+    assert geometry_tracker.pull() is None
+    assert dynamics_tracker.pull() is None
+
     # A tracker of the items reports the environments and the items each write names, as given, a step reaching every
     # one of them
     items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, track_item_indices=True)
