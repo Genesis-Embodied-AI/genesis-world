@@ -911,8 +911,8 @@ def test_mouse_interaction_plugin(
             for _ in range(n_settle_steps):
                 scene.step()
             if n_settle_steps > 0:
-                settled_ang = tensor_to_array(link.get_ang(envs_idx=target_env_idx).squeeze(0))
-                assert np.linalg.norm(settled_ang) < 0.05
+                ang_settled = tensor_to_array(link.get_ang(envs_idx=target_env_idx).squeeze(0))
+                assert np.linalg.norm(ang_settled) < 0.05
             viewer_window.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
             wait_for_event_handled()
 

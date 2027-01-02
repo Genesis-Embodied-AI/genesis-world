@@ -23,19 +23,20 @@ if TYPE_CHECKING:
 MIN_PICKABLE_MASS = 1e-3
 # m/s^2 - acceleration a grab pulls with at one 'spring_slack' from the cursor
 GRAB_ACC = 10.0
-# Relative eigenvalue cutoff for 3x3 operational-space inverse inertia pseudoinverses: small enough to preserve large
-# real inertia ratios (e.g. a light link on a heavy base), large enough to discard floating-point nullspace noise.
-INV_INERTIA_RCOND = 1e-4
+# Numerical rank factor for 3x3 operational-space inverse inertia pseudoinverses, scaled by machine epsilon so
+# floating-point nullspace and Schur-complement cancellation noise is discarded without dropping valid axes.
+SPATIAL_INERTIA_INV_RCOND_FACTOR = 100.0
 
 
 def _psd_pinv(matrix: np.ndarray, scale: float | None = None) -> np.ndarray:
     eigvals, eigvecs = np.linalg.eigh(matrix)
-    ref_scale = float(eigvals[-1]) if scale is None else scale
-    if ref_scale <= gs.EPS:
+    scale_ref = float(eigvals[-1]) if scale is None else scale
+    if scale_ref <= gs.EPS:
         return np.zeros((3, 3), dtype=gs.np_float)
-    threshold = max(gs.EPS, INV_INERTIA_RCOND * ref_scale)
-    inv_eigvals = np.where(eigvals > threshold, 1.0 / np.maximum(eigvals, threshold), 0.0)
-    return (eigvecs * inv_eigvals) @ eigvecs.T
+    rcond = SPATIAL_INERTIA_INV_RCOND_FACTOR * float(np.finfo(gs.np_float).eps)
+    threshold = max(gs.EPS, rcond * scale_ref)
+    eigvals_inv = np.where(eigvals > threshold, 1.0 / np.maximum(eigvals, threshold), 0.0)
+    return (eigvecs * eigvals_inv) @ eigvecs.T
 
 
 class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
@@ -350,15 +351,15 @@ class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
 
         # Full 6x6 operational-space inverse inertia at the grabbed point in the current configuration (J M^-1 J^T),
         # capturing kinematic constraints, anisotropic inertia and coupled articulated trees along every direction.
-        inv_inertia = tensor_to_array(
+        spatial_inertia_inv = tensor_to_array(
             solver.get_links_spatial_inertia_inv(self._held_link.idx, envs_idx, pos=held_point_env_local)
         )[..., 0, :, :]
         if envs_idx is not None:
-            inv_inertia = inv_inertia[0]
-        W_vv = inv_inertia[:3, :3]
-        W_vw = inv_inertia[:3, 3:]
-        W_ww = inv_inertia[3:, 3:]
-        W_vv_pinv = _psd_pinv(W_vv)
+            spatial_inertia_inv = spatial_inertia_inv[0]
+        lin_inertia_inv = spatial_inertia_inv[:3, :3]
+        coupling_inertia_inv = spatial_inertia_inv[:3, 3:]
+        ang_inertia_inv = spatial_inertia_inv[3:, 3:]
+        lin_inertia_inv_pinv = _psd_pinv(lin_inertia_inv)
 
         pos_err = control_point_env_local - held_point_env_local
         point_vel = lin_vel + np.cross(ang_vel, held_point_env_local - link_pos)
@@ -370,28 +371,28 @@ class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
 
         # Implicit critically damped spring-damper along every movable direction of the grabbed point: solving for the
         # impulse that lands the end-of-step point velocity on the spring-damper response keeps the damping ratio at
-        # unity for any stiffness and timestep, while constrained directions in the nullspace of W_vv receive zero push.
-        h = dt * natural_freq
-        inv_denom = 1.0 / (1.0 + h) ** 2
-        pos_gain = (h / (1.0 + h)) ** 2 / dt
-        vel_gain = h * (2.0 + h) * inv_denom
-        impulse_spring = W_vv_pinv @ (pos_gain * pos_err - vel_gain * point_vel)
+        # unity for any stiffness and timestep, while constrained directions in the nullspace receive zero push.
+        freq_dt = dt * natural_freq
+        denom_inv = 1.0 / (1.0 + freq_dt) ** 2
+        pos_gain = (freq_dt / (1.0 + freq_dt)) ** 2 / dt
+        vel_gain = freq_dt * (2.0 + freq_dt) * denom_inv
+        impulse_spring = lin_inertia_inv_pinv @ (pos_gain * pos_err - vel_gain * point_vel)
 
         # A rotation that leaves the grabbed point fixed is invisible to the linear spring above (e.g. a pendulum
         # swinging under the cursor). Twice its frequency damps it at least critically, and the cap keeps a grab near
         # the center of mass, where the pendulum degenerates, from freezing rotation outright. Its effective inverse
-        # inertia is the Schur complement W_ww - W_wv W_vv^+ W_vw, which vanishes automatically when no rotation can
-        # leave the grabbed point fixed (such as a rim-grabbed hinge). The reaction impulse -W_vv^+ W_vw impulse_torque
-        # keeps this swing damping from disturbing the grabbed point velocity set by the spring above.
+        # inertia is the Schur complement of the linear block, which vanishes automatically when no rotation can leave
+        # the grabbed point fixed (such as a rim-grabbed hinge). The reaction impulse keeps this swing damping from
+        # disturbing the grabbed point velocity set by the spring above.
         arm_length = np.linalg.norm(arm_in_world)
         swing_freq = min(2.0 * np.sqrt(GRAB_ACC / (arm_length + gs.EPS)), natural_freq)
-        W_swing = W_ww - W_vw.T @ W_vv_pinv @ W_vw
-        W_swing = 0.5 * (W_swing + W_swing.T)
-        W_swing_pinv = _psd_pinv(W_swing, scale=float(np.trace(W_ww)))
-        ang_vel_after = ang_vel + W_vw.T @ impulse_spring
+        swing_inertia_inv = ang_inertia_inv - coupling_inertia_inv.T @ lin_inertia_inv_pinv @ coupling_inertia_inv
+        swing_inertia_inv = 0.5 * (swing_inertia_inv + swing_inertia_inv.T)
+        swing_inertia_inv_pinv = _psd_pinv(swing_inertia_inv, scale=float(np.trace(ang_inertia_inv)))
+        ang_vel_post_spring = ang_vel + coupling_inertia_inv.T @ impulse_spring
         swing_decay = dt * swing_freq / (1.0 + dt * swing_freq)
-        impulse_torque = -swing_decay * (W_swing_pinv @ ang_vel_after)
-        impulse_force = impulse_spring - W_vv_pinv @ (W_vw @ impulse_torque)
+        impulse_torque = -swing_decay * (swing_inertia_inv_pinv @ ang_vel_post_spring)
+        impulse_force = impulse_spring - lin_inertia_inv_pinv @ (coupling_inertia_inv @ impulse_torque)
 
         # The force acts at the grabbed point, so its moment about the center of mass swings the body to the cursor
         self._held_link.apply_external_wrench(

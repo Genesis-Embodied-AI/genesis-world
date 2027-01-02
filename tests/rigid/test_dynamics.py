@@ -1437,35 +1437,46 @@ def test_links_spatial_inertia_inv(xml_path, n_envs, show_viewer, tol):
     links_quat = solver.get_links_quat(relative=False)
     links_com = solver.get_links_COM()
     com_world = links_pos + gu.transform_by_quat(links_com, links_quat)
-    W_all = solver.get_links_spatial_inertia_inv(pos=com_world)
+    spatial_inertia_inv = solver.get_links_spatial_inertia_inv(pos=com_world)
     invweight = solver.get_links_invweight()
-    assert_allclose(W_all, W_all.mT, tol=tol)
-    assert_allclose(torch.diagonal(W_all[..., :3, :3], dim1=-2, dim2=-1).mean(dim=-1), invweight[..., 0], tol=tol)
-    assert_allclose(torch.diagonal(W_all[..., 3:, 3:], dim1=-2, dim2=-1).mean(dim=-1), invweight[..., 1], tol=tol)
+    assert_allclose(spatial_inertia_inv, spatial_inertia_inv.mT, tol=tol)
+    assert_allclose(
+        torch.diagonal(spatial_inertia_inv[..., :3, :3], dim1=-2, dim2=-1).mean(dim=-1), invweight[..., 0], tol=tol
+    )
+    assert_allclose(
+        torch.diagonal(spatial_inertia_inv[..., 3:, 3:], dim1=-2, dim2=-1).mean(dim=-1), invweight[..., 1], tol=tol
+    )
 
     # Default pos=None evaluates at each link's origin, and subset selections match the full query.
-    W_origins = solver.get_links_spatial_inertia_inv()
-    assert_allclose(W_origins, solver.get_links_spatial_inertia_inv(pos=links_pos), tol=tol)
-    subset_idx = [bodies.get_link("wheel").idx, bodies.get_link("lid").idx]
+    spatial_inertia_inv_origins = solver.get_links_spatial_inertia_inv()
+    assert_allclose(spatial_inertia_inv_origins, solver.get_links_spatial_inertia_inv(pos=links_pos), tol=tol)
+    subset_links_idx = [bodies.get_link("wheel").idx, bodies.get_link("lid").idx]
     assert_allclose(
-        solver.get_links_spatial_inertia_inv(links_idx=subset_idx), W_origins[..., subset_idx, :, :], tol=tol
+        solver.get_links_spatial_inertia_inv(links_idx=subset_links_idx),
+        spatial_inertia_inv_origins[..., subset_links_idx, :, :],
+        tol=tol,
+    )
+    assert_allclose(
+        solver.get_links_spatial_inertia_inv(links_idx=tuple(subset_links_idx)),
+        spatial_inertia_inv_origins[..., subset_links_idx, :, :],
+        tol=tol,
     )
     if n_envs > 0:
         assert_allclose(
-            solver.get_links_spatial_inertia_inv(links_idx=subset_idx[0], envs_idx=1),
-            W_origins[1:2, subset_idx[0] : subset_idx[0] + 1],
+            solver.get_links_spatial_inertia_inv(links_idx=subset_links_idx[0], envs_idx=1),
+            spatial_inertia_inv_origins[1:2, subset_links_idx[0] : subset_links_idx[0] + 1],
             tol=tol,
         )
 
-    # In a non-trivial rotated pose from rest, every column of W at an off-COM point equals the instantaneous spatial
+    # In a non-trivial rotated pose from rest, every column at an off-COM point equals the instantaneous spatial
     # acceleration under a unit force or torque applied at that point.
     qpos = bodies.get_qpos().clone()
     qpos[..., 3:7] = torch.tensor((0.5, 0.5, -0.5, 0.5), dtype=gs.tc_float, device=gs.device)
-    wheel_q = bodies.get_link("wheel").joints[0].qs_idx_local[0]
-    qpos[..., wheel_q] = 0.6
-    ball_qs = bodies.get_link("ball").joints[0].qs_idx_local
+    wheel_q_idx = bodies.get_link("wheel").joints[0].qs_idx_local[0]
+    qpos[..., wheel_q_idx] = 0.6
+    ball_qs_idx = bodies.get_link("ball").joints[0].qs_idx_local
     ball_quat = torch.tensor((0.8, 0.3, -0.4, 0.33166248), dtype=gs.tc_float, device=gs.device)
-    qpos[..., ball_qs] = ball_quat / torch.linalg.norm(ball_quat)
+    qpos[..., ball_qs_idx] = ball_quat / torch.linalg.norm(ball_quat)
     bodies.set_qpos(qpos)
     bodies.set_dofs_velocity(0.0)
 
@@ -1482,14 +1493,14 @@ def test_links_spatial_inertia_inv(xml_path, n_envs, show_viewer, tol):
         link = bodies.get_link(name)
         offset_t = torch.tensor(offset_world, dtype=gs.tc_float, device=gs.device)
         point = link.get_pos(relative=False) + offset_t
-        W_expected = solver.get_links_spatial_inertia_inv(link.idx, pos=point)[..., 0, :, :]
-        W_acc = torch.zeros_like(W_expected)
-        for col in range(6):
+        spatial_inertia_inv_expected = solver.get_links_spatial_inertia_inv(link.idx, pos=point)[..., 0, :, :]
+        spatial_inertia_inv_acc = torch.zeros_like(spatial_inertia_inv_expected)
+        for i in range(6):
             bodies.set_qpos(qpos)
             bodies.set_dofs_velocity(0.0)
             wrench = [0.0, 0.0, 0.0]
-            wrench[col % 3] = 1.0
-            if col < 3:
+            wrench[i % 3] = 1.0
+            if i < 3:
                 link.apply_external_wrench(force=wrench, pos=point)
             else:
                 link.apply_external_wrench(torque=wrench)
@@ -1497,9 +1508,9 @@ def test_links_spatial_inertia_inv(xml_path, n_envs, show_viewer, tol):
             lin_acc = solver.get_links_acc(link.idx, relative=False)[..., 0, :]
             ang_acc = solver.get_links_acc_ang(link.idx)[..., 0, :]
             point_acc = lin_acc + torch.linalg.cross(ang_acc, offset_t.expand_as(ang_acc), dim=-1)
-            W_acc[..., :3, col] = point_acc
-            W_acc[..., 3:, col] = ang_acc
-        assert_allclose(W_acc, W_expected, tol=tol)
+            spatial_inertia_inv_acc[..., :3, i] = point_acc
+            spatial_inertia_inv_acc[..., 3:, i] = ang_acc
+        assert_allclose(spatial_inertia_inv_acc, spatial_inertia_inv_expected, tol=tol)
 
 
 @pytest.mark.required
