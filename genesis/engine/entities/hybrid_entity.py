@@ -223,12 +223,10 @@ class HybridEntity(Entity):
             return Path(morph.file).stem
         return "hybrid"
 
-    @gs.assert_built
     def set_visible(self, visible: "bool | np.ndarray | torch.Tensor", envs_idx: "IndexType | None" = None) -> None:
         self._part_rigid.set_visible(visible, envs_idx)
         self._part_soft.set_visible(visible, envs_idx)
 
-    @gs.assert_built
     def get_visible(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
         return self._part_rigid.get_visible(envs_idx) & self._part_soft.get_visible(envs_idx)
 
