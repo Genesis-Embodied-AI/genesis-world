@@ -828,7 +828,7 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad, metal
         order = [i_env, *order] if env_first else [*order, i_env]
         layout = tuple(order) if order != list(range(len(axes))) else None
     if leaf.spec.is_ndarray:
-        return qd.tensor(dtype, shape=tuple(dims), backend=qd.Backend.NDARRAY), metal_bytes_left
+        return qd.tensor(dtype, shape=tuple(dims), backend=qd.Backend.NDARRAY, needs_grad=needs_grad), metal_bytes_left
     return V(dtype=dtype, shape=tuple(dims), layout=layout, needs_grad=needs_grad), metal_bytes_left
 
 

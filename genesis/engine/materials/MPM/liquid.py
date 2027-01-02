@@ -9,7 +9,7 @@ import genesis.utils.geom as gu
 from genesis.constants import STRUCTURE
 
 from .base import MPM_MODEL, Base
-from .elastic import func_add_volumetric_principal
+from .elastic import func_add_volumetric_principal, func_cofactor_matrix
 
 
 class Liquid(Base):
@@ -116,3 +116,14 @@ def func_liquid_return_map(F: qd.types.matrix(3, 3), J_min: float):
     The volume ratio stays between `J_min` and the rest volume, a liquid resisting compression alone.
     """
     return func_liquid_projection(qd.min(qd.max(F.determinant(), J_min), 1.0))
+
+
+@qd.func
+def func_liquid_return_map_grad(F: qd.types.matrix(3, 3), F_proj_grad: qd.types.matrix(3, 3), J_min: float):
+    """Return the adjoint of the trial deformation gradient through 'func_liquid_return_map'."""
+    det = F.determinant()
+    F_grad = qd.Matrix.zero(gs.qd_float, 3, 3)
+    if det > J_min and det < 1.0:
+        J_grad = F_proj_grad.trace() / (3.0 * qd.pow(det, 2.0 / 3.0))
+        F_grad = J_grad * func_cofactor_matrix(F)
+    return F_grad

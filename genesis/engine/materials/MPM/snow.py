@@ -5,6 +5,7 @@ from pydantic import Field, StrictBool, model_validator
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.constants import STRUCTURE
 from genesis.typing import NonNegativeFloat
 
@@ -59,14 +60,25 @@ class Snow(ElastoPlastic):
 
 
 @qd.func
-def func_snow_plastic_volume_ratio(sigma: qd.types.vector(3), sigma_proj: qd.types.vector(3), Jp: float):
-    """Return the plastic volume ratio of the snow, which takes the volume change that the yield clamp removes."""
+def func_snow_plastic_volume_ratio(
+    sigma: qd.types.vector(3),
+    sigma_proj: qd.types.vector(3),
+    Jp: float,
+    compute_derivatives: qd.template() = False,
+):
+    """Return the snow plastic volume ratio and optional partial derivatives with respect to `sigma` and `Jp`."""
     Jp_proj = Jp
     for i in qd.static(range(3)):
         # The ratio sigma / sigma_proj written as an increment, which is exactly zero while the clamp changes nothing.
         # The rounding error of the quotient would otherwise build up over the substeps in snow that never yields.
         Jp_proj = Jp_proj + Jp_proj * (sigma[i] - sigma_proj[i]) / sigma_proj[i]
-    return Jp_proj
+    d_Jp_proj_d_sigma = qd.Vector.zero(gs.qd_float, 3)
+    d_Jp_proj_d_Jp = gs.qd_float(1.0)
+    if qd.static(compute_derivatives):
+        ratio = sigma / sigma_proj
+        d_Jp_proj_d_Jp = gu.qd_vec_product(ratio)
+        d_Jp_proj_d_sigma = Jp * gu.qd_vec_cofactor(ratio) / sigma_proj
+    return Jp_proj, d_Jp_proj_d_sigma, d_Jp_proj_d_Jp
 
 
 @qd.func

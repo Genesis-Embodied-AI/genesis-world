@@ -573,6 +573,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
                 self.sim.sim_info,
                 has_rigid_contact=has_rigid_mpm,
                 has_rigid_dofs=self.rigid_solver._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE,
+                requires_grad=self.sim.requires_grad,
             )
             self._newton_solver.build(n_envs)
             has_rigid_mpm = False
@@ -1428,7 +1429,6 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
             self.legacy_coupler_config.has_rigid_fem
             or self.legacy_coupler_config.has_fem_mpm
             or self.legacy_coupler_config.has_fem_sph
-            or self._is_mpm_implicit
         )
 
 

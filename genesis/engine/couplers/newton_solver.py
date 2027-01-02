@@ -21,6 +21,7 @@ from genesis.engine.materials import MPM
 from genesis.engine.solvers.mpm_implicit import (
     BLOCK_COORD_BIAS,
     BLOCK_DIM,
+    GRAD,
     MAX_KEY_ENVS,
     RIGID_CONTACT,
     MPMImplicitInfo,
@@ -45,14 +46,24 @@ from genesis.engine.solvers.mpm_implicit import (
     grow_linear_system,
     kernel_build_bcoo_pattern,
     kernel_contact_invweight,
+    kernel_mpm_elastic_and_kinetic_adjoint,
+    kernel_mpm_finish_polar_R_grad,
     kernel_mpm_g2p,
+    kernel_mpm_g2p_grad,
     kernel_mpm_p2g,
+    kernel_mpm_p2g_scatter_autodiff,
+    kernel_mpm_p2g_velocity_autodiff,
     kernel_mpm_predict,
+    kernel_mpm_stage_polar_R,
+    kernel_mpm_wall_spring_residual,
+    retire_dynamic_data,
 )
 from genesis.engine.solvers.mpm_solver import MPM_ERROR_CODE, MPMInfo, MPMState
+from genesis.engine.solvers.rigid.constraint.backward import kernel_compute_gradients
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.constraint.solver import func_hessian_and_cholesky_factor_direct
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, IslandState, RigidInfo
+from genesis.grad.bridge import is_recording_launches, no_grad, register_custom_backward
 from genesis.utils.bcoo import func_read_sell_block, func_reduce_triplets_values, func_sell_diag_slot
 from genesis.utils.data import ENVS, Config, Data, DataItem, DataKind, field, iter_data
 from genesis.utils.misc import qd_isfinite, qd_to_numpy
@@ -76,8 +87,11 @@ from .mpm_rigid_global_newton import (
     func_contact_energy_from_disp,
     func_contact_matvec,
     func_mark_constrained_links,
+    kernel_mpm_rigid_contact_residual,
 )
 from .rigid_global_newton import (
+    RIGID,
+    RIGID_GRAD,
     NewtonRigidDofs,
     NewtonRigidLinks,
     RigidContactStiffness,
@@ -93,15 +107,15 @@ from .rigid_global_newton import (
     func_rigid_pcg_update,
     func_rigid_step_forward,
     func_rigid_update_constraint,
+    kernel_rigid_adjoint_finish,
+    kernel_rigid_adjoint_rhs,
+    kernel_rigid_adjoint_stage_links,
 )
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.base_solver import SimulatorInfo, SimulatorState
     from genesis.engine.solvers.mpm_solver import MPMSolver
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
-
-# Arrays of rigid dofs and links in the Newton solve, omitted when rigid dofs do not join
-RIGID = "rigid"
 
 
 class NEWTON_FAILURE(IntEnum):
@@ -134,6 +148,9 @@ class NewtonEnvs(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):
     rigid_cost: qd.Tensor = field(float, labels=RIGID)
     # Whether this substep temporarily flagged rigid errno to freeze a failed env (cleared in postprocess)
     is_rigid_frozen: qd.Tensor = field(bool, labels=RIGID)
+    # Scalar contact-residual loss differentiated by autodiff in the backward pass, and adjoint PCG breakdown flag
+    adjoint_loss: qd.Tensor = field(float, grad=True, labels=GRAD)
+    has_adjoint_breakdown: qd.Tensor = field(bool, labels=GRAD)
 
 
 class NewtonLoops(Data, kind=DataKind.SCRATCH, shape=()):
@@ -144,6 +161,7 @@ class NewtonLoops(Data, kind=DataKind.SCRATCH, shape=()):
     is_pcg_running: qd.Tensor = field(qd.i32, ndarray=True)
     n_pcg_iterations_left: qd.Tensor = field(int, ndarray=True)
     has_failed_iterations: qd.Tensor = field(int, ndarray=True)
+    has_adjoint_breakdown: qd.Tensor = field(qd.i32, ndarray=True, labels=GRAD)
 
 
 class NewtonState(Data, kind=DataKind.SCRATCH):
@@ -152,7 +170,7 @@ class NewtonState(Data, kind=DataKind.SCRATCH):
     envs: NewtonEnvs
     loops: NewtonLoops
     rigid_dofs: NewtonRigidDofs = field(labels=RIGID)
-    rigid_links: NewtonRigidLinks = field(labels=RIGID)
+    rigid_links: NewtonRigidLinks
     exact_sums: ExactSums
 
 
@@ -165,6 +183,7 @@ class NewtonInfo(Data, kind=DataKind.CONSTANT, shape=()):
     displacement_tol: qd.Tensor = field(float)
     pcg_max_iterations: qd.Tensor = field(int)
     pcg_tol: qd.Tensor = field(float)
+    adjoint_pcg_tol: qd.Tensor = field(float)
 
 
 class NewtonConfig(Config):
@@ -205,6 +224,7 @@ class NewtonSolver:
         sim_info: "SimulatorInfo",
         has_rigid_contact: bool,
         has_rigid_dofs: bool,
+        requires_grad: bool = False,
     ) -> None:
         self._mpm_solver = mpm_solver
         self._rigid_solver = rigid_solver
@@ -212,6 +232,7 @@ class NewtonSolver:
         self._sim_info = sim_info
         self._has_rigid_contact = has_rigid_contact
         self._has_rigid_dofs = has_rigid_dofs
+        self._requires_grad = requires_grad
 
         self.data_manager: NewtonData | None = None
         self.newton_state: NewtonState | None = None
@@ -223,8 +244,11 @@ class NewtonSolver:
         # Dynamically grown sparse grid and linear system, keeping replaced structs alive with freed arrays
         self.sparse_grid: MPMSparseGridState | None = None
         self._sparse_grids_replaced: list[MPMSparseGridState] = []
+        self._sparse_grids_deferred: list[MPMSparseGridState] = []
         self.newton_rows: NewtonRowsState | None = None
         self._newton_rows_replaced: list[NewtonRowsState] = []
+        self._newton_rows_deferred: list[NewtonRowsState] = []
+        self._recorded_substep_buffers: list[tuple[MPMSparseGridState, NewtonRowsState]] = []
 
     def build(self, n_envs: int) -> None:
         mpm_solver = self._mpm_solver
@@ -293,10 +317,14 @@ class NewtonSolver:
         unused: dict[object, bool] = {**radix_sort_unused(), **exclusive_sum_unused()}
         if not self._has_rigid_dofs:
             unused[RIGID] = True
+        if not (self._has_rigid_dofs and self._requires_grad):
+            unused[RIGID_GRAD] = True
         if not self._has_rigid_contact:
             unused[RIGID_CONTACT] = True
         elif not self._has_rigid_dofs:
             unused[NewtonData.implicit_state.rigid_contacts.product_partner] = True
+        if not self._requires_grad:
+            unused[GRAD] = True
         # PCG inner products (r . z, p . Ap) scale quadratically with the residual, so fp64 needs bins down to 2^-248
         is_fp64 = gs.np_float == np.float64
         n_exact_bins = 12 if is_fp64 else 8
@@ -323,6 +351,7 @@ class NewtonSolver:
                     displacement_tol=mpm_options.newton_velocity_tol * mpm_solver.substep_dt,
                     pcg_max_iterations=mpm_options.n_pcg_iterations,
                     pcg_tol=mpm_options.pcg_threshold,
+                    adjoint_pcg_tol=min(mpm_options.pcg_threshold, 1e-24 if gs.np_float == np.float64 else 1e-12),
                 ),
                 implicit_info=dict(
                     liquid_band=liquid_band,
@@ -337,6 +366,7 @@ class NewtonSolver:
                 ),
             ),
             unused=unused,
+            requires_grad=self._requires_grad,
         )
         self.newton_state = self.data_manager.newton_state
         self.newton_info = self.data_manager.newton_info
@@ -366,6 +396,7 @@ class NewtonSolver:
             has_rigid_dofs=self._has_rigid_dofs,
             n_blocks_min=max(2 * n_blocks, 64),
             n_particle_blocks_min=max(2 * len(particle_blocks), 64),
+            requires_grad=self._requires_grad,
         )
         kernel_mpm_p2g(
             0,
@@ -376,6 +407,7 @@ class NewtonSolver:
             self._sim_info,
             mpm_solver.mpm_info,
             mpm_solver.force_fields,
+            self._requires_grad,
         )
         n_nodes_init = max(int(qd_to_numpy(self.sparse_grid.n_blocks)) * 64, 1)
         nodes_diagonal = torch.empty((n_nodes_init, 3, 3), dtype=gs.tc_float, device=gs.device)
@@ -401,16 +433,149 @@ class NewtonSolver:
         if self.newton_state is not None:
             kernel_clear_failed_iterations(self.newton_state)
 
-    def solve(self, i_substep: int, cur_substep_global: int) -> None:
-        """Run the implicit material point method (MPM) substep (particle-to-grid, prediction, Newton solve, G2P)."""
+    def _flush_deferred_buffers(self) -> None:
+        """Free replaced sparse grids and linear systems once recorded substeps no longer reference them."""
+        for grid in self._sparse_grids_deferred:
+            retire_dynamic_data(grid, self._sparse_grids_replaced)
+        self._sparse_grids_deferred.clear()
+        for rows in self._newton_rows_deferred:
+            retire_dynamic_data(rows, self._newton_rows_replaced)
+        self._newton_rows_deferred.clear()
+
+    def _reverse_solve_substep(self, i_substep: int) -> None:
+        """Differentiate the implicit material point method (MPM) and coupled rigid Newton solve."""
         mpm_solver = self._mpm_solver
-        mpm_options = mpm_solver.options
         rigid_solver = self._rigid_solver
         mpm_state, mpm_info = mpm_solver.mpm_state, mpm_solver.mpm_info
         dyn_state, dyn_info, rigid_info = rigid_solver.dyn_state, rigid_solver.dyn_info, rigid_solver.rigid_info
         island_state = rigid_solver.island_state
         constraint_state = rigid_solver.constraint_solver.constraint_state
         errno = mpm_solver._errno
+        sparse_grid, newton_rows = self._recorded_substep_buffers.pop()
+
+        kernel_mpm_g2p_grad(
+            mpm_state, self.implicit_state, sparse_grid, newton_rows, mpm_info, self.implicit_info, errno
+        )
+        if self._has_rigid_dofs:
+            kernel_rigid_adjoint_rhs(
+                self.newton_state.rigid_dofs,
+                dyn_state,
+                constraint_state,
+                rigid_info,
+                self.newton_config.has_rigid_rows,
+            )
+        for project_psd in (False, True):
+            kernel_newton_adjoint_solve(
+                self.newton_state,
+                mpm_state,
+                self.implicit_state,
+                sparse_grid,
+                newton_rows,
+                dyn_state,
+                island_state,
+                constraint_state,
+                self.newton_info,
+                mpm_info,
+                self.implicit_info,
+                dyn_info,
+                rigid_info,
+                self.newton_config,
+                rigid_solver.rigid_config,
+                self._rigid_contact_stiffness,
+                project_psd,
+                errno,
+            )
+            if project_psd or not qd_to_numpy(self.newton_state.loops.has_adjoint_breakdown):
+                break
+        kernel_mpm_elastic_and_kinetic_adjoint(
+            mpm_state, self.implicit_state, sparse_grid, newton_rows, mpm_info, self.implicit_info
+        )
+        kernel_mpm_p2g_velocity_autodiff.grad(
+            i_substep,
+            self._sim_state,
+            sparse_grid,
+            self._sim_info,
+            mpm_info,
+            mpm_solver.force_fields,
+        )
+        kernel_mpm_p2g_scatter_autodiff.grad(mpm_state, self.implicit_state, sparse_grid, mpm_info)
+        kernel_mpm_stage_polar_R(
+            self.newton_state.envs.adjoint_loss, mpm_state, self.implicit_state, self.newton_config
+        )
+        if self._has_rigid_dofs:
+            kernel_rigid_adjoint_stage_links(
+                self.newton_state.rigid_dofs,
+                self.newton_state.rigid_links,
+                dyn_state.dofs,
+                dyn_info.links,
+                rigid_info,
+                rigid_solver.rigid_config,
+            )
+        kernel_mpm_wall_spring_residual.grad(
+            self.newton_state.envs.adjoint_loss,
+            mpm_state,
+            self.implicit_state,
+            sparse_grid,
+            newton_rows,
+            dyn_state.links,
+            mpm_solver.particle_constraints,
+            mpm_info,
+            self.implicit_info,
+            self.newton_config,
+            mpm_solver._is_constrained,
+        )
+        if self._has_rigid_contact:
+            kernel_mpm_rigid_contact_residual.grad(
+                self.newton_state.envs.adjoint_loss,
+                mpm_state,
+                self.implicit_state,
+                sparse_grid,
+                newton_rows,
+                self.newton_state.rigid_links,
+                dyn_state.links,
+                dyn_state.geoms,
+                mpm_info,
+                self.implicit_info,
+                dyn_info.links,
+                dyn_info.geoms,
+                rigid_info,
+                rigid_solver.collider.sdf.sdf_info,
+                self.newton_config,
+            )
+        kernel_mpm_finish_polar_R_grad(
+            self.newton_state.envs.adjoint_loss,
+            mpm_state,
+            self.implicit_state,
+            sparse_grid,
+            mpm_info,
+            self.newton_config,
+        )
+        if self._has_rigid_dofs:
+            kernel_rigid_adjoint_finish(
+                self.newton_state.rigid_dofs,
+                self.newton_state.rigid_links,
+                dyn_state,
+                constraint_state,
+                dyn_info.links,
+                rigid_info,
+                rigid_solver.rigid_config,
+                self.newton_config.has_rigid_rows,
+            )
+            if self.newton_config.has_rigid_rows:
+                kernel_compute_gradients(dyn_state, constraint_state, rigid_info, rigid_solver.rigid_config)
+        if not self._recorded_substep_buffers:
+            self._flush_deferred_buffers()
+
+    @register_custom_backward(_reverse_solve_substep)
+    def _solve_substep(self, i_substep: int) -> None:
+        mpm_solver = self._mpm_solver
+        rigid_solver = self._rigid_solver
+        mpm_state, mpm_info = mpm_solver.mpm_state, mpm_solver.mpm_info
+        dyn_state, dyn_info, rigid_info = rigid_solver.dyn_state, rigid_solver.dyn_info, rigid_solver.rigid_info
+        island_state = rigid_solver.island_state
+        constraint_state = rigid_solver.constraint_solver.constraint_state
+        errno = mpm_solver._errno
+        is_recording = is_recording_launches()
 
         self.sparse_grid = build_grid(
             mpm_state,
@@ -418,8 +583,10 @@ class NewtonSolver:
             self.sparse_grid,
             mpm_info,
             errno,
-            self._sparse_grids_replaced,
+            self._sparse_grids_deferred if is_recording else self._sparse_grids_replaced,
             self._has_rigid_dofs,
+            requires_grad=self._requires_grad,
+            defer_retire=is_recording,
         )
         kernel_mpm_p2g(
             i_substep,
@@ -430,6 +597,7 @@ class NewtonSolver:
             self._sim_info,
             mpm_info,
             mpm_solver.force_fields,
+            self._requires_grad,
         )
         kernel_mpm_predict(
             mpm_state,
@@ -451,8 +619,11 @@ class NewtonSolver:
             int(qd_to_numpy(self.sparse_grid.n_blocks)) * 64,
             int(qd_to_numpy(self.implicit_state.sorted_particles.n_tasks)),
             self.newton_rows,
-            self._newton_rows_replaced,
+            self._newton_rows_deferred if is_recording else self._newton_rows_replaced,
+            defer_retire=is_recording,
         )
+        if is_recording:
+            self._recorded_substep_buffers.append((self.sparse_grid, self.newton_rows))
         # Build the BCOO/SELL-32 sparsity pattern once per substep. Newton iterations update block values alone.
         kernel_build_bcoo_pattern(self.implicit_state, self.sparse_grid, self.newton_rows)
 
@@ -477,7 +648,12 @@ class NewtonSolver:
             rigid_solver._errno,
         )
         kernel_mpm_g2p(mpm_state, self.implicit_state, self.sparse_grid, mpm_info, self.implicit_info, errno)
-        if (cur_substep_global + 1) % mpm_options.newton_failure_check_interval == 0:
+
+    def solve(self, i_substep: int, cur_substep_global: int) -> None:
+        """Run the implicit material point method (MPM) substep (particle-to-grid, prediction, Newton, grid-to-particle)."""
+        self._solve_substep(i_substep)
+        mpm_options = self._mpm_solver.options
+        if not is_recording_launches() and (cur_substep_global + 1) % mpm_options.newton_failure_check_interval == 0:
             if qd_to_numpy(self.newton_state.loops.has_failed_iterations):
                 kernel_clear_failed_iterations(self.newton_state)
                 gs.logger.warning(
@@ -831,6 +1007,9 @@ def func_pcg_start(
     rigid_info: RigidInfo,
     newton_config: qd.template(),
     rigid_config: qd.template(),
+    is_adjoint: qd.template(),
+    detect_breakdown: qd.template(),
+    errno: qd.Tensor,
 ):
     """Initialize preconditioned conjugate gradient (PCG) with fused block-Jacobi and rigid preconditioners."""
     for i_b in range(newton_state.envs.is_active.shape[0]):
@@ -864,11 +1043,23 @@ def func_pcg_start(
             i_b = i_chunk_ * N_CHECK_LANES + tid
             if i_b < n_envs:
                 rz = newton_state.envs.rz[i_b]
-                newton_state.envs.rz_tol[i_b] = newton_info.pcg_tol[None] * qd.abs(rz)
+                pcg_tol = newton_info.pcg_tol[None]
+                if qd.static(is_adjoint):
+                    pcg_tol = newton_info.adjoint_pcg_tol[None]
+                newton_state.envs.rz_tol[i_b] = pcg_tol * qd.abs(rz)
                 if newton_state.envs.is_pcg_active[i_b]:
-                    if not qd_isfinite(rz):
+                    is_neg = False
+                    if qd.static(detect_breakdown):
+                        is_neg = rz < 0.0
+                    if not qd_isfinite(rz) or is_neg:
                         newton_state.envs.is_pcg_active[i_b] = False
-                        newton_state.envs.failure[i_b] = NEWTON_FAILURE.NON_FINITE
+                        if qd.static(detect_breakdown):
+                            newton_state.envs.has_adjoint_breakdown[i_b] = True
+                            qd.atomic_max(newton_state.loops.has_adjoint_breakdown[None], 1)
+                        elif qd.static(is_adjoint):
+                            qd.atomic_or(errno[i_b], MPM_ERROR_CODE.INVALID_SOLVE_NAN)
+                        else:
+                            newton_state.envs.failure[i_b] = NEWTON_FAILURE.NON_FINITE
                     elif rz > 0.0:
                         is_any_running = True
                     else:
@@ -895,6 +1086,9 @@ def func_pcg_iteration(
     rigid_info: RigidInfo,
     newton_config: qd.template(),
     rigid_config: qd.template(),
+    is_adjoint: qd.template(),
+    detect_breakdown: qd.template(),
+    errno: qd.Tensor,
 ):
     """Run one fused preconditioned conjugate gradient (PCG) iteration across all active environments."""
     func_mpm_matvec(
@@ -976,10 +1170,24 @@ def func_pcg_iteration(
                     p_dot_ap = newton_state.envs.p_dot_ap[i_b]
                     rz = newton_state.envs.rz[i_b]
                     rz_next = newton_state.envs.rz_next[i_b]
+                    is_neg = False
+                    if qd.static(detect_breakdown):
+                        is_neg = rz_next < 0.0
                     if not (qd_isfinite(p_dot_ap) and qd_isfinite(rz_next)):
                         newton_state.envs.is_pcg_active[i_b] = False
-                        newton_state.envs.failure[i_b] = NEWTON_FAILURE.NON_FINITE
-                    elif p_dot_ap <= 0.0 or rz_next <= newton_state.envs.rz_tol[i_b] or n_left <= 0:
+                        if qd.static(detect_breakdown):
+                            newton_state.envs.has_adjoint_breakdown[i_b] = True
+                            qd.atomic_max(newton_state.loops.has_adjoint_breakdown[None], 1)
+                        elif qd.static(is_adjoint):
+                            qd.atomic_or(errno[i_b], MPM_ERROR_CODE.INVALID_SOLVE_NAN)
+                        else:
+                            newton_state.envs.failure[i_b] = NEWTON_FAILURE.NON_FINITE
+                    elif p_dot_ap <= 0.0 or is_neg:
+                        newton_state.envs.is_pcg_active[i_b] = False
+                        if qd.static(detect_breakdown):
+                            newton_state.envs.has_adjoint_breakdown[i_b] = True
+                            qd.atomic_max(newton_state.loops.has_adjoint_breakdown[None], 1)
+                    elif rz_next <= newton_state.envs.rz_tol[i_b] or n_left <= 0:
                         newton_state.envs.is_pcg_active[i_b] = False
                     else:
                         newton_state.envs.pcg_beta[i_b] = rz_next / rz
@@ -1248,6 +1456,9 @@ def kernel_newton_solve(
             rigid_info,
             newton_config,
             rigid_config,
+            is_adjoint=False,
+            detect_breakdown=False,
+            errno=errno,
         )
         # Unroll 4 PCG passes per GPU graph do_while iteration to amortize conditional-node loopback latency while
         # preserving exact convergence (converged or capped environments skip work via is_pcg_active).
@@ -1268,6 +1479,9 @@ def kernel_newton_solve(
                     rigid_info,
                     newton_config,
                     rigid_config,
+                    is_adjoint=False,
+                    detect_breakdown=False,
+                    errno=errno,
                 )
         func_start_line_search(
             newton_state,
@@ -1321,6 +1535,143 @@ def kernel_newton_solve(
         )
 
 
+@qd.kernel(graph=True, fastcache=True)
+def kernel_newton_adjoint_solve(
+    newton_state: NewtonState,
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    sparse_grid: MPMSparseGridState,
+    newton_rows: NewtonRowsState,
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    newton_info: NewtonInfo,
+    mpm_info: MPMInfo,
+    implicit_info: MPMImplicitInfo,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    newton_config: qd.template(),
+    rigid_config: qd.template(),
+    rigid_contact_stiffness: qd.template(),
+    project_psd: qd.template(),
+    errno: qd.Tensor,
+):
+    """Assemble the Hessian at the converged substep state and solve the coupled adjoint system via preconditioned
+    conjugate gradient (PCG).
+
+    Called first with `project_psd=False` to solve against the exact Hessian, latching `has_adjoint_breakdown` on any
+    environment that hits an indefinite direction. Only if latched, called again with `project_psd=True` for those
+    environments alone.
+    """
+    N_PCG_UNROLL = qd.static(1 if newton_config.backend == gs.cpu else 4)
+    for _ in range(1):
+        newton_state.loops.has_adjoint_breakdown[None] = 0
+    for i_b in range(newton_state.envs.is_active.shape[0]):
+        if qd.static(project_psd):
+            newton_state.envs.is_active[i_b] = newton_state.envs.has_adjoint_breakdown[i_b]
+        else:
+            newton_state.envs.is_active[i_b] = errno[i_b] == 0
+        newton_state.envs.has_adjoint_breakdown[i_b] = False
+    if qd.static(not project_psd):
+        for i_row in range(newton_rows.n_rows[None]):
+            newton_rows.solution[i_row] = qd.Vector.zero(gs.qd_float, 3)
+        if qd.static(newton_config.has_rigid_dofs):
+            for i_d, i_b in qd.ndrange(*newton_state.rigid_dofs.solution.shape):
+                newton_state.rigid_dofs.solution[i_d, i_b] = 0.0
+        if qd.static(newton_config.has_rigid_contact):
+            func_assemble_mpm_rigid_coupling(
+                mpm_state,
+                implicit_state,
+                sparse_grid,
+                newton_state.rigid_dofs,
+                newton_state.rigid_links,
+                dyn_state,
+                mpm_info,
+                dyn_info,
+                rigid_info,
+                rigid_config,
+                newton_config.has_rigid_dofs,
+            )
+    func_mpm_assemble(
+        mpm_state,
+        implicit_state,
+        sparse_grid,
+        newton_rows,
+        mpm_info,
+        implicit_info,
+        newton_config,
+        project_psd=project_psd,
+        assemble_gradient=False,
+    )
+    func_reduce_triplets_values(newton_rows.matrix, block_dim=3)
+    if qd.static(not project_psd and newton_config.has_rigid_dofs):
+        func_add_contact_link_terms(
+            mpm_state,
+            implicit_state,
+            newton_state.rigid_links,
+            dyn_state,
+            dyn_info,
+            rigid_info,
+            rigid_config,
+        )
+        if qd.static(newton_config.has_rigid_rows):
+            func_hessian_and_cholesky_factor_direct(
+                island_state,
+                constraint_state,
+                rigid_info,
+                rigid_config,
+                compute_envelope=False,
+                extra_hessian=rigid_contact_stiffness,
+            )
+    func_pcg_start(
+        newton_state,
+        sparse_grid,
+        newton_rows,
+        dyn_state,
+        island_state,
+        constraint_state,
+        newton_info,
+        mpm_info,
+        rigid_info,
+        newton_config,
+        rigid_config,
+        is_adjoint=True,
+        detect_breakdown=not project_psd,
+        errno=errno,
+    )
+    while qd.graph.do_while(newton_state.loops.is_pcg_running):
+        for _ in qd.static(range(N_PCG_UNROLL)):
+            func_pcg_iteration(
+                newton_state,
+                mpm_state,
+                implicit_state,
+                sparse_grid,
+                newton_rows,
+                dyn_state,
+                island_state,
+                constraint_state,
+                mpm_info,
+                dyn_info,
+                rigid_info,
+                newton_config,
+                rigid_config,
+                is_adjoint=True,
+                detect_breakdown=not project_psd,
+                errno=errno,
+            )
+    if qd.static(project_psd):
+        # Prevent any partial solution from an environment whose fallback adjoint solve hit non-finite values
+        for i_row in range(newton_rows.n_rows[None]):
+            i_b = newton_rows.rows_env_idx[i_row]
+            if errno[i_b] != 0:
+                newton_rows.solution[i_row] = qd.Vector.zero(gs.qd_float, 3)
+        if qd.static(newton_config.has_rigid_dofs):
+            for i_d, i_b in qd.ndrange(*newton_state.rigid_dofs.solution.shape):
+                if errno[i_b] != 0:
+                    newton_state.rigid_dofs.solution[i_d, i_b] = 0.0
+
+
+@no_grad
 @qd.kernel(fastcache=True)
 def kernel_unfreeze_rigid(newton_state: NewtonState, rigid_errno: qd.Tensor):
     """Clear the temporary `RIGID_ERROR_CODE.INVALID_ACC_NAN` bit set to freeze Newton-failed environments."""
@@ -1330,6 +1681,7 @@ def kernel_unfreeze_rigid(newton_state: NewtonState, rigid_errno: qd.Tensor):
             newton_state.envs.is_rigid_frozen[i_b] = False
 
 
+@no_grad
 @qd.kernel(fastcache=True)
 def kernel_clear_failed_iterations(newton_state: NewtonState):
     """Reset the deferred Newton non-convergence warning latch."""

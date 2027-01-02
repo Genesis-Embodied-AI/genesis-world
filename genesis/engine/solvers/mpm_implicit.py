@@ -11,13 +11,16 @@ from genesis.engine.materials.MPM.base import MPM_MODEL, func_diagonal, func_dia
 from genesis.engine.materials.MPM.elastic import (
     func_compression_penalty,
     func_fixed_corotated_principal,
+    func_isotropic_first_piola_differential,
     func_isotropic_pair_block,
     func_isotropic_projected_modes,
     func_stable_neohookean_principal,
 )
-from genesis.engine.materials.MPM.liquid import func_liquid_principal
+from genesis.engine.materials.MPM.elasto_plastic import func_von_mises_projection, func_yield_clamp
+from genesis.engine.materials.MPM.liquid import func_liquid_principal, func_liquid_return_map_grad
 from genesis.engine.materials.MPM.muscle import func_muscle_fiber_terms
-from genesis.engine.materials.MPM.sand import func_extended_hencky_principal
+from genesis.engine.materials.MPM.sand import func_extended_hencky_principal, func_sand_projection
+from genesis.engine.materials.MPM.snow import func_snow_plastic_volume_ratio
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.constraint.solver import func_pyramid_diag_coef
 from genesis.engine.solvers.rigid.data import GeomsInfo, GeomsState, LinksInfo, LinksState, RigidInfo
@@ -71,9 +74,10 @@ from .mpm_solver import (
     func_plastic_project,
 )
 
-# Labels of optional contact arrays on the implicit MPM state and sparse grid
+# Labels of optional contact and gradient arrays on the implicit MPM state and sparse grid
 RIGID_CONTACT = "rigid_contact"
 RIGID_MOVABLE = "rigid_movable"
+GRAD = "grad"
 # The rows of the friction pyramid of a contact: the normal tilted toward and away from each of two tangents
 PYRAMID_ROWS = 4
 
@@ -146,6 +150,8 @@ class MPMSortedParticles(Data, kind=DataKind.SCRATCH, shape=(SORTED_PARTICLES,))
     walls_sign: qd.Tensor = field((float, 3), ndarray=True)
     # Per-task 8-node gradient contributions gathered deterministically by nodes without atomics
     tasks_grad: qd.Tensor = field((float, 3), shape=(STENCIL_NODES * SORTED_PARTICLES,), ndarray=True)
+    # Polar rotation U @ V^T of start-of-substep F staged for autodiff of contact inverse weights
+    polar_R: qd.Tensor = field((float, (3, 3)), ndarray=True, grad=True, labels=GRAD)
 
 
 class MPMRigidContacts(Data, kind=DataKind.SCRATCH, shape=(SORTED_PARTICLES,)):
@@ -231,9 +237,9 @@ class MPMSparseGridState(Data, kind=DataKind.SCRATCH):
     neighbors_scanner: ExclusiveSumScratch
     particle_blocks_neighbor_idx: qd.Tensor = field(int, shape=(8 * PARTICLE_BLOCKS,), ndarray=True)
     blocks_key: qd.Tensor = field(qd.u64, shape=(BLOCKS,), ndarray=True)
-    nodes_mass: qd.Tensor = field(float, shape=(BLOCKS * BLOCK_CELLS,), ndarray=True)
+    nodes_mass: qd.Tensor = field(float, shape=(BLOCKS * BLOCK_CELLS,), ndarray=True, grad=True)
     nodes_is_fixed: qd.Tensor = field(int, shape=(BLOCKS * BLOCK_CELLS,), ndarray=True)
-    nodes_vel_free: qd.Tensor = field((float, 3), shape=(BLOCKS * BLOCK_CELLS,), ndarray=True)
+    nodes_vel_free: qd.Tensor = field((float, 3), shape=(BLOCKS * BLOCK_CELLS,), ndarray=True, grad=True)
     nodes_u: qd.Tensor = field((float, 3), shape=(BLOCKS * BLOCK_CELLS,), ndarray=True)
     nodes_u_start: qd.Tensor = field((float, 3), shape=(BLOCKS * BLOCK_CELLS,), ndarray=True)
     nodes_du: qd.Tensor = field((float, 3), shape=(BLOCKS * BLOCK_CELLS,), ndarray=True)
@@ -243,6 +249,7 @@ class MPMSparseGridState(Data, kind=DataKind.SCRATCH):
     particle_blocks_has_movable_contact: qd.Tensor = field(
         int, shape=(PARTICLE_BLOCKS,), labels=RIGID_MOVABLE, ndarray=True
     )
+    nodes_momentum: qd.Tensor = field((float, 3), shape=(BLOCKS * BLOCK_CELLS,), ndarray=True, grad=True, labels=GRAD)
 
 
 class NewtonRowsState(Data, kind=DataKind.SCRATCH, shape=(ROWS,)):
@@ -260,7 +267,7 @@ class NewtonRowsState(Data, kind=DataKind.SCRATCH, shape=(ROWS,)):
     matrix: BCOOMatrixScratch
 
 
-def _retire_dynamic_data(data: Data, replaced: list) -> None:
+def retire_dynamic_data(data: Data, replaced: list) -> None:
     """Free arrays of a replaced dynamic struct while keeping its wrapper alive (FIXME: quadrants#1074)."""
     for _, array in iter_state_arrays(data):
         qd_destroy_data(array)
@@ -277,6 +284,8 @@ def build_grid(
     has_rigid_dofs: bool,
     n_blocks_min: int = MIN_BLOCKS,
     n_particle_blocks_min: int | None = None,
+    requires_grad: bool = False,
+    defer_retire: bool = False,
 ) -> MPMSparseGridState:
     """Build the sparse grid over active particles sorted by cell, growing capacity on overflow."""
     kernel_sort_particles(mpm_state, implicit_state, mpm_info, errno)
@@ -292,7 +301,10 @@ def build_grid(
             if sparse_grid is not None:
                 n_blocks = max(n_blocks, sparse_grid.blocks_key.shape[0])
                 n_particle_blocks = max(n_particle_blocks, sparse_grid.particle_blocks_key.shape[0])
-                _retire_dynamic_data(sparse_grid, sparse_grids_replaced)
+                if defer_retire:
+                    sparse_grids_replaced.append(sparse_grid)
+                else:
+                    retire_dynamic_data(sparse_grid, sparse_grids_replaced)
             sparse_grid = MPMSparseGridState(
                 sizes={
                     BLOCKS: n_blocks,
@@ -304,7 +316,9 @@ def build_grid(
                     **radix_sort_unused(),
                     **exclusive_sum_unused(),
                     RIGID_MOVABLE: not has_rigid_dofs,
+                    GRAD: not requires_grad,
                 },
+                requires_grad=requires_grad,
             )
         kernel_build_blocks(implicit_state, sparse_grid)
         if not qd_to_numpy(sparse_grid.has_overflow):
@@ -322,14 +336,21 @@ def build_grid(
 
 
 def grow_linear_system(
-    n_rows: int, n_tasks: int, newton_rows: NewtonRowsState | None, newton_rows_replaced: list[NewtonRowsState]
+    n_rows: int,
+    n_tasks: int,
+    newton_rows: NewtonRowsState | None,
+    newton_rows_replaced: list[NewtonRowsState],
+    defer_retire: bool = False,
 ) -> NewtonRowsState:
     """Return the linear system rows sized for the current grid nodes and Hessian triplets, growing on overflow."""
     n_triplets = n_rows + STENCIL_PAIRS * n_tasks
     if newton_rows is not None:
         if newton_rows.rows_env_idx.shape[0] >= n_rows and newton_rows.matrix.triplets_key.shape[0] >= n_triplets:
             return newton_rows
-        _retire_dynamic_data(newton_rows, newton_rows_replaced)
+        if defer_retire:
+            newton_rows_replaced.append(newton_rows)
+        else:
+            retire_dynamic_data(newton_rows, newton_rows_replaced)
     max_rows = max(((int(np.ceil(n_rows * ROWS_GROWTH_FACTOR)) + 63) // 64) * 64, MIN_ROWS)
     max_triplets = max(int(np.ceil(n_triplets * ROWS_GROWTH_FACTOR)), MIN_ROWS)
     return NewtonRowsState(
@@ -695,6 +716,7 @@ def _func_mpm_p2g_gather_node(
     sim_info: SimulatorInfo,
     mpm_info: MPMInfo,
     force_fields: qd.template(),
+    requires_grad: qd.template(),
 ):
     """Gather mass, momentum and free velocity onto one sparse grid node in deterministic neighbor-cell order."""
     i_n = i_blk * 64 + i_local_node
@@ -737,6 +759,8 @@ def _func_mpm_p2g_gather_node(
         acc = force_fields.func_add_acc(i_p=-1, pos=x_n, vel=vel, acc=qd.Vector.zero(gs.qd_float, 3), t=t)
         vel = vel + acc * dt
     sparse_grid.nodes_mass[i_n] = mass
+    if qd.static(requires_grad):
+        sparse_grid.nodes_momentum[i_n] = momentum
     sparse_grid.nodes_vel_free[i_n] = vel
     sparse_grid.nodes_is_fixed[i_n] = is_fixed
     sparse_grid.nodes_u[i_n] = qd.Vector.zero(gs.qd_float, 3)
@@ -754,6 +778,7 @@ def kernel_mpm_p2g(
     sim_info: SimulatorInfo,
     mpm_info: MPMInfo,
     force_fields: qd.template(),
+    requires_grad: qd.template(),
 ):
     """Transfer particle mass and momentum to sparse grid nodes deterministically by APIC and set free velocity."""
     if qd.static(gs.backend == gs.cpu):
@@ -769,6 +794,7 @@ def kernel_mpm_p2g(
                 sim_info,
                 mpm_info,
                 force_fields,
+                requires_grad,
             )
     else:
         qd.loop_config(name="mpm_p2g_gather", block_dim=64)
@@ -784,7 +810,64 @@ def kernel_mpm_p2g(
                 sim_info,
                 mpm_info,
                 force_fields,
+                requires_grad,
             )
+
+
+@qd.kernel
+def kernel_mpm_p2g_scatter_autodiff(
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    sparse_grid: MPMSparseGridState,
+    mpm_info: MPMInfo,
+):
+    """Autodiff-compatible particle-to-grid scatter whose `.grad` reverses affine particle-in-cell (APIC) weights."""
+    for i_p_ in range(implicit_state.sorted_particles.keys.shape[0]):
+        if i_p_ < implicit_state.sorted_particles.n_valid[None]:
+            n_particles = mpm_state.particles.pos.shape[0]
+            inv_dx = mpm_info.inv_dx[None]
+            dx = mpm_info.dx[None]
+            dt = mpm_info.substep_dt[None]
+            i_p, i_b, cell = func_sorted_particle(i_p_, implicit_state.sorted_particles, n_particles)
+            x_p = mpm_state.particles.pos[i_p, i_b]
+            fx = x_p * inv_dx - cell.cast(gs.qd_float)
+            slots = func_stencil_slots(i_p_, cell, implicit_state.sorted_particles, sparse_grid)
+            mass_p = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
+            vel_p = mpm_state.particles.vel[i_p, i_b] + dt * mpm_info.gravity[i_b]
+            C_p = mpm_state.particles.C[i_p, i_b]
+            for i_n_ in qd.static(range(8)):
+                offset = func_node_offset(i_n_)
+                w, _ = func_q1_node_weight(offset, fx, inv_dx)
+                dpos = (offset.cast(gs.qd_float) - fx) * dx
+                mass_contrib = w * mass_p
+                i_n = slots[i_n_]
+                qd.atomic_add(sparse_grid.nodes_mass[i_n], mass_contrib)
+                qd.atomic_add(sparse_grid.nodes_momentum[i_n], mass_contrib * (vel_p + C_p @ dpos))
+
+
+@qd.kernel
+def kernel_mpm_p2g_velocity_autodiff(
+    i_substep: int,
+    sim_state: SimulatorState,
+    sparse_grid: MPMSparseGridState,
+    sim_info: SimulatorInfo,
+    mpm_info: MPMInfo,
+    force_fields: qd.template(),
+):
+    """Autodiff-compatible node free-velocity pass whose `.grad` reverses momentum division and force fields."""
+    for i_n in range(sparse_grid.nodes_mass.shape[0]):
+        if i_n < sparse_grid.n_blocks[None] * 64:
+            mass = sparse_grid.nodes_mass[i_n]
+            vel = qd.Vector.zero(gs.qd_float, 3)
+            if mass > 0.0 and sparse_grid.nodes_is_fixed[i_n] == 0:
+                i_b, block = func_block_of_key(sparse_grid.blocks_key[i_n // 64])
+                node = block * 4 + func_local_cell(i_n % 64)
+                x_n = node.cast(gs.qd_float) * mpm_info.dx[None]
+                vel = sparse_grid.nodes_momentum[i_n] / mass
+                t = func_get_time(i_b, i_substep, sim_state, sim_info)
+                acc = force_fields.func_add_acc(i_p=-1, pos=x_n, vel=vel, acc=qd.Vector.zero(gs.qd_float, 3), t=t)
+                vel = vel + acc * mpm_info.substep_dt[None]
+            sparse_grid.nodes_vel_free[i_n] = vel
 
 
 # ------------------------------------------------------------------------------------
@@ -964,8 +1047,9 @@ def func_particle_hessian_modes(
     implicit_state: MPMImplicitState,
     mpm_info: MPMInfo,
     implicit_info: MPMImplicitInfo,
+    project_psd: qd.template() = True,
 ):
-    """Return the gradient factors and projected Hessian modes of a sorted particle at current node displacements."""
+    """Return the gradient factors and Hessian modes of a sorted particle at current node displacements."""
     (
         F,
         U,
@@ -998,7 +1082,7 @@ def func_particle_hessian_modes(
     )
     P = U @ func_diagonal_matrix(g) @ V.transpose()
     S_block, alpha, beta = func_isotropic_projected_modes(
-        sigma, g, A, implicit_info.pair_sigma_eps[None], mpm_info.EPS[None]
+        sigma, g, A, implicit_info.pair_sigma_eps[None], mpm_info.EPS[None], project_psd=project_psd
     )
     stress_factor = scale * (P + P_fiber) @ F.transpose()
     point_gradient += gradient_contact
@@ -1738,8 +1822,10 @@ def func_mpm_assemble(
     mpm_info: MPMInfo,
     implicit_info: MPMImplicitInfo,
     newton_config: qd.template(),
+    project_psd: qd.template() = True,
+    assemble_gradient: qd.template() = True,
 ):
-    """Assemble the gradient and projected Hessian triplet values of the MPM potential deterministically."""
+    """Assemble the gradient and Hessian triplet values of the MPM potential deterministically."""
     ASSEMBLE_BLOCK_DIM = qd.static(128)
     N_STENCIL_PAIRS = qd.static(36)
     n_particles = mpm_state.particles.pos.shape[0]
@@ -1792,16 +1878,18 @@ def func_mpm_assemble(
                     implicit_state,
                     mpm_info,
                     implicit_info,
+                    project_psd=project_psd,
                 )
                 movable = qd.Vector.zero(gs.qd_float, 8)
                 for i_n_ in qd.static(range(8)):
                     slot_i = slots[i_n_]
                     is_mov = gs.qd_float(sparse_grid.nodes_is_fixed[slot_i] == 0)
                     movable[i_n_] = is_mov
-                    if is_mov > 0.0:
-                        g_contrib = w[i_n_] * point_gradient + stress_factor @ grad_w[i_n_, :]
-                        for i in qd.static(range(3)):
-                            cell_grad[i_n_, i] = cell_grad[i_n_, i] + g_contrib[i]
+                    if qd.static(assemble_gradient):
+                        if is_mov > 0.0:
+                            g_contrib = w[i_n_] * point_gradient + stress_factor @ grad_w[i_n_, :]
+                            for i in qd.static(range(3)):
+                                cell_grad[i_n_, i] = cell_grad[i_n_, i] + g_contrib[i]
                 i_pair = 0
                 for i_n_ in range(8):
                     slot_i = slots[i_n_]
@@ -1826,10 +1914,11 @@ def func_mpm_assemble(
                         else:
                             func_add_triplet_value(i_tri, slot_i, slot_j, block_ij, newton_rows.matrix)
                         i_pair += 1
-            for i_n_ in qd.static(range(8)):
-                implicit_state.sorted_particles.tasks_grad[8 * i_task + i_n_] = qd.Vector(
-                    [cell_grad[i_n_, 0], cell_grad[i_n_, 1], cell_grad[i_n_, 2]], dt=gs.qd_float
-                )
+            if qd.static(assemble_gradient):
+                for i_n_ in qd.static(range(8)):
+                    implicit_state.sorted_particles.tasks_grad[8 * i_task + i_n_] = qd.Vector(
+                        [cell_grad[i_n_, 0], cell_grad[i_n_, 1], cell_grad[i_n_, 2]], dt=gs.qd_float
+                    )
     else:
         qd.loop_config(name="mpm_assemble_shared", block_dim=ASSEMBLE_BLOCK_DIM)
         for i_pblk, tid in qd.ndrange(sparse_grid.n_particle_blocks[None], ASSEMBLE_BLOCK_DIM):
@@ -1908,6 +1997,7 @@ def func_mpm_assemble(
                         implicit_state,
                         mpm_info,
                         implicit_info,
+                        project_psd=project_psd,
                     )
 
                 i_pair = 0
@@ -1916,11 +2006,12 @@ def func_mpm_assemble(
                     slot_i = sh_node_slot[i_sh_i]
                     mov_i = gs.qd_float(is_valid and sh_is_fixed[i_sh_i] == 0)
                     w_i, grad_w_i = func_q1_node_weight(func_node_offset(i_n_), fx, inv_dx)
-                    g_i = mov_i * (w_i * point_gradient + stress_factor @ grad_w_i)
-                    for i in qd.static(range(3)):
-                        g_i[i] = qd_segmented_sum_head(g_i[i], is_head)
-                    if is_tail:
-                        implicit_state.sorted_particles.tasks_grad[8 * i_task + i_n_] = g_i
+                    if qd.static(assemble_gradient):
+                        g_i = mov_i * (w_i * point_gradient + stress_factor @ grad_w_i)
+                        for i in qd.static(range(3)):
+                            g_i[i] = qd_segmented_sum_head(g_i[i], is_head)
+                        if is_tail:
+                            implicit_state.sorted_particles.tasks_grad[8 * i_task + i_n_] = g_i
                     r_i = mov_i * (FV.transpose() @ grad_w_i)
                     fw_i = mov_i * fiber_vec.dot(grad_w_i)
                     pw_i = mov_i * w_i
@@ -1953,13 +2044,14 @@ def func_mpm_assemble(
                         i_pair += 1
             qd.simt.block.sync()
 
-    if qd.static(newton_config.backend == gs.cpu):
-        for i_n in range(sparse_grid.n_blocks[None] * 64):
-            _func_mpm_gather_node_gradient(i_n // 64, i_n % 64, implicit_state, sparse_grid, newton_rows, mpm_info)
-    else:
-        qd.loop_config(name="mpm_gather_gradient", block_dim=64)
-        for i_blk, tid in qd.ndrange(sparse_grid.n_blocks[None], 64):
-            _func_mpm_gather_node_gradient(i_blk, tid, implicit_state, sparse_grid, newton_rows, mpm_info)
+    if qd.static(assemble_gradient):
+        if qd.static(newton_config.backend == gs.cpu):
+            for i_n in range(sparse_grid.n_blocks[None] * 64):
+                _func_mpm_gather_node_gradient(i_n // 64, i_n % 64, implicit_state, sparse_grid, newton_rows, mpm_info)
+        else:
+            qd.loop_config(name="mpm_gather_gradient", block_dim=64)
+            for i_blk, tid in qd.ndrange(sparse_grid.n_blocks[None], 64):
+                _func_mpm_gather_node_gradient(i_blk, tid, implicit_state, sparse_grid, newton_rows, mpm_info)
 
 
 @qd.func(requires_top_level=True)
@@ -2146,3 +2238,421 @@ def func_mpm_step_forward(envs_mask: qd.Tensor, alpha: qd.Tensor, sparse_grid: M
         i_b, _ = func_block_of_key(sparse_grid.blocks_key[i_n // 64])
         if envs_mask[i_b]:
             sparse_grid.nodes_u[i_n] = sparse_grid.nodes_u_start[i_n] + alpha[i_b] * sparse_grid.nodes_du[i_n]
+
+
+# ------------------------------------------------------------------------------------
+# ------------------------------------- adjoint --------------------------------------
+# ------------------------------------------------------------------------------------
+
+
+@qd.func
+def func_q1_weight_hessian(i_n_: int, fx: qd.types.vector(3), inv_dx: float):
+    """Return the 3 x 3 Hessian of Q1 trilinear stencil node `i_n_` with respect to world position."""
+    offset = func_node_offset(i_n_).cast(gs.qd_float)
+    s = 2.0 * offset - 1.0
+    t = 1.0 - offset + s * fx
+    inv_dx_sq = inv_dx**2
+    h01 = s[0] * s[1] * t[2] * inv_dx_sq
+    h02 = s[0] * s[2] * t[1] * inv_dx_sq
+    h12 = s[1] * s[2] * t[0] * inv_dx_sq
+    return qd.Matrix([[0.0, h01, h02], [h01, 0.0, h12], [h02, h12, 0.0]], dt=gs.qd_float)
+
+
+@qd.func
+def func_polar_rotation_backward(
+    U: qd.types.matrix(3, 3),
+    S: qd.types.matrix(3, 3),
+    V: qd.types.matrix(3, 3),
+    R_grad: qd.types.matrix(3, 3),
+    eps: float,
+):
+    """Return the adjoint of a deformation gradient from that of its polar rotation."""
+    G = U.transpose() @ R_grad @ V
+    sigma = func_diagonal(S)
+    ones = qd.Vector([1.0, 1.0, 1.0], dt=gs.qd_float)
+    denom = qd.max(sigma.outer_product(ones) + ones.outer_product(sigma), eps)
+    return U @ ((G - G.transpose()) / denom) @ V.transpose()
+
+
+@qd.func
+def func_plastic_return_map_backward(
+    model: int,
+    F: qd.types.matrix(3, 3),
+    Jp: float,
+    F_proj_grad: qd.types.matrix(3, 3),
+    Jp_proj_grad: float,
+    mu: float,
+    lam: float,
+    yield_lower: float,
+    yield_higher: float,
+    yield_stress: float,
+    sand_alpha: float,
+    liquid_J_min: float,
+    pair_sigma_eps: float,
+    eps: float,
+):
+    """Return the adjoints of the trial deformation gradient and plastic state through 'func_plastic_return_map'."""
+    F_grad = F_proj_grad
+    Jp_grad = Jp_proj_grad
+    if model == MPM_MODEL.LIQUID or model == MPM_MODEL.VISCOUS_LIQUID:
+        F_grad = func_liquid_return_map_grad(F, F_proj_grad, liquid_J_min)
+    elif model != MPM_MODEL.COROTATED and model != MPM_MODEL.NEOHOOKEAN:
+        U, S, V = gu.qd_svd(F)
+        sigma = func_diagonal(S)
+        sigma_proj = sigma
+        d_sigma_proj_d_sigma = qd.Matrix.identity(gs.qd_float, 3)
+        d_sigma_proj_d_Jp = qd.Vector.zero(gs.qd_float, 3)
+        d_Jp_proj_d_sigma = qd.Vector.zero(gs.qd_float, 3)
+        d_Jp_proj_d_Jp = gs.qd_float(1.0)
+        is_yielding = True
+        if model == MPM_MODEL.VON_MISES:
+            sigma_proj, is_yielding, d_sigma_proj_d_sigma = func_von_mises_projection(
+                sigma, mu, yield_stress, eps, compute_derivatives=True
+            )
+        elif model == MPM_MODEL.YIELD_CLAMP:
+            sigma_proj, d_sigma_proj_d_sigma = func_yield_clamp(
+                sigma, yield_lower, yield_higher, compute_derivatives=True
+            )
+        elif model == MPM_MODEL.SNOW:
+            sigma_proj, d_sigma_proj_d_sigma = func_yield_clamp(
+                sigma, yield_lower, yield_higher, compute_derivatives=True
+            )
+            _Jp_proj, d_Jp_partial_d_sigma, d_Jp_proj_d_Jp = func_snow_plastic_volume_ratio(
+                sigma, sigma_proj, Jp, compute_derivatives=True
+            )
+            d_Jp_proj_d_sigma = (1.0 - func_diagonal(d_sigma_proj_d_sigma)) * d_Jp_partial_d_sigma
+        else:
+            (
+                sigma_proj,
+                _Jp_proj,
+                d_sigma_proj_d_sigma,
+                d_sigma_proj_d_Jp,
+                d_Jp_proj_d_sigma,
+                d_Jp_proj_d_Jp,
+            ) = func_sand_projection(sigma, Jp, mu, lam, sand_alpha, eps, compute_derivatives=True)
+        if is_yielding:
+            F_grad = func_isotropic_first_piola_differential(
+                U, V, sigma, sigma_proj, d_sigma_proj_d_sigma.transpose(), F_proj_grad, pair_sigma_eps
+            )
+            F_grad = F_grad + Jp_proj_grad * (U @ func_diagonal_matrix(d_Jp_proj_d_sigma) @ V.transpose())
+            Jp_grad = Jp_proj_grad * d_Jp_proj_d_Jp + d_sigma_proj_d_Jp.dot(
+                func_diagonal(U.transpose() @ F_proj_grad @ V)
+            )
+    return F_grad, Jp_grad
+
+
+@qd.kernel
+def kernel_mpm_g2p_grad(
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    sparse_grid: MPMSparseGridState,
+    newton_rows: NewtonRowsState,
+    mpm_info: MPMInfo,
+    implicit_info: MPMImplicitInfo,
+    errno: qd.Tensor,
+):
+    """Reverse 'kernel_mpm_g2p', seeding the adjoint right-hand side and consuming next-state gradients."""
+    n_particles, n_envs = mpm_state.particles.pos.shape
+    for i_n in range(newton_rows.n_rows[None]):
+        newton_rows.gradient[i_n] = qd.Vector.zero(gs.qd_float, 3)
+    for i_p_ in range(implicit_state.sorted_particles.n_valid[None]):
+        inv_dx = mpm_info.inv_dx[None]
+        dt = mpm_info.substep_dt[None]
+        i_p, i_b, cell = func_sorted_particle(i_p_, implicit_state.sorted_particles, n_particles)
+        if errno[i_b] == 0:
+            x_p = mpm_state.particles.pos[i_p, i_b]
+            F = mpm_state.particles.F[i_p, i_b]
+            Jp = mpm_state.particles.Jp[i_p, i_b]
+            fx = x_p * inv_dx - cell.cast(gs.qd_float)
+            w, grad_w = func_q1_stencil(fx, inv_dx)
+            slots = func_stencil_slots(i_p_, cell, implicit_state.sorted_particles, sparse_grid)
+            u_nodes = func_gather_stencil(slots, sparse_grid.nodes_u)
+            C = u_nodes.transpose() @ grad_w / dt
+            F_inc = qd.Matrix.identity(gs.qd_float, 3) + dt * C
+            F_trial = F_inc @ F
+            i_mat = mpm_info.particles.material_idx[i_p]
+            F_trial_grad, Jp_grad = func_plastic_return_map_backward(
+                mpm_info.materials.model[i_mat],
+                F_trial,
+                Jp,
+                mpm_state.particles.F_next.grad[i_p, i_b],
+                mpm_state.particles.Jp_next.grad[i_p, i_b],
+                mpm_info.materials.mu[i_mat],
+                mpm_info.materials.lam[i_mat],
+                mpm_info.materials.yield_lower[i_mat],
+                mpm_info.materials.yield_higher[i_mat],
+                mpm_info.materials.von_mises_yield_stress[i_mat],
+                mpm_info.materials.sand_alpha[i_mat],
+                implicit_info.liquid_J_min[None],
+                implicit_info.pair_sigma_eps[None],
+                mpm_info.EPS[None],
+            )
+            x_grad_next = mpm_state.particles.pos_next.grad[i_p, i_b]
+            v_grad = mpm_state.particles.vel_next.grad[i_p, i_b] + dt * x_grad_next
+            C_grad = mpm_state.particles.C_next.grad[i_p, i_b] + dt * F_trial_grad @ F.transpose()
+            x_grad = x_grad_next
+            for i_n_ in qd.static(range(8)):
+                v_node = u_nodes[i_n_, :] / dt
+                grad_w_node = grad_w[i_n_, :]
+                i_n = slots[i_n_]
+                if sparse_grid.nodes_is_fixed[i_n] == 0:
+                    u_grad = (w[i_n_] * v_grad + C_grad @ grad_w_node) / dt
+                    qd.atomic_add(newton_rows.gradient[i_n], u_grad)
+                x_grad = (
+                    x_grad
+                    + v_node.dot(v_grad) * grad_w_node
+                    + func_q1_weight_hessian(i_n_, fx, inv_dx) @ (C_grad.transpose() @ v_node)
+                )
+            mpm_state.particles.pos.grad[i_p, i_b] = mpm_state.particles.pos.grad[i_p, i_b] + x_grad
+            mpm_state.particles.F.grad[i_p, i_b] = (
+                mpm_state.particles.F.grad[i_p, i_b] + F_inc.transpose() @ F_trial_grad
+            )
+            mpm_state.particles.Jp.grad[i_p, i_b] = mpm_state.particles.Jp.grad[i_p, i_b] + Jp_grad
+    for i_p, i_b in qd.ndrange(n_particles, n_envs, axes=qd.static(eoa(mpm_state.particles.pos))):
+        if not mpm_state.particles.is_active[i_p, i_b]:
+            mpm_state.particles.pos.grad[i_p, i_b] = (
+                mpm_state.particles.pos.grad[i_p, i_b] + mpm_state.particles.pos_next.grad[i_p, i_b]
+            )
+            mpm_state.particles.vel.grad[i_p, i_b] = (
+                mpm_state.particles.vel.grad[i_p, i_b] + mpm_state.particles.vel_next.grad[i_p, i_b]
+            )
+            mpm_state.particles.C.grad[i_p, i_b] = (
+                mpm_state.particles.C.grad[i_p, i_b] + mpm_state.particles.C_next.grad[i_p, i_b]
+            )
+            mpm_state.particles.F.grad[i_p, i_b] = (
+                mpm_state.particles.F.grad[i_p, i_b] + mpm_state.particles.F_next.grad[i_p, i_b]
+            )
+            mpm_state.particles.Jp.grad[i_p, i_b] = (
+                mpm_state.particles.Jp.grad[i_p, i_b] + mpm_state.particles.Jp_next.grad[i_p, i_b]
+            )
+        mpm_state.particles.pos_next.grad[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        mpm_state.particles.vel_next.grad[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        mpm_state.particles.C_next.grad[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
+        mpm_state.particles.F_next.grad[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
+        mpm_state.particles.Jp_next.grad[i_p, i_b] = 0.0
+
+
+@qd.kernel
+def kernel_mpm_elastic_and_kinetic_adjoint(
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    sparse_grid: MPMSparseGridState,
+    newton_rows: NewtonRowsState,
+    mpm_info: MPMInfo,
+    implicit_info: MPMImplicitInfo,
+):
+    """Pull the adjoint displacement back through elastic and muscle terms and seed particle-to-grid node adjoints."""
+    n_particles = mpm_state.particles.pos.shape[0]
+    for i_n in range(newton_rows.n_rows[None]):
+        dt = mpm_info.substep_dt[None]
+        mass = sparse_grid.nodes_mass[i_n]
+        sparse_grid.nodes_momentum.grad[i_n] = qd.Vector.zero(gs.qd_float, 3)
+        if mass > 0.0 and sparse_grid.nodes_is_fixed[i_n] == 0:
+            node_lam = newton_rows.solution[i_n]
+            sparse_grid.nodes_mass.grad[i_n] = -node_lam.dot(
+                sparse_grid.nodes_u[i_n] - dt * sparse_grid.nodes_vel_free[i_n]
+            )
+            sparse_grid.nodes_vel_free.grad[i_n] = (mass * dt) * node_lam
+        else:
+            sparse_grid.nodes_mass.grad[i_n] = 0.0
+            sparse_grid.nodes_vel_free.grad[i_n] = qd.Vector.zero(gs.qd_float, 3)
+    for i_p_ in range(implicit_state.sorted_particles.n_valid[None]):
+        inv_dx = mpm_info.inv_dx[None]
+        dt = mpm_info.substep_dt[None]
+        scale = mpm_info.particle_volume[None] / mpm_info.particle_volume_scale[None] * dt**2
+        i_p, i_b, cell = func_sorted_particle(i_p_, implicit_state.sorted_particles, n_particles)
+        x_p = mpm_state.particles.pos[i_p, i_b]
+        F = mpm_state.particles.F[i_p, i_b]
+        Jp = mpm_state.particles.Jp[i_p, i_b]
+        fx = x_p * inv_dx - cell.cast(gs.qd_float)
+        _w, grad_w = func_q1_stencil(fx, inv_dx)
+        slots = func_stencil_slots(i_p_, cell, implicit_state.sorted_particles, sparse_grid)
+        u_nodes = func_gather_stencil(slots, sparse_grid.nodes_u)
+        lam_nodes = func_gather_stencil(slots, newton_rows.solution)
+        F_inc = qd.Matrix.identity(gs.qd_float, 3) + u_nodes.transpose() @ grad_w
+        F_trial = F_inc @ F
+        lam_grad = lam_nodes.transpose() @ grad_w
+        lam_grad_F = lam_grad @ F
+
+        i_mat = mpm_info.particles.material_idx[i_p]
+        model, mu, lam = func_particle_lame(i_mat, Jp, mpm_info)
+        U, S, V = gu.qd_svd(F_trial)
+        sigma = func_diagonal(S)
+        _psi, g, A = func_elastic_principal(
+            model,
+            sigma,
+            mu,
+            lam,
+            implicit_info.hencky_sigma_min[None],
+            implicit_info.liquid_band[None],
+            implicit_info.extension_sigma_min[None],
+            implicit_info.extension_stiffness[None],
+            compute_derivatives=True,
+        )
+        P = U @ func_diagonal_matrix(g) @ V.transpose()
+        dP = func_isotropic_first_piola_differential(U, V, sigma, g, A, lam_grad_F, implicit_info.pair_sigma_eps[None])
+        Jp_grad = gs.qd_float(0.0)
+        if model == MPM_MODEL.SNOW:
+            Jp_grad = 10.0 * scale * (P * lam_grad_F).sum()
+
+        m_dir = mpm_info.particles.muscle_direction[i_p]
+        fiber_k = mpm_info.materials.muscle_stiffness[i_mat]
+        actu = mpm_state.particles.actu[i_p, i_b]
+        active_k = fiber_k * qd.max(actu, 0.0)
+        F_fiber = F_trial @ m_dir
+        lam_grad_F_fiber = lam_grad_F @ m_dir
+        P = P + active_k * F_fiber.outer_product(m_dir)
+        dP = dP + active_k * lam_grad_F_fiber.outer_product(m_dir)
+        actu_grad = -scale * fiber_k * gs.qd_float(actu > 0.0) * F_fiber.dot(lam_grad_F_fiber)
+
+        F_grad = -scale * (F_inc.transpose() @ dP + lam_grad.transpose() @ P)
+        PFt = P @ F.transpose()
+        dPFt = dP @ F.transpose()
+        x_grad = qd.Vector.zero(gs.qd_float, 3)
+        for i_n_ in qd.static(range(8)):
+            grad_w_grad = -scale * (PFt.transpose() @ lam_nodes[i_n_, :] + dPFt.transpose() @ u_nodes[i_n_, :])
+            x_grad = x_grad + func_q1_weight_hessian(i_n_, fx, inv_dx) @ grad_w_grad
+
+        mpm_state.particles.pos.grad[i_p, i_b] = mpm_state.particles.pos.grad[i_p, i_b] + x_grad
+        mpm_state.particles.F.grad[i_p, i_b] = mpm_state.particles.F.grad[i_p, i_b] + F_grad
+        mpm_state.particles.Jp.grad[i_p, i_b] = mpm_state.particles.Jp.grad[i_p, i_b] + Jp_grad
+        mpm_state.particles.actu.grad[i_p, i_b] = mpm_state.particles.actu.grad[i_p, i_b] + actu_grad
+
+
+@qd.kernel
+def kernel_mpm_stage_polar_R(
+    adjoint_loss: qd.Tensor,
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    newton_config: qd.template(),
+):
+    """Stage start-of-substep polar rotation `U @ V^T` for particles with wall or rigid contacts and seed loss."""
+    n_particles = mpm_state.particles.pos.shape[0]
+    for i_b in range(adjoint_loss.shape[0]):
+        adjoint_loss[i_b] = 0.0
+        adjoint_loss.grad[i_b] = 1.0
+    for i_p_ in range(implicit_state.sorted_particles.n_valid[None]):
+        is_needed = implicit_state.sorted_particles.walls_stiffness[i_p_].norm_sqr() > 0.0
+        if qd.static(newton_config.has_rigid_contact):
+            is_needed = is_needed or implicit_state.rigid_contacts.geom_idx[i_p_] >= 0
+        if is_needed:
+            i_p, i_b, _ = func_sorted_particle(i_p_, implicit_state.sorted_particles, n_particles)
+            U, _S, V = gu.qd_svd(mpm_state.particles.F[i_p, i_b])
+            implicit_state.sorted_particles.polar_R[i_p_] = U @ V.transpose()
+            implicit_state.sorted_particles.polar_R.grad[i_p_] = qd.Matrix.zero(gs.qd_float, 3, 3)
+
+
+@qd.kernel
+def kernel_mpm_wall_spring_residual(
+    adjoint_loss: qd.Tensor,
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    sparse_grid: MPMSparseGridState,
+    newton_rows: NewtonRowsState,
+    links_state: LinksState,
+    particle_constraints: MPMParticleConstraints,
+    mpm_info: MPMInfo,
+    implicit_info: MPMImplicitInfo,
+    newton_config: qd.template(),
+    is_constrained: qd.template(),
+):
+    """Evaluate `-lambda . grad E_wall_spring` so Quadrants autodiff reverses walls and particle springs."""
+    for i_p_ in range(implicit_state.sorted_particles.keys.shape[0]):
+        if i_p_ < implicit_state.sorted_particles.n_valid[None]:
+            n_particles = mpm_state.particles.pos.shape[0]
+            inv_dx = mpm_info.inv_dx[None]
+            dt = mpm_info.substep_dt[None]
+            eps = mpm_info.EPS[None]
+            lower = mpm_info.boundary.lower[None]
+            upper = mpm_info.boundary.upper[None]
+            i_p, i_b, cell = func_sorted_particle(i_p_, implicit_state.sorted_particles, n_particles)
+            has_walls = implicit_state.sorted_particles.walls_stiffness[i_p_].norm_sqr() > 0.0
+            has_spring = False
+            if qd.static(is_constrained):
+                has_spring = particle_constraints.is_constrained[i_p, i_b] != 0
+            if has_walls or has_spring:
+                x_p = mpm_state.particles.pos[i_p, i_b]
+                v_p = mpm_state.particles.vel[i_p, i_b]
+                fx = x_p * inv_dx - cell.cast(gs.qd_float)
+                w, _ = func_q1_stencil(fx, inv_dx)
+                slots = func_stencil_slots(i_p_, cell, implicit_state.sorted_particles, sparse_grid)
+                u_nodes = func_gather_stencil(slots, sparse_grid.nodes_u)
+                lam_nodes = func_gather_stencil(slots, newton_rows.solution)
+                disp = u_nodes.transpose() @ w
+                lam_p = lam_nodes.transpose() @ w
+                loss_p = gs.qd_float(0.0)
+                if has_walls:
+                    R = implicit_state.sorted_particles.polar_R[i_p_]
+                    signs = implicit_state.sorted_particles.walls_sign[i_p_]
+                    walls_k = implicit_state.sorted_particles.walls_stiffness[i_p_]
+                    for i in qd.static(range(3)):
+                        if walls_k[i] > 0.0:
+                            sign_i = signs[i]
+                            gap_i = upper[i] - x_p[i] if sign_i < 0.0 else x_p[i] - lower[i]
+                            normal = sign_i * qd.Vector(
+                                [gs.qd_float(i == j) for j in qd.static(range(3))], dt=gs.qd_float
+                            )
+                            n_rest = R.transpose() @ normal
+                            invweight = n_rest.dot(implicit_info.contact_invweight[i_p] @ n_rest)
+                            stiffness_i, target_i = func_band_row(
+                                implicit_info.wall_sol_params[None], gap_i, sign_i * v_p[i], invweight, dt, eps
+                            )
+                            gap_u = sign_i * disp[i] - target_i
+                            if gap_u < 0.0:
+                                loss_p = loss_p - lam_p[i] * (stiffness_i * gap_u * sign_i)
+                if qd.static(is_constrained):
+                    if has_spring:
+                        target_pos = particle_constraints.target_pos[i_p, i_b]
+                        target_disp = qd.Vector.zero(gs.qd_float, 3)
+                        i_l = particle_constraints.link_idx[i_p, i_b]
+                        if i_l >= 0:
+                            target_pos = gu.qd_transform_by_trans_quat(
+                                particle_constraints.link_local_pos[i_p, i_b],
+                                links_state.pos[i_l, i_b],
+                                links_state.quat[i_l, i_b],
+                            )
+                            target_disp = dt * func_vel_at_point(i_l, i_b, target_pos, links_state)
+                        if qd.static(newton_config.has_rigid_dofs):
+                            target_pos = target_pos + target_disp
+                        _energy_s, grad_spring, _curv_s = func_spring_terms(
+                            implicit_state.sorted_particles.constraint_spring[i_p_],
+                            implicit_state.sorted_particles.constraint_damping[i_p_],
+                            target_pos,
+                            target_disp,
+                            x_p,
+                            disp,
+                        )
+                        loss_p = loss_p - lam_p.dot(grad_spring)
+                qd.atomic_add(adjoint_loss[i_b], loss_p)
+
+
+@qd.kernel
+def kernel_mpm_finish_polar_R_grad(
+    adjoint_loss: qd.Tensor,
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    sparse_grid: MPMSparseGridState,
+    mpm_info: MPMInfo,
+    newton_config: qd.template(),
+):
+    """Pull staged polar rotation adjoints back to the start-of-substep deformation gradient and clear scratch grads."""
+    n_particles = mpm_state.particles.pos.shape[0]
+    for i_b in range(adjoint_loss.shape[0]):
+        adjoint_loss.grad[i_b] = 0.0
+    for i_n in range(sparse_grid.n_blocks[None] * 64):
+        sparse_grid.nodes_mass.grad[i_n] = 0.0
+        sparse_grid.nodes_momentum.grad[i_n] = qd.Vector.zero(gs.qd_float, 3)
+        sparse_grid.nodes_vel_free.grad[i_n] = qd.Vector.zero(gs.qd_float, 3)
+    for i_p_ in range(implicit_state.sorted_particles.n_valid[None]):
+        is_needed = implicit_state.sorted_particles.walls_stiffness[i_p_].norm_sqr() > 0.0
+        if qd.static(newton_config.has_rigid_contact):
+            is_needed = is_needed or implicit_state.rigid_contacts.geom_idx[i_p_] >= 0
+        if is_needed:
+            R_grad = implicit_state.sorted_particles.polar_R.grad[i_p_]
+            if R_grad.norm_sqr() > 0.0:
+                i_p, i_b, _ = func_sorted_particle(i_p_, implicit_state.sorted_particles, n_particles)
+                U, S, V = gu.qd_svd(mpm_state.particles.F[i_p, i_b])
+                mpm_state.particles.F.grad[i_p, i_b] = mpm_state.particles.F.grad[
+                    i_p, i_b
+                ] + func_polar_rotation_backward(U, S, V, R_grad, mpm_info.EPS[None])
+            implicit_state.sorted_particles.polar_R.grad[i_p_] = qd.Matrix.zero(gs.qd_float, 3, 3)

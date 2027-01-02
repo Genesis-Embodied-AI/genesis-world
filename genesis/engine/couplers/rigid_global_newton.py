@@ -39,6 +39,11 @@ from genesis.utils.misc import qd_isfinite
 from genesis.utils.simt import ExactSums, func_exact_sum_add, qd_block_sum
 
 
+# Arrays of rigid dofs and links in the Newton solve, omitted when rigid dofs do not join
+RIGID = "rigid"
+RIGID_GRAD = "rigid_grad"
+
+
 class NewtonRigidDofs(Data, kind=DataKind.SCRATCH, shape=(DOFS, ENVS)):
     """Unknowns of the rigid dofs in the global Newton solve, x = dt**2 * qacc, with their linear-solve vectors."""
 
@@ -58,12 +63,14 @@ class NewtonRigidDofs(Data, kind=DataKind.SCRATCH, shape=(DOFS, ENVS)):
 class NewtonRigidLinks(Data, kind=DataKind.SCRATCH, shape=(LINKS, ENVS)):
     """Per-link spatial displacements, particle-contact forces and 6 x 6 subtree contact stiffnesses."""
 
-    motion_vel: qd.Tensor = field((float, 3))
-    motion_ang: qd.Tensor = field((float, 3))
-    force_vel: qd.Tensor = field((float, 3))
-    force_ang: qd.Tensor = field((float, 3))
-    stiffness: qd.Tensor = field((float, (6, 6)))
-    link_sums: ExactSums
+    motion_vel: qd.Tensor = field((float, 3), grad=True, labels=RIGID)
+    motion_ang: qd.Tensor = field((float, 3), grad=True, labels=RIGID)
+    force_vel: qd.Tensor = field((float, 3), labels=RIGID)
+    force_ang: qd.Tensor = field((float, 3), labels=RIGID)
+    stiffness: qd.Tensor = field((float, (6, 6)), labels=RIGID)
+    link_sums: ExactSums = field(labels=RIGID)
+    lam_vel: qd.Tensor = field((float, 3), grad=True, labels=RIGID_GRAD)
+    lam_ang: qd.Tensor = field((float, 3), grad=True, labels=RIGID_GRAD)
 
 
 @qd.func
@@ -604,6 +611,151 @@ def func_rigid_finish(
         if qd.static(has_rigid_rows):
             constraint_state.qacc[i_d, i_b] = rigid_dofs.qacc[i_d, i_b]
             constraint_state.qfrc_constraint[i_d, i_b] = rigid_dofs.Ma[i_d, i_b] - dyn_state.dofs.qf_smooth[i_d, i_b]
+        dyn_state.dofs.acc[i_d, i_b] = rigid_dofs.qacc[i_d, i_b]
+        dyn_state.dofs.force[i_d, i_b] = rigid_dofs.Ma[i_d, i_b]
+
+
+# ------------------------------------------------------------------------------------
+# ------------------------------------- adjoint --------------------------------------
+# ------------------------------------------------------------------------------------
+
+
+@qd.kernel
+def kernel_rigid_adjoint_rhs(
+    rigid_dofs: NewtonRigidDofs,
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    has_rigid_rows: qd.template(),
+):
+    """Build the rigid right-hand side of the coupled adjoint solve from upstream acceleration and force gradients.
+
+    Because `func_rigid_finish` writes `dofs.force = M @ qacc` (which includes particle-contact forces), upstream
+    `dofs.force.grad` is folded directly into `dofs.acc.grad` and `mass_mat.grad` and cleared before solving.
+    """
+    n_dofs, n_envs = rigid_dofs.x.shape
+    for i_d, i_b in qd.ndrange(n_dofs, n_envs):
+        Mf_grad = gs.qd_float(0.0)
+        f_grad_i = dyn_state.dofs.force.grad[i_d, i_b]
+        qacc_i = rigid_dofs.qacc[i_d, i_b]
+        for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+            f_grad_j = dyn_state.dofs.force.grad[j_d, i_b]
+            Mf_grad = Mf_grad + rigid_info.mass_mat[i_d, j_d, i_b] * f_grad_j
+            M_grad = 0.5 * (f_grad_i * rigid_dofs.qacc[j_d, i_b] + f_grad_j * qacc_i)
+            rigid_info.mass_mat.grad[i_d, j_d, i_b] = rigid_info.mass_mat.grad[i_d, j_d, i_b] + M_grad
+        dyn_state.dofs.acc.grad[i_d, i_b] = dyn_state.dofs.acc.grad[i_d, i_b] + Mf_grad
+    for i_d, i_b in qd.ndrange(n_dofs, n_envs):
+        dyn_state.dofs.force.grad[i_d, i_b] = 0.0
+    if qd.static(has_rigid_rows):
+        for i_b in range(n_envs):
+            for i_row in range(constraint_state.n_rows[i_b]):
+                if constraint_state.is_active[i_row, i_b] != 0:
+                    efc_force_grad = constraint_state.efc_force.grad[i_row, i_b]
+                    Jaref_grad = -constraint_state.efc_D[i_row, i_b] * efc_force_grad
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                        dyn_state.dofs.acc.grad[i_d, i_b] = (
+                            dyn_state.dofs.acc.grad[i_d, i_b] + constraint_state.jac[i_row, i_d, i_b] * Jaref_grad
+                        )
+    for i_d, i_b in qd.ndrange(n_dofs, n_envs):
+        dt = rigid_info.substep_dt[None]
+        rigid_dofs.gradient[i_d, i_b] = dyn_state.dofs.acc.grad[i_d, i_b] / dt**2
+
+
+@qd.kernel
+def kernel_rigid_adjoint_stage_links(
+    rigid_dofs: NewtonRigidDofs,
+    rigid_links: NewtonRigidLinks,
+    dofs_state: DofsState,
+    links_info: LinksInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Stage per-link primal and adjoint spatial displacements and clear their gradient buffers."""
+    n_links, n_envs = rigid_links.motion_vel.shape
+    for i_r, i_b in qd.ndrange(rigid_info.roots_link_idx.shape[0], n_envs):
+        func_dofs_to_links_spatial_motion_per_root(
+            i_r,
+            i_b,
+            rigid_dofs.x,
+            rigid_links.motion_vel,
+            rigid_links.motion_ang,
+            dofs_state,
+            links_info,
+            rigid_info,
+            rigid_config,
+        )
+        func_dofs_to_links_spatial_motion_per_root(
+            i_r,
+            i_b,
+            rigid_dofs.solution,
+            rigid_links.lam_vel,
+            rigid_links.lam_ang,
+            dofs_state,
+            links_info,
+            rigid_info,
+            rigid_config,
+        )
+    for i_l, i_b in qd.ndrange(n_links, n_envs):
+        rigid_links.motion_vel.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        rigid_links.motion_ang.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        rigid_links.lam_vel.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        rigid_links.lam_ang.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+
+
+@qd.kernel
+def kernel_rigid_adjoint_finish(
+    rigid_dofs: NewtonRigidDofs,
+    rigid_links: NewtonRigidLinks,
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    links_info: LinksInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    has_rigid_rows: qd.template(),
+):
+    """Pull staged link spatial displacement adjoints back to motion axes and write scaled rigid adjoints."""
+    n_links, n_envs = rigid_links.motion_vel.shape
+    for i_l, i_b in qd.ndrange(n_links, n_envs):
+        u_vel_grad = rigid_links.motion_vel.grad[i_l, i_b]
+        u_ang_grad = rigid_links.motion_ang.grad[i_l, i_b]
+        lam_vel_grad = rigid_links.lam_vel.grad[i_l, i_b]
+        lam_ang_grad = rigid_links.lam_ang.grad[i_l, i_b]
+        if (
+            u_vel_grad.norm_sqr() > 0.0
+            or u_ang_grad.norm_sqr() > 0.0
+            or lam_vel_grad.norm_sqr() > 0.0
+            or lam_ang_grad.norm_sqr() > 0.0
+        ):
+            j_l = i_l
+            for _i_step in range(i_l + 1):
+                J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
+                for i_d in range(links_info.dof_start[J_l], links_info.dof_end[J_l]):
+                    x_d = rigid_dofs.x[i_d, i_b]
+                    lam_d = rigid_dofs.solution[i_d, i_b]
+                    qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], x_d * u_vel_grad + lam_d * lam_vel_grad)
+                    qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], x_d * u_ang_grad + lam_d * lam_ang_grad)
+                j_l = links_info.parent_idx[J_l]
+                if j_l < 0:
+                    break
+        rigid_links.motion_vel.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        rigid_links.motion_ang.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        rigid_links.lam_vel.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        rigid_links.lam_ang.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+
+    n_dofs = rigid_dofs.x.shape[0]
+    for i_d, i_b in qd.ndrange(n_dofs, n_envs):
+        dt_sq = rigid_info.substep_dt[None] ** 2
+        u = dt_sq * rigid_dofs.solution[i_d, i_b]
+        if qd.static(has_rigid_rows):
+            constraint_state.bw_u[i_d, i_b] = u
         else:
-            dyn_state.dofs.acc[i_d, i_b] = rigid_dofs.qacc[i_d, i_b]
-            dyn_state.dofs.force[i_d, i_b] = rigid_dofs.Ma[i_d, i_b]
+            dyn_state.dofs.qf_smooth.grad[i_d, i_b] = dyn_state.dofs.qf_smooth.grad[i_d, i_b] + u
+            dyn_state.dofs.acc.grad[i_d, i_b] = 0.0
+            for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+                u_j = dt_sq * rigid_dofs.solution[j_d, i_b]
+                M_grad_ij = -u * rigid_dofs.qacc[j_d, i_b]
+                M_grad_ji = -u_j * rigid_dofs.qacc[i_d, i_b]
+                rigid_info.mass_mat.grad[i_d, j_d, i_b] = rigid_info.mass_mat.grad[i_d, j_d, i_b] + 0.5 * (
+                    M_grad_ij + M_grad_ji
+                )

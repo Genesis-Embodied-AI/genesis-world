@@ -10,15 +10,19 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.sdf as sdf
 from genesis.engine.solvers.mpm_implicit import (
+    MPMImplicitInfo,
     MPMImplicitState,
     MPMSparseGridState,
     NewtonRowsState,
     func_block_of_key,
+    func_gather_stencil,
     func_local_cell,
     func_node_neighbor_cell,
     func_node_offset,
     func_particle_displacement,
+    func_pyramid_rows,
     func_pyramid_terms,
     func_q1_node_weight,
     func_q1_stencil,
@@ -29,9 +33,11 @@ from genesis.engine.solvers.mpm_solver import MPMInfo, MPMState
 from genesis.engine.solvers.rigid.abd.forward_dynamics import (
     func_fold_links_spatial_stiffness_per_root,
     func_spatial_twist_at_point,
+    func_vel_at_point,
 )
-from genesis.engine.solvers.rigid.constraint.solver import func_mark_link_constrained
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.engine.solvers.rigid.constraint.solver import func_mark_link_constrained, func_pyramid_diag_coef
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, GeomsInfo, GeomsState, LinksInfo, LinksState, RigidInfo
+from genesis.utils.sdf import SDFInfo
 from genesis.utils.simt import ExactSums, func_exact_sum_add, func_exact_sum_take
 
 from .rigid_global_newton import NewtonRigidDofs, NewtonRigidLinks, func_link_spatial_disp
@@ -321,3 +327,75 @@ def func_contact_matvec(
             _func_contact_matvec_gather_node(
                 i_blk, tid, envs_mask, mpm_state, implicit_state, sparse_grid, newton_rows, mpm_info, dyn_info
             )
+
+
+@qd.kernel
+def kernel_mpm_rigid_contact_residual(
+    adjoint_loss: qd.Tensor,
+    mpm_state: MPMState,
+    implicit_state: MPMImplicitState,
+    sparse_grid: MPMSparseGridState,
+    newton_rows: NewtonRowsState,
+    rigid_links: NewtonRigidLinks,
+    links_state: LinksState,
+    geoms_state: GeomsState,
+    mpm_info: MPMInfo,
+    implicit_info: MPMImplicitInfo,
+    links_info: LinksInfo,
+    geoms_info: GeomsInfo,
+    rigid_info: RigidInfo,
+    sdf_info: SDFInfo,
+    newton_config: qd.template(),
+):
+    """Evaluate `-lambda . grad E_rigid_contact` so Quadrants autodiff reverses particle-rigid contacts."""
+    for i_c_ in range(implicit_state.rigid_contacts.active_slots_idx.shape[0]):
+        if i_c_ < implicit_state.rigid_contacts.n_active[None]:
+            n_particles = mpm_state.particles.pos.shape[0]
+            inv_dx = mpm_info.inv_dx[None]
+            dt = mpm_info.substep_dt[None]
+            eps = mpm_info.EPS[None]
+            i_p_ = implicit_state.rigid_contacts.active_slots_idx[i_c_]
+            i_g = implicit_state.rigid_contacts.geom_idx[i_p_]
+            i_l = geoms_info.link_idx[i_g]
+            i_p, i_b, cell = func_sorted_particle(i_p_, implicit_state.sorted_particles, n_particles)
+            x_p = mpm_state.particles.pos[i_p, i_b]
+            v_p = mpm_state.particles.vel[i_p, i_b]
+            fx = x_p * inv_dx - cell.cast(gs.qd_float)
+            w, _ = func_q1_stencil(fx, inv_dx)
+            slots = func_stencil_slots(i_p_, cell, implicit_state.sorted_particles, sparse_grid)
+            u_nodes = func_gather_stencil(slots, sparse_grid.nodes_u)
+            lam_nodes = func_gather_stencil(slots, newton_rows.solution)
+            disp = u_nodes.transpose() @ w
+            lam_p = lam_nodes.transpose() @ w
+
+            gap = sdf.func_world(i_g, i_b, x_p, geoms_state, geoms_info, sdf_info) - geoms_info.coup_softness[i_g]
+            normal = sdf.func_normal_world(i_g, i_b, x_p, geoms_state, geoms_info, rigid_info, sdf_info)
+            vel_geom = func_vel_at_point(i_l, i_b, x_p, links_state)
+            vel_rel = v_p - vel_geom
+            I_l = [i_l, i_b] if qd.static(newton_config.batch_links_info) else i_l
+            friction = implicit_state.rigid_contacts.friction[i_p_]
+            R = implicit_state.sorted_particles.polar_R[i_p_]
+            n_rest = R.transpose() @ normal
+            invweight_p = n_rest.dot(implicit_info.contact_invweight[i_p] @ n_rest)
+            invweight_total = invweight_p + links_info.invweight[I_l][0]
+            diag_coef = func_pyramid_diag_coef(invweight_total, friction, rigid_info.impratio[None])
+            sol_params_row = geoms_info.sol_params[i_g]
+            sol_params_row[0] = qd.max(sol_params_row[0], 2.0 * dt)
+            stiffness, target = func_pyramid_rows(
+                normal, friction, diag_coef, sol_params_row, gap, vel_rel, vel_geom, dt, eps
+            )
+            disp_partner = qd.Vector.zero(gs.qd_float, 3)
+            lam_partner = qd.Vector.zero(gs.qd_float, 3)
+            if qd.static(newton_config.has_rigid_dofs):
+                disp_partner = func_spatial_twist_at_point(
+                    i_l, i_b, x_p, rigid_links.motion_vel, rigid_links.motion_ang, links_state
+                )
+                lam_partner = func_spatial_twist_at_point(
+                    i_l, i_b, x_p, rigid_links.lam_vel, rigid_links.lam_ang, links_state
+                )
+            u_rel = disp - disp_partner
+            lam_rel = lam_p - lam_partner
+            _energy_c, grad_contact, _hess_c = func_pyramid_terms(
+                normal, friction, stiffness, target, u_rel, compute_derivatives=True
+            )
+            qd.atomic_add(adjoint_loss[i_b], -lam_rel.dot(grad_contact))

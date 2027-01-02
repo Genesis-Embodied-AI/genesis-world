@@ -519,7 +519,9 @@ def func_box_sdf_and_grad(
     """Evaluate signed distance and outward gradient of an axis-aligned box in its local frame."""
     box_dist = qd.abs(pos_mesh) - box_half_ext
     box_pos = qd.max(box_dist, 0.0)
-    out_len = box_pos.norm()
+    # Guard sqrt(0) so autodiff never differentiates through an interior zero norm while preserving NaN
+    out_len_sq = box_pos.norm_sqr()
+    out_len = gs.qd_float(0.0) if out_len_sq == 0.0 else qd.sqrt(out_len_sq)
     sd = out_len + qd.min(box_dist.max(), 0.0)
     grad_mesh = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(need_grad):
@@ -611,10 +613,13 @@ def _func_sdf_local(
                 grad_mesh = gu.qd_normalize(offset, eps)
     elif geom_type == gs.GEOM_TYPE.CYLINDER:
         geom_data = geoms_info.data[i_g]
-        r_xy = pos_mesh[:2].norm()
+        # Guard sqrt(0) on the cylinder axis and interior so autodiff never emits NaN while preserving NaN inputs
+        r_xy_sq = pos_mesh[:2].norm_sqr()
+        r_xy = gs.qd_float(0.0) if r_xy_sq == 0.0 else qd.sqrt(r_xy_sq)
         d_rc = qd.Vector([r_xy - geom_data[0], qd.abs(pos_mesh[2]) - 0.5 * geom_data[1]], dt=gs.qd_float)
         d_pos = qd.max(d_rc, 0.0)
-        out_len = d_pos.norm()
+        out_len_sq = d_pos.norm_sqr()
+        out_len = gs.qd_float(0.0) if out_len_sq == 0.0 else qd.sqrt(out_len_sq)
         sd = out_len + qd.min(d_rc.max(), 0.0)
         if qd.static(need_grad):
             if eval_grad:

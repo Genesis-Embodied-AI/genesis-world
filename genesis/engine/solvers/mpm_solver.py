@@ -341,7 +341,7 @@ class MPMData(Data):
                 DETERMINISTIC: not solver.mpm_config.is_deterministic,
                 AFFINE_MOMENTUM: not (solver.mpm_config.is_deterministic or solver.mpm_config.enable_shared_p2g),
                 SHARED_P2G: not solver.mpm_config.enable_shared_p2g,
-                GRAD: not solver._requires_grad,
+                GRAD: not solver._requires_grad or is_implicit,
                 EXPLICIT: is_implicit,
                 MPMData.mpm_state.hash_grid: not solver.mpm_config.is_deterministic,
                 # The flat index of a cell picks its slot (see func_sort_particles), so the grid of the hash goes unread
@@ -687,7 +687,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     @property
     def is_differentiable(self) -> bool:
-        return not self._enable_CPIC and not self._use_implicit_solver
+        return not self._enable_CPIC
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -999,18 +999,20 @@ def func_plastic_project(
             sigma_proj = sigma
         is_projected = False
         if model == MPM_MODEL.VON_MISES:
-            sigma_proj, is_projected = func_von_mises_projection(
+            sigma_proj, is_projected, _d_sigma = func_von_mises_projection(
                 sigma, mu, mpm_info.materials.von_mises_yield_stress[i_mat], eps
             )
         elif model == MPM_MODEL.YIELD_CLAMP or model == MPM_MODEL.SNOW:
-            sigma_proj = func_yield_clamp(
+            sigma_proj, _d_sigma = func_yield_clamp(
                 sigma, mpm_info.materials.yield_lower[i_mat], mpm_info.materials.yield_higher[i_mat]
             )
             is_projected = True
             if model == MPM_MODEL.SNOW:
-                Jp_proj = func_snow_plastic_volume_ratio(sigma, sigma_proj, Jp)
+                Jp_proj, _d_Jp_sigma, _d_Jp_Jp = func_snow_plastic_volume_ratio(sigma, sigma_proj, Jp)
         elif model == MPM_MODEL.SAND:
-            sigma_proj, Jp_proj = func_sand_projection(sigma, Jp, mu, lam, mpm_info.materials.sand_alpha[i_mat], eps)
+            sigma_proj, Jp_proj, _d_sigma, _d_sigma_Jp, _d_Jp_sigma, _d_Jp_Jp = func_sand_projection(
+                sigma, Jp, mu, lam, mpm_info.materials.sand_alpha[i_mat], eps
+            )
             is_projected = True
         if is_projected:
             F_proj = U @ func_diagonal_matrix(sigma_proj) @ V.transpose()

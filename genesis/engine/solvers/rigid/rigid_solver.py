@@ -1781,23 +1781,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
             # its contacts (see reverse_detection in collider/collider.py).
             if self._enable_collision:
                 self.collider.detection()
-            if self._disable_constraint:
-                kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+            if self._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE:
+                self._assemble_constraints()
             else:
-                self._compute_constraint_force()
-            kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
-            kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
-            kernel_copy_next_to_state_clear_coupling(
-                self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
-            )
-            if not self._enable_mujoco_compatibility:
-                kernel_forward_kinematics_links_geoms(
-                    envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
-                )
-            # The external wrench holds over one step. Reversing its clearing keeps the adjoint that the next steps left
-            # on it out of this one.
-            if i_substep == self._substeps - 1:
-                self.clear_external_force()
+                if self._disable_constraint:
+                    kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+                else:
+                    self._compute_constraint_force()
+                self._integrate_recorded(i_substep, envs_idx)
         elif self._handover_stage == RIGID_STAGE.CONSTRAINT_ASSEMBLY:
             # The coupler's own solve replaces the constraint solve, so such a substep keeps its own launches.
             kernel_step_1(
@@ -1899,14 +1890,24 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         )
         return torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
 
-    def _constraint_force_grad(self):
-        """
-        Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
+    def _integrate_recorded(self, i_substep: int, envs_idx) -> None:
+        kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+        kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+        kernel_copy_next_to_state_clear_coupling(
+            self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
+        )
+        if not self._enable_mujoco_compatibility:
+            kernel_forward_kinematics_links_geoms(
+                envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
+            )
+        # The external wrench holds over one step. Reversing its clearing keeps the adjoint that the next steps left
+        # on it out of this one.
+        if i_substep == self._substeps - 1:
+            self.clear_external_force()
 
-        The adjoint solve consumes the gradients of the acceleration and total force. Its row gradients then
-        propagate through each type of constraint.
-        """
-        self.constraint_solver.backward()
+    def _reverse_constraint_assembly(self):
+        if self._disable_constraint:
+            return
         constraint_state = self.constraint_solver.constraint_state
         kernel_manual_add_equality_constraints_bw(
             self.dyn_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
@@ -1931,6 +1932,31 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
                 self.rigid_config,
                 enable_collision=self._enable_collision,
             )
+
+    @register_custom_backward(_reverse_constraint_assembly)
+    def _assemble_constraints(self):
+        kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+        if not self._disable_constraint:
+            self.constraint_solver.add_equality_constraints()
+            kernel_build_islands(
+                self.dyn_state,
+                self.island_state,
+                self.collider.collider_state,
+                self.dyn_info,
+                self.rigid_info,
+                self.rigid_config,
+            )
+            self.constraint_solver.add_inequality_constraints()
+
+    def _constraint_force_grad(self):
+        """
+        Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
+
+        The adjoint solve consumes the gradients of the acceleration and total force. Its row gradients then
+        propagate through each type of constraint.
+        """
+        self.constraint_solver.backward()
+        self._reverse_constraint_assembly()
 
     @register_custom_backward(_constraint_force_grad)
     def _compute_constraint_force(self):
@@ -2120,25 +2146,28 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         elif self._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE:
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
-                kernel_substep_post(
-                    self.dyn_state,
-                    self.island_state,
-                    self.collider.collider_state,
-                    self.constraint_solver.constraint_state,
-                    self.dyn_info,
-                    self.rigid_info,
-                    self.rigid_config,
-                    enable_constraint=not self._disable_constraint,
-                    run_noslip=self.rigid_config.enable_noslip,
-                    errno=self._errno,
-                )
+                if is_recording_launches():
+                    self._integrate_recorded(i_substep, self._sim.sanitize_envs_idx(None))
+                else:
+                    kernel_substep_post(
+                        self.dyn_state,
+                        self.island_state,
+                        self.collider.collider_state,
+                        self.constraint_solver.constraint_state,
+                        self.dyn_info,
+                        self.rigid_info,
+                        self.rigid_config,
+                        enable_constraint=not self._disable_constraint,
+                        run_noslip=self.rigid_config.enable_noslip,
+                        errno=self._errno,
+                    )
         elif self._handover_stage == RIGID_STAGE.SUBSTEP_START:
             self.substep(i_substep)
 
     @property
     def is_differentiable(self) -> bool:
-        # The backward pass reverses the constraint solve of the solver, which the later stages leave to the coupler
-        return self._handover_stage in (None, RIGID_STAGE.SUBSTEP_START)
+        # The backward pass reverses the constraint solve directly or via the coupler's global Newton solve
+        return self._handover_stage in (None, RIGID_STAGE.SUBSTEP_START, RIGID_STAGE.CONSTRAINT_SOLVE)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- state get/set -------------------------------------

@@ -1162,13 +1162,16 @@ def func_imp_params(params, neg_penetration):
     timeconst, dampratio, dmin, dmax, width, mid, power = params
 
     imp_x = qd.abs(neg_penetration) / width
-    imp_a = (1.0 / mid ** (power - 1)) * imp_x**power
-    imp_b = 1.0 - (1.0 / (1.0 - mid) ** (power - 1)) * (1.0 - imp_x) ** power
-    imp_y = imp_a if imp_x < mid else imp_b
+    imp_y = gs.qd_float(1.0)
+    if imp_x <= 0.0:
+        imp_y = 0.0
+    elif imp_x < mid:
+        imp_y = (1.0 / mid ** (power - 1)) * imp_x**power
+    elif imp_x < 1.0:
+        imp_y = 1.0 - (1.0 / (1.0 - mid) ** (power - 1)) * (1.0 - imp_x) ** power
 
     imp_raw = dmin + imp_y * (dmax - dmin)
     imp = qd.math.clamp(imp_raw, dmin, dmax)
-    imp = dmax if imp_x > 1.0 else imp
 
     damping = 2.0 / (dmax * timeconst)
     stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)

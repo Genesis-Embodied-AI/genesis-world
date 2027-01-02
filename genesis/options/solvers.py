@@ -726,12 +726,11 @@ class MPMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     use_implicit_solver : bool, optional
         Whether to use the implicit solver, which stays stable at a time step far larger than the explicit solver
         allows, and resolves contact of particles with rigid entities within the same solve as their motion. Each
-        substep costs several Newton iterations, which the larger time step pays back. Differentiable simulation,
-        CPIC, custom materials and coupling with finite element method (FEM), position-based dynamics (PBD) and
-        smoothed particle hydrodynamics (SPH) entities require the explicit solver. Contact with moving rigid entities
-        requires the pyramidal friction cone and Newton constraint solver on `RigidOptions`, with hibernation and
-        noslip iterations off. A muscle only contracts under the implicit solver: a negative actuation acts as zero.
-        Defaults to False.
+        substep costs several Newton iterations, which the larger time step pays back. CPIC, custom materials and
+        coupling with finite element method (FEM), position-based dynamics (PBD) and smoothed particle hydrodynamics
+        (SPH) entities require the explicit solver. Contact with moving rigid entities requires the pyramidal friction
+        cone and Newton constraint solver on `RigidOptions`, with hibernation and noslip iterations off. A muscle only
+        contracts under the implicit solver: a negative actuation acts as zero. Defaults to False.
     n_newton_iterations : int, optional
         Maximum Newton iterations per substep. A larger cap lets stiff or strongly contacting substeps converge to
         `newton_velocity_tol` at the cost of longer worst-case substeps, while a smaller cap bounds step time at the

@@ -111,6 +111,9 @@ def test_mpm_rigid_push_grad(show_viewer):
 
 
 @pytest.mark.required
+# Skip adjoint check on kernel_sort_particles (implicit Newton stopping tolerance and multi-threaded atomic reductions
+# exceed adjoint_check's 2e-7 4th-order FD stencil floor; end-to-end central FD is checked below).
+@pytest.mark.no_adjoint_check("kernel_sort_particles")
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
 def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
     # The backward pass replays each step from the state it started from, the actuation holding over the steps that give
@@ -123,9 +126,12 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
             requires_grad=True,
         ),
         mpm_options=gs.options.MPMOptions(
-            lower_bound=(-0.5, -0.5, -0.1),
+            grid_density=16 if use_implicit_solver else 32,
+            lower_bound=(-0.6 if use_implicit_solver else -0.5, -0.5, -0.1),
             upper_bound=(0.5, 0.5, 0.5),
-            grid_density=32,
+            use_implicit_solver=use_implicit_solver,
+            newton_velocity_tol=1e-9 if precision == "64" else 1e-4,
+            pcg_threshold=1e-16 if precision == "64" else 1e-6,
         ),
         # The coupling of FEM and MPM carries no gradient (see 'LegacyCoupler.is_differentiable')
         coupler_options=gs.options.LegacyCouplerOptions(
@@ -246,28 +252,33 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
                     losses.append(float(rollout(*perturbed_inputs)[idx[0]]))
                 fd_grad[idx] = (losses[0] - losses[1]) / (2.0 * eps)
             assert (np.abs(fd_grad) > 1e-3).all()
-    tol = 5e-10 if precision == "64" else 2e-4
-    assert_allclose(actus_ana.grad, inputs_fd_grad[0], rtol=tol, atol=tol)
-    assert_allclose(vels_ana.grad, inputs_fd_grad[1], rtol=tol, atol=tol)
+    # Implicit MPM fp64 finite differences carry ~1e-6 Newton stopping-tolerance jitter across perturbed rollouts
+    tol = 5e-6 if (precision == "64" and use_implicit_solver) else (5e-10 if precision == "64" else 2e-4)
+    assert_allclose(actus_ana.grad, inputs_fd_grad[0], tol=tol)
+    assert_allclose(vels_ana.grad, inputs_fd_grad[1], tol=tol)
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
-# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision) and kernel_svd (approximate
-# SVD backward near repeated singular values at F = I).
-@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd")
+# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision), kernel_svd (approximate
+# SVD backward near repeated singular values at F = I), and kernel_sort_particles (implicit Newton stopping tolerance
+# and atomic reductions exceed adjoint_check's 2e-7 4th-order FD stencil floor).
+@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd", "kernel_sort_particles")
 def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=4e-3,
-            substeps=4,
+            substeps=2 if use_implicit_solver else 4,
             gravity=(0.0, 0.0, 0.0),
             requires_grad=True,
         ),
         mpm_options=gs.options.MPMOptions(
+            grid_density=16,
             lower_bound=(-0.5, -0.5, -0.5),
             upper_bound=(0.5, 0.5, 0.5),
-            grid_density=16,
+            use_implicit_solver=use_implicit_solver,
+            newton_velocity_tol=1e-8 if precision == "64" else 1e-4,
+            pcg_threshold=1e-16 if precision == "64" else 1e-6,
         ),
         # The collisions of the FEM solver carry no gradient (see 'LegacyCoupler.is_differentiable')
         coupler_options=gs.options.LegacyCouplerOptions(
@@ -286,7 +297,7 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     block = scene.add_entity(
         morph=gs.morphs.Box(
             lower=(-0.2, -0.05, -0.05),
-            upper=(-0.05, 0.05, 0.05),
+            upper=(-0.03 if use_implicit_solver else -0.05, 0.05, 0.05),
         ),
         material=gs.materials.MPM.Elastic(
             E=5e4,
@@ -321,17 +332,22 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
 
     def rollout(vel):
         scene.reset()
-        block.set_velocity((0.5, 0.0, 0.0))
+        block.set_velocity((0.8 if use_implicit_solver else 0.5, 0.0, 0.0))
         box.set_dofs_velocity(vel)
-        for _ in range(20):
+        for _ in range(6 if use_implicit_solver else 20):
             scene.step()
         box_loss = (box.get_pos() ** 2).sum() + (box.get_quat()[..., 1:] ** 2).sum()
         return box_loss, (fem_block.get_verts_pos() ** 2).sum()
 
-    tol = 2e-10 if precision == "64" else 1e-4
+    # Implicit MPM fp64 finite differences carry ~1e-9 Newton stopping-tolerance jitter across perturbed rollouts
+    tol = 5e-9 if (precision == "64" and use_implicit_solver) else (2e-10 if precision == "64" else 1e-4)
     # In single precision, the implicit solve rounds the displacement of each substep against the positions, which
     # makes its finite differences noisy, while its analytic gradient matches double precision.
-    fem_tol = 2e-10 if precision == "64" else (1e-3 if use_implicit_solver else 5e-4)
+    fem_tol = (
+        5e-9
+        if (precision == "64" and use_implicit_solver)
+        else (2e-10 if precision == "64" else (1e-3 if use_implicit_solver else 5e-4))
+    )
     vel = np.tile([0.1, 0.2, -0.1, 0.5, -0.3, 0.4], (2, 1))
     vel_ana = torch.tensor(vel, dtype=gs.tc_float, device=gs.device, requires_grad=True)
     box_loss, _ = rollout(vel_ana)
@@ -352,6 +368,179 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
                 losses.append([float(loss) for loss in rollout(perturbed)])
             fd_grad[:, i, j] = (np.array(losses[0]) - np.array(losses[1])) / (2.0 * eps)
     (grad_rerun,) = torch.autograd.grad(rollout(vel_ana)[0], vel_ana)
-    assert_allclose(grad_rerun, vel_ana.grad, tol=gs.EPS)
-    assert_allclose(vel_ana.grad, fd_grad[0], rtol=tol, atol=tol)
-    assert_allclose(fem_grad, fd_grad[1], rtol=fem_tol, atol=fem_tol)
+    # Multi-threaded atomic reductions in implicit MPM introduce ~1e-12 (fp64) / ~1e-6 (fp32) rerun rounding
+    rerun_tol = 1e-10 if (use_implicit_solver and precision == "64") else (1e-5 if use_implicit_solver else gs.EPS)
+    assert_allclose(grad_rerun, vel_ana.grad, tol=rerun_tol)
+    assert_allclose(vel_ana.grad, fd_grad[0], tol=tol)
+    assert_allclose(fem_grad, fd_grad[1], tol=fem_tol)
+
+
+@pytest.mark.required
+# Skip adjoint check on kernel_sort_particles (implicit Newton stopping tolerance and multi-threaded atomic reductions
+# exceed adjoint_check's 2e-7 4th-order FD stencil floor; end-to-end central FD is checked below).
+@pytest.mark.no_adjoint_check("kernel_sort_particles")
+def test_implicit_mpm_materials_and_contacts_grad(precision, show_viewer):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=4e-3,
+            substeps=2,
+            requires_grad=True,
+        ),
+        mpm_options=gs.options.MPMOptions(
+            grid_density=16,
+            lower_bound=(-0.6, -0.6, -0.25),
+            upper_bound=(1.0, 0.8, 0.5),
+            use_implicit_solver=True,
+            newton_velocity_tol=1e-9 if precision == "64" else 1e-4,
+            pcg_threshold=1e-16 if precision == "64" else 1e-6,
+            liquid_smoothing_velocity=1e-2,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.9, -1.1, 0.6),
+            camera_lookat=(0.1, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_force_field(
+        gs.force_fields.Constant(
+            direction=(1.0, 0.0, 0.0),
+            strength=2.0,
+        )
+    )
+    scene.add_entity(gs.morphs.Plane())
+
+    # Space the 6 blocks by > 3 * dx (0.1875) so each block sits on disjoint grid nodes for clean per-entity FD
+    materials = (
+        (
+            gs.materials.MPM.Elastic(
+                E=5e4,
+                nu=0.3,
+                model="neohooken",
+            ),
+            (-0.38, -0.38, 0.02),
+        ),
+        (
+            gs.materials.MPM.ElastoPlastic(
+                E=5e4,
+                nu=0.3,
+                von_mises_yield_stress=5e2,
+            ),
+            (-0.02, -0.38, 0.02),
+        ),
+        (
+            gs.materials.MPM.ElastoPlastic(
+                E=5e4,
+                nu=0.3,
+                use_von_mises=False,
+                yield_lower=1e-3,
+                yield_higher=1e-3,
+            ),
+            (0.34, -0.38, 0.02),
+        ),
+        (
+            gs.materials.MPM.Snow(
+                E=5e4,
+                nu=0.3,
+                yield_lower=1e-3,
+                yield_higher=1e-3,
+            ),
+            (-0.38, 0.14, 0.02),
+        ),
+        (
+            gs.materials.MPM.Sand(
+                E=5e4,
+                nu=0.3,
+                friction_angle=30.0,
+            ),
+            (-0.02, 0.14, 0.01),
+        ),
+        (
+            gs.materials.MPM.Liquid(
+                E=5e4,
+                nu=0.3,
+                viscous=True,
+            ),
+            (0.34, 0.14, 0.02),
+        ),
+    )
+    mpm_entities = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                lower=lo,
+                upper=tuple(c + 0.12 for c in lo),
+            ),
+            material=mat,
+        )
+        for mat, lo in materials
+    ]
+    # Movable rigid box resting on the plane and pushed by the viscous liquid block
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.48, 0.20, 0.04),
+            size=(0.08, 0.08, 0.08),
+        )
+    )
+    scene.build(n_envs=2)
+
+    # Initial velocities driving Neo-Hookean into walls/floor, von Mises / clamp / snow / sand into yield, and liquid
+    # into the rigid box resting on the floor
+    init_vels = np.array(
+        [
+            [-1.5, -1.5, -0.5],
+            [0.6, -0.8, -1.2],
+            [-0.5, 0.7, -1.1],
+            [0.6, 0.5, -1.1],
+            [-0.5, 0.4, -1.0],
+            [1.0, 0.0, -0.8],
+        ]
+    )
+    box_vel = np.array([-0.1, 0.2, -0.1, 0.3, -0.2, 0.4])
+    goal = torch.tensor([0.2, -0.2, 0.0], dtype=gs.tc_float, device=gs.device)
+
+    def rollout(vels, rvel):
+        scene.reset()
+        for entity, vel in zip(mpm_entities, vels):
+            entity.set_velocity(vel)
+        box.set_dofs_velocity(rvel)
+        for _ in range(3):
+            scene.step()
+        mpm_losses = [((entity.get_particles_pos() - goal) ** 2).sum() for entity in mpm_entities]
+        box_loss = (box.get_pos() ** 2).sum() + (box.get_quat()[..., 1:] ** 2).sum()
+        return mpm_losses, box_loss
+
+    vels_ana = torch.tensor(init_vels, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    rvel_ana = torch.tensor(box_vel, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    mpm_losses, box_loss = rollout(vels_ana, rvel_ana)
+    # The viscous liquid pushes the rigid box along +x despite its initial -x velocity
+    assert (box.get_dofs_velocity()[..., 0] > rvel_ana[..., 0] + 1e-2).all()
+    (sum(mpm_losses) + box_loss).backward()
+
+    eps = 1e-5 if precision == "64" else 1e-2
+    fd_vels = np.zeros_like(init_vels)
+    fd_rvel = np.zeros_like(box_vel)
+    with torch.no_grad():
+        for i, j in np.ndindex(init_vels.shape):
+            v_p = init_vels.copy()
+            v_m = init_vels.copy()
+            v_p[i, j] += eps
+            v_m[i, j] -= eps
+            mpm_p, box_p = rollout(v_p, box_vel)
+            mpm_m, box_m = rollout(v_m, box_vel)
+            loss_p = float(mpm_p[i] + (box_p if i == 5 else 0.0))
+            loss_m = float(mpm_m[i] + (box_m if i == 5 else 0.0))
+            fd_vels[i, j] = (loss_p - loss_m) / (2.0 * eps)
+        for j in range(box_vel.shape[0]):
+            r_p = box_vel.copy()
+            r_m = box_vel.copy()
+            r_p[j] += eps
+            r_m[j] -= eps
+            mpm_p, box_p = rollout(init_vels, r_p)
+            mpm_m, box_m = rollout(init_vels, r_m)
+            fd_rvel[j] = (float(mpm_p[5] + box_p) - float(mpm_m[5] + box_m)) / (2.0 * eps)
+
+    assert (np.abs(fd_vels) > 1e-3).all()
+    assert (np.abs(fd_rvel[:3]) > 1e-3).all()
+    # Multi-material Newton stopping jitter (~1e-6 fp64) and fp32 eps=1e-2 FD truncation (~1e-3 fp32)
+    tol = 1e-5 if precision == "64" else 5e-3
+    assert_allclose(vels_ana.grad, fd_vels, tol=tol)
+    assert_allclose(rvel_ana.grad, fd_rvel, tol=tol)

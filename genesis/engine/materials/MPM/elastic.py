@@ -6,7 +6,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.typing import PositiveFloat
 
-from .base import MPM_MODEL, Base
+from .base import MPM_MODEL, Base, func_diagonal, func_diagonal_matrix
 
 
 class Elastic(Base):
@@ -134,20 +134,52 @@ def func_stable_neohookean_principal(
 
 
 @qd.func
-def func_isotropic_projected_modes(
-    sigma: qd.types.vector(3), g: qd.types.vector(3), A: qd.types.matrix(3, 3), eps_pair: float, eps: float
-):
-    """Return the positive semi-definite (PSD) projection of an isotropic Hessian in principal axes.
+def func_cofactor_matrix(F: qd.types.matrix(3, 3)):
+    """Return the cofactor matrix of a 3x3 matrix, the gradient of its determinant."""
+    return qd.Matrix(
+        [
+            [
+                F[1, 1] * F[2, 2] - F[1, 2] * F[2, 1],
+                F[1, 2] * F[2, 0] - F[1, 0] * F[2, 2],
+                F[1, 0] * F[2, 1] - F[1, 1] * F[2, 0],
+            ],
+            [
+                F[2, 1] * F[0, 2] - F[2, 2] * F[0, 1],
+                F[2, 2] * F[0, 0] - F[2, 0] * F[0, 2],
+                F[2, 0] * F[0, 1] - F[2, 1] * F[0, 0],
+            ],
+            [
+                F[0, 1] * F[1, 2] - F[0, 2] * F[1, 1],
+                F[0, 2] * F[1, 0] - F[0, 0] * F[1, 2],
+                F[0, 0] * F[1, 1] - F[0, 1] * F[1, 0],
+            ],
+        ],
+        dt=gs.qd_float,
+    )
 
-    Each mode of the Hessian is clamped at zero: the eigenvalues of the 3x3 singular-value block, and the twist and
-    flip eigenvalues of every pair of principal axes in the order (0, 1), (0, 2), (1, 2), whose half sum and half
-    difference are returned as alpha and beta (see 'func_isotropic_pair_block').
+
+@qd.func
+def func_isotropic_projected_modes(
+    sigma: qd.types.vector(3),
+    g: qd.types.vector(3),
+    A: qd.types.matrix(3, 3),
+    eps_pair: float,
+    eps: float,
+    project_psd: qd.template() = True,
+):
+    """Return the principal Hessian modes of an isotropic energy, optionally projected to positive semi-definite (PSD).
+
+    When `project_psd` holds, each mode of the Hessian is clamped at zero: the eigenvalues of the 3x3 singular-value
+    block, and the twist and flip eigenvalues of every pair of principal axes in the order (0, 1), (0, 2), (1, 2),
+    whose half sum and half difference are returned as alpha and beta (see 'func_isotropic_pair_block'). When False,
+    the exact unclamped modes are returned for the adjoint solve.
     """
     sigma_first = qd.Vector([sigma[0], sigma[0], sigma[1]], dt=gs.qd_float)
     sigma_second = qd.Vector([sigma[1], sigma[2], sigma[2]], dt=gs.qd_float)
     g_first = qd.Vector([g[0], g[0], g[1]], dt=gs.qd_float)
     g_second = qd.Vector([g[1], g[2], g[2]], dt=gs.qd_float)
     A_first = qd.Vector([A[0, 0], A[0, 0], A[1, 1]], dt=gs.qd_float)
+    A_second = qd.Vector([A[1, 1], A[2, 2], A[2, 2]], dt=gs.qd_float)
     A_pair = qd.Vector([A[0, 1], A[0, 2], A[1, 2]], dt=gs.qd_float)
 
     sigma_diff = sigma_first - sigma_second
@@ -155,18 +187,50 @@ def func_isotropic_projected_modes(
     flip = qd.select(
         is_distinct,
         (g_first - g_second) / qd.select(is_distinct, sigma_diff, 1.0),
-        A_first - A_pair,
+        0.5 * (A_first + A_second) - A_pair,
     )
     # Signed singular value decomposition guarantees sigma_0 >= sigma_1 >= |sigma_2|, so sigma_i + sigma_j >= 0;
     # clamping strictly positive prevents a rounding-negative sum from flipping a negative twist mode to +huge.
     sigma_sum = qd.max(sigma_first + sigma_second, eps_pair)
     twist = (g_first + g_second) / sigma_sum
 
-    A_sym = 0.5 * (A + A.transpose())
-    S_projected = gu.qd_project_psd(A_sym, max_rank=3, rank_tolerance=0.0, tolerance=eps, max_sweeps=8)
-    twist = qd.max(twist, 0.0)
-    flip = qd.max(flip, 0.0)
-    return S_projected, 0.5 * (flip + twist), 0.5 * (flip - twist)
+    S_modes = 0.5 * (A + A.transpose())
+    if qd.static(project_psd):
+        S_modes = gu.qd_project_psd(S_modes, max_rank=3, rank_tolerance=0.0, tolerance=eps, max_sweeps=8)
+        twist = qd.max(twist, 0.0)
+        flip = qd.max(flip, 0.0)
+    return S_modes, 0.5 * (flip + twist), 0.5 * (flip - twist)
+
+
+@qd.func
+def func_isotropic_first_piola_differential(
+    U: qd.types.matrix(3, 3),
+    V: qd.types.matrix(3, 3),
+    sigma: qd.types.vector(3),
+    g: qd.types.vector(3),
+    A: qd.types.matrix(3, 3),
+    dF: qd.types.matrix(3, 3),
+    eps_pair: float,
+):
+    """Return the exact directional derivative of an isotropic tensor function along a deformation perturbation.
+
+    `A` is the principal Jacobian `dg / dsigma` (or its transpose for the adjoint pullback of a non-symmetric
+    return map). Repeated singular values use the exact L'Hopital limit `0.5 * (A_ii + A_jj) - 0.5 * (A_ij + A_ji)`.
+    """
+    M = U.transpose() @ dF @ V
+    diag_out = A @ func_diagonal(M)
+    D = func_diagonal_matrix(diag_out)
+    for i, j in qd.static(((0, 1), (0, 2), (1, 2))):
+        sigma_diff = sigma[i] - sigma[j]
+        flip = 0.5 * (A[i, i] + A[j, j]) - 0.5 * (A[i, j] + A[j, i])
+        if qd.abs(sigma_diff) > eps_pair:
+            flip = (g[i] - g[j]) / sigma_diff
+        twist = (g[i] + g[j]) / qd.max(sigma[i] + sigma[j], eps_pair)
+        m_sym = 0.5 * (M[i, j] + M[j, i])
+        m_skew = 0.5 * (M[i, j] - M[j, i])
+        D[i, j] = flip * m_sym + twist * m_skew
+        D[j, i] = flip * m_sym - twist * m_skew
+    return U @ D @ V.transpose()
 
 
 @qd.func

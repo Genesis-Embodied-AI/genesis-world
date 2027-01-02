@@ -49,24 +49,65 @@ class Sand(Base):
 
 
 @qd.func
-def func_sand_projection(sigma: qd.types.vector(3), Jp: float, mu: float, lam: float, alpha: float, eps: float):
+def func_sand_projection(
+    sigma: qd.types.vector(3),
+    Jp: float,
+    mu: float,
+    lam: float,
+    alpha: float,
+    eps: float,
+    compute_derivatives: qd.template() = False,
+):
     """
-    Return the singular values projected back onto the Drucker-Prager yield surface, and the new volume correction.
+    Return the projected singular values, updated dilation state, and optional principal derivatives for sand.
 
     The volume correction `Jp` is the logarithmic volume change that the sand has taken under tension, added to the
     trace of its log strain. It holds the trace under tension and resets to zero under compression.
     """
-    epsilon = qd.log(qd.max(qd.abs(sigma), 1e-4))
+    sigma_abs = qd.abs(sigma)
+    sigma_clamped = qd.max(sigma_abs, 1e-4)
+    sign_sigma = qd.select(sigma >= 0.0, 1.0, -1.0)
+    d_eps_d_sigma = qd.Vector.zero(gs.qd_float, 3)
+    if qd.static(compute_derivatives):
+        d_eps_d_sigma = sign_sigma * (sigma_abs > 1e-4).cast(gs.qd_float) / sigma_clamped
+
+    epsilon = qd.log(sigma_clamped)
     tr = epsilon.sum() + Jp
     epsilon_hat = epsilon - tr / 3.0
     epsilon_hat_norm = epsilon_hat.norm(eps)
+
     sigma_proj = qd.Vector([1.0, 1.0, 1.0], dt=gs.qd_float)
     Jp_proj = tr
+    d_sigma_proj_d_sigma = qd.Matrix.zero(gs.qd_float, 3, 3)
+    d_sigma_proj_d_Jp = qd.Vector.zero(gs.qd_float, 3)
+    d_Jp_proj_d_sigma = d_eps_d_sigma
+    d_Jp_proj_d_Jp = gs.qd_float(1.0)
+
     if tr < 0.0:
         Jp_proj = 0.0
-        delta_gamma = epsilon_hat_norm + (3.0 * lam + 2.0 * mu) / (2.0 * mu) * tr * alpha
+        if qd.static(compute_derivatives):
+            d_Jp_proj_d_sigma = qd.Vector.zero(gs.qd_float, 3)
+            d_Jp_proj_d_Jp = 0.0
+        coef = (3.0 * lam + 2.0 * mu) / (2.0 * mu) * alpha
+        delta_gamma = epsilon_hat_norm + coef * tr
         sigma_proj = qd.exp(epsilon - qd.max(delta_gamma, 0.0) / epsilon_hat_norm * epsilon_hat)
-    return sigma_proj, Jp_proj
+        if qd.static(compute_derivatives):
+            if delta_gamma <= 0.0:
+                d_sigma_proj_d_sigma = func_diagonal_matrix(sign_sigma * (sigma_abs > 1e-4).cast(gs.qd_float))
+            else:
+                ones = qd.Vector([1.0, 1.0, 1.0], dt=gs.qd_float)
+                P_mean = ones.outer_product(ones) / 3.0
+                P_dev = qd.Matrix.identity(gs.qd_float, 3) - P_mean
+                u = epsilon_hat / epsilon_hat_norm
+                proj_u = qd.Matrix.identity(gs.qd_float, 3) - u.outer_product(u)
+                radius = -coef * tr
+                d_eps_proj = P_mean - coef * u.outer_product(ones) + (radius / epsilon_hat_norm) * (proj_u @ P_dev)
+                d_eps_proj_d_Jp = ones / 3.0 - coef * u - (radius / (3.0 * epsilon_hat_norm)) * (proj_u @ ones)
+                d_sigma_proj_d_sigma = (
+                    func_diagonal_matrix(sigma_proj) @ d_eps_proj @ func_diagonal_matrix(d_eps_d_sigma)
+                )
+                d_sigma_proj_d_Jp = sigma_proj * d_eps_proj_d_Jp
+    return sigma_proj, Jp_proj, d_sigma_proj_d_sigma, d_sigma_proj_d_Jp, d_Jp_proj_d_sigma, d_Jp_proj_d_Jp
 
 
 @qd.func

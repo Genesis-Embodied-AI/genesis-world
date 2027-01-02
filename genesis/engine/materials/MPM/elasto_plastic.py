@@ -7,7 +7,7 @@ import quadrants as qd
 import genesis as gs
 from genesis.typing import NonNegativeFloat, PositiveFloat
 
-from .base import MPM_MODEL, Base
+from .base import MPM_MODEL, Base, func_diagonal_matrix
 
 
 class ElastoPlastic(Base):
@@ -50,22 +50,51 @@ class ElastoPlastic(Base):
 
 
 @qd.func
-def func_von_mises_projection(sigma: qd.types.vector(3), mu: float, yield_stress: float, eps: float):
-    """Return the singular values projected back onto the von Mises yield surface, and whether it yields."""
+def func_von_mises_projection(
+    sigma: qd.types.vector(3),
+    mu: float,
+    yield_stress: float,
+    eps: float,
+    compute_derivatives: qd.template() = False,
+):
+    """Return the singular values projected onto the von Mises yield surface, whether it yields, and optional Jacobian."""
     # Bound the singular values away from zero, where their logarithm diverges
-    epsilon = qd.log(qd.max(sigma, 0.05))
+    sigma_clamped = qd.max(sigma, 0.05)
+    epsilon = qd.log(sigma_clamped)
     epsilon_hat = epsilon - epsilon.sum() / 3.0
     epsilon_hat_norm = epsilon_hat.norm(eps)
     # The yield stress is the one of a uniaxial test, whose deviatoric stress has a norm sqrt(2 / 3) as large
-    delta_gamma = epsilon_hat_norm - qd.sqrt(2.0 / 3.0) * yield_stress / (2.0 * mu)
+    radius = qd.sqrt(2.0 / 3.0) * yield_stress / (2.0 * mu)
+    delta_gamma = epsilon_hat_norm - radius
     sigma_proj = sigma
+    d_sigma_proj_d_sigma = qd.Matrix.identity(gs.qd_float, 3)
     is_yielding = delta_gamma > 0.0
     if is_yielding:
         sigma_proj = qd.exp(epsilon - (delta_gamma / epsilon_hat_norm) * epsilon_hat)
-    return sigma_proj, is_yielding
+        if qd.static(compute_derivatives):
+            ones = qd.Vector([1.0, 1.0, 1.0], dt=gs.qd_float)
+            P_mean = ones.outer_product(ones) / 3.0
+            P_dev = qd.Matrix.identity(gs.qd_float, 3) - P_mean
+            u = epsilon_hat / epsilon_hat_norm
+            d_eps_proj = P_mean + (radius / epsilon_hat_norm) * (P_dev - u.outer_product(u))
+            d_eps_d_sigma = (sigma > 0.05).cast(gs.qd_float) / sigma_clamped
+            d_sigma_proj_d_sigma = func_diagonal_matrix(sigma_proj) @ d_eps_proj @ func_diagonal_matrix(d_eps_d_sigma)
+    return sigma_proj, is_yielding, d_sigma_proj_d_sigma
 
 
 @qd.func
-def func_yield_clamp(sigma: qd.types.vector(3), yield_lower: float, yield_higher: float):
-    """Return the singular values of the deformation gradient clamped to the yield bounds."""
-    return qd.min(qd.max(sigma, 1.0 - yield_lower), 1.0 + yield_higher)
+def func_yield_clamp(
+    sigma: qd.types.vector(3),
+    yield_lower: float,
+    yield_higher: float,
+    compute_derivatives: qd.template() = False,
+):
+    """Return the singular values clamped to the yield bounds and optional diagonal principal Jacobian."""
+    lo = 1.0 - yield_lower
+    hi = 1.0 + yield_higher
+    sigma_proj = qd.min(qd.max(sigma, lo), hi)
+    d_sigma_proj_d_sigma = qd.Matrix.zero(gs.qd_float, 3, 3)
+    if qd.static(compute_derivatives):
+        is_free = ((sigma > lo) & (sigma < hi)).cast(gs.qd_float)
+        d_sigma_proj_d_sigma = func_diagonal_matrix(is_free)
+    return sigma_proj, d_sigma_proj_d_sigma
