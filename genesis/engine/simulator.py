@@ -61,17 +61,6 @@ if TYPE_CHECKING:
     from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 
 
-# Built-in entity specs whose solvers are instantiated eagerly in stepping order unless replaced by a custom solver
-_STOCK_SPECS = (
-    gs.entities.Rigid,
-    gs.entities.Kinematic,
-    gs.entities.MPM,
-    gs.entities.SPH,
-    gs.entities.PBD,
-    gs.entities.FEM,
-)
-
-
 def restore_checkpoints(solvers_checkpoints: Iterable[tuple["Solver", SystemCheckpoint]]) -> None:
     """Write back the boundary checkpoint of every given solver, then flush the zero-copy writes of the restore on
     Metal."""
@@ -141,21 +130,30 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._coupler = None
         self._force_fields: list = []
 
-        # Create solvers eagerly for every option in `options.solvers`, plus every stock spec not already claimed by
-        # one of them. Stock solvers stay ordered first so rigid data is ready before other solvers read it.
+        # Built-in entity specs whose solvers are created eagerly in stepping order unless replaced by a custom solver
+        BUILTIN_SPECS = (
+            gs.entities.Rigid,
+            gs.entities.Kinematic,
+            gs.entities.MPM,
+            gs.entities.SPH,
+            gs.entities.PBD,
+            gs.entities.FEM,
+        )
+        # Create solvers eagerly for every option in `options.solvers`, plus every built-in spec not already claimed by
+        # one of them. Built-in solvers stay ordered first so rigid data is ready before other solvers read it.
         self._solvers_by_spec_cls: dict[type[gs.entities.Spec], "Solver"] = {}
         explicit_solvers: list["Solver"] = []
         for solver_options in options.solvers:
             solver = SOLVERS_MAP.create(solver_options, self)
             self._register_solver(solver)
             explicit_solvers.append(solver)
-        for spec_cls in _STOCK_SPECS:
+        for spec_cls in BUILTIN_SPECS:
             if spec_cls not in self._solvers_by_spec_cls:
                 solver_options = options._resolve_member(spec_cls.solver_options_cls())
                 solver = SOLVERS_MAP.create(solver_options, self)
                 self._register_solver(solver)
-        ordered_solvers = [self._solvers_by_spec_cls[spec_cls] for spec_cls in _STOCK_SPECS]
-        ordered_solvers.extend(solver for solver in explicit_solvers if solver.entity_spec_cls not in _STOCK_SPECS)
+        ordered_solvers = [self._solvers_by_spec_cls[spec_cls] for spec_cls in BUILTIN_SPECS]
+        ordered_solvers.extend(solver for solver in explicit_solvers if solver.entity_spec_cls not in BUILTIN_SPECS)
         self._solvers: list["Solver"] = gs.List(ordered_solvers)
 
         self._active_solvers: list["Solver"] = gs.List()
@@ -191,23 +189,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for force_field in self._force_fields:
             solver._add_force_field(force_field)
 
-    def _resolve_solver(self, spec: "gs.entities.Spec") -> "Solver":
-        for spec_cls in type(spec).__mro__:
-            if spec_cls in self._solvers_by_spec_cls:
-                return self._solvers_by_spec_cls[spec_cls]
-            if "solver_options_cls" in spec_cls.__dict__ and spec_cls.solver_options_cls is not None:
-                solver_options = self.scene.options._resolve_member(spec_cls.solver_options_cls())
-                solver = SOLVERS_MAP.create(solver_options, self)
-                if not issubclass(spec_cls, solver.entity_spec_cls):
-                    gs.raise_exception(
-                        f"{type(solver).__name__} (registered for {spec_cls.solver_options_cls.__name__}) "
-                        f"does not claim entity spec '{spec_cls.__name__}'."
-                    )
-                self._register_solver(solver)
-                self._solvers.append(solver)
-                return solver
-        gs.raise_exception(f"No solver of the scene simulates {type(spec).__name__}.")
-
     def add_entity(
         self,
         surface: "Surface | None" = None,
@@ -223,7 +204,24 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 desc = HybridEntityDescription.resolve(spec, surface, self.scene.add_entity)
             entity = HybridEntity(self.n_entities, self.scene, desc, self.get_entity)
         else:
-            solver = self._resolve_solver(spec)
+            solver = None
+            for spec_cls in type(spec).__mro__:
+                if spec_cls in self._solvers_by_spec_cls:
+                    solver = self._solvers_by_spec_cls[spec_cls]
+                    break
+                if "solver_options_cls" in spec_cls.__dict__ and spec_cls.solver_options_cls is not None:
+                    solver_options = self.scene.options._resolve_member(spec_cls.solver_options_cls())
+                    solver = SOLVERS_MAP.create(solver_options, self)
+                    if not issubclass(spec_cls, solver.entity_spec_cls):
+                        gs.raise_exception(
+                            f"{type(solver).__name__} (registered for {spec_cls.solver_options_cls.__name__}) "
+                            f"does not claim entity spec '{spec_cls.__name__}'."
+                        )
+                    self._register_solver(solver)
+                    self._solvers.append(solver)
+                    break
+            if solver is None:
+                gs.raise_exception(f"No solver of the scene simulates {type(spec).__name__}.")
             entity = solver.add_entity(self.n_entities, surface, spec, desc)
             self.scene.options._add_solver(solver.options)
         self._entities.append(entity)
@@ -879,6 +877,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def solvers(self):
         """The list of solvers in the simulator."""
         return self._solvers
+
+    def get_solver(self, spec_cls: type[gs.entities.Spec]) -> "Solver | None":
+        """Return the solver simulating entities of ``spec_cls``, or None if absent."""
+        for cls in spec_cls.__mro__:
+            if cls in self._solvers_by_spec_cls:
+                return self._solvers_by_spec_cls[cls]
+            if "solver_options_cls" in cls.__dict__ and cls.solver_options_cls is not None:
+                return None
+        return None
 
     @property
     def rigid_solver(self) -> "RigidSolver":

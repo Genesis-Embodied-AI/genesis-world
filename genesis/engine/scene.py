@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.simulator import Simulator
+    from genesis.engine.solvers.base_solver import Solver
     from genesis.options.sensors.options import SensorOptions
     from genesis.recorders import Recorder
 
@@ -2372,6 +2373,10 @@ class Scene(BuildableMixin, RBC):
     def solvers(self):
         """All the solvers managed by the scene's simulator."""
         return self._sim.solvers
+
+    def get_solver(self, spec_cls: type[gs.entities.Spec]) -> "Solver | None":
+        """Return the solver simulating entities of ``spec_cls``, or None if absent."""
+        return self._sim.get_solver(spec_cls)
 
     @property
     def entities(self) -> list["Entity"]:
