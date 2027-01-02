@@ -12,7 +12,7 @@ from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSu
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.render_context import Frames, Lines, Points
+from genesis.engine.render_context import Arrows, CircularArrows, Frames, Lines, Points
 from genesis.engine.solvers.fem_solver import FEMScopedRenderContext
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import RasterizerCameraOptions
@@ -4193,9 +4193,16 @@ def test_fisheye_camera(renderer, show_viewer):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("n_envs", [0, 3])
-@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_entity_visibility(n_envs, renderer, show_viewer):
+@pytest.mark.parametrize(
+    "renderer_type, n_envs",
+    [
+        (RENDERER_TYPE.RASTERIZER, 0),
+        (RENDERER_TYPE.RASTERIZER, 3),
+        (RENDERER_TYPE.RAYTRACER, 0),
+    ],
+)
+def test_entity_visibility(n_envs, renderer_type, renderer, show_viewer):
+    IS_RAYTRACER = renderer_type == RENDERER_TYPE.RAYTRACER
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             vis=gs.options.RigidVisOptions(
@@ -4223,10 +4230,13 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         show_viewer=show_viewer,
     )
     rigid_box = scene.add_entity(
-        gs.morphs.Box(
+        morph=gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, -0.35, 0.5),
             fixed=True,
+        ),
+        surface=gs.surfaces.Default(
+            color=(0.8, 0.1, 0.1),
         ),
     )
     fem_sphere = scene.add_entity(
@@ -4235,6 +4245,9 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
             pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.FEM.Elastic(),
+        surface=gs.surfaces.Default(
+            color=(0.1, 0.7, 0.1),
+        ),
     )
     pbd_box = scene.add_entity(
         morph=gs.morphs.Box(
@@ -4242,12 +4255,16 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
             pos=(0.0, 0.35, 0.5),
         ),
         material=gs.materials.PBD.Elastic(),
+        surface=gs.surfaces.Default(
+            color=(0.1, 0.1, 0.8),
+        ),
     )
     camera = scene.add_camera(
         res=(64, 64),
         pos=(2.0, 0.0, 0.5),
         lookat=(0.0, 0.0, 0.5),
         fov=45,
+        denoise=False,
     )
     # Debug cameras draw all environments side by side, so env_spacing=(3, 3) and far=2.8 keep each camera's frustum
     # confined to its own environment without clipping into neighboring ones
@@ -4264,7 +4281,7 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         for i_b in range(max(n_envs, 1))
     ]
     cam_sensor = None
-    if n_envs == 0:
+    if n_envs == 0 and not IS_RAYTRACER:
         cam_sensor = scene.add_sensor(
             RasterizerCameraOptions(
                 res=(64, 64),
@@ -4275,7 +4292,7 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         )
     scene.build(n_envs=n_envs, env_spacing=(3.0, 3.0))
 
-    # Pin one FEM vertex with an offset target and one PBD particle so point and line constraint markers are drawn
+    # Pin one FEM vertex with an offset target, fix one PBD particle, and apply an external wrench on rigid_box
     fem_sphere.set_vertex_constraints(
         verts_idx_local=[0],
         target_poss=fem_sphere.get_verts_pos()[..., [0], :]
@@ -4283,6 +4300,9 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
     )
     pbd_box.fix_particles(particles_idx_local=[0])
     scene.reset(scene.get_state())
+    scene.sim.rigid_solver.apply_links_external_wrench(
+        force=(1.0, 0.0, 0.0), torque=(1.0, 0.0, 0.0), links_idx=rigid_box.base_link_idx
+    )
 
     # Refusals: foreign entity and envs_idx on non-parallelized scene
     with pytest.raises(gs.GenesisException, match="does not belong"):
@@ -4306,45 +4326,62 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         frames = next(shape for shape in markers if isinstance(shape, Frames))
         fem_lines = next(shape for shape in markers if isinstance(shape, Lines))
         points_cnt = sum(shape.is_active.sum(dim=1) for shape in markers if isinstance(shape, Points))
-        return frames.is_active, fem_lines.is_active.sum(dim=1), points_cnt
+        wrench_cnt = sum(shape.is_active.sum(dim=1) for shape in markers if isinstance(shape, (Arrows, CircularArrows)))
+        return frames.is_active, fem_lines.is_active.sum(dim=1), points_cnt, wrench_cnt
 
     seg_normal_init = render_segs(is_debug=False)
     seg_debug_init = render_segs(is_debug=True)
+    rgb_init = camera.render(rgb=True)[0] if IS_RAYTRACER else None
     sensor_rgb_init = None if cam_sensor is None else cam_sensor.read().rgb.clone()
-    frames_active, lines_cnt, pts_cnt = get_markers_state()
-    assert frames_active is None
+    frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
+    assert frames_active is None or frames_active.all()
     assert_equal(lines_cnt, 1)
     assert_equal(pts_cnt, 2)
+    assert_equal(wrench_cnt, 2)
     for seg_id in seg_ids:
         assert (seg_normal_init == seg_id).any(axis=(1, 2)).all()
         assert (seg_debug_init == seg_id).any(axis=(1, 2)).all()
 
     if n_envs == 0:
-        # Hiding each entity removes it from normal view, debug view, markers, and camera sensor cache
+        # Hiding each entity removes it from normal view, debug view, markers, and camera sensor / raytracer output
         with torch.inference_mode():
             for entity in entities:
                 entity.set_visible(False)
         for entity in entities:
             assert_equal(entity.get_visible(), False)
-        frames_active, lines_cnt, pts_cnt = get_markers_state()
+        frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
         assert_equal(frames_active, [[False]])
         assert_equal(lines_cnt, [0])
         assert_equal(pts_cnt, [0])
+        assert_equal(wrench_cnt, [0])
         assert_equal(render_segs(is_debug=False), 0)
         assert_equal(render_segs(is_debug=True), 0)
-        assert not torch.equal(cam_sensor.read().rgb, sensor_rgb_init)
+        if IS_RAYTRACER:
+            rgb_hidden = camera.render(rgb=True)[0]
+            for seg_id in seg_ids:
+                mask = seg_normal_init[0] == seg_id
+                assert np.abs(rgb_hidden.astype(float) - rgb_init.astype(float))[mask].mean() > 15.0
+        else:
+            assert not torch.equal(cam_sensor.read().rgb, sensor_rgb_init)
 
         # Showing entities again outside inference_mode restores visibility and markers
         for entity in entities:
             entity.set_visible(True)
             assert_equal(entity.get_visible(), True)
-        frames_active, lines_cnt, pts_cnt = get_markers_state()
-        assert frames_active is None
+        frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
+        assert frames_active is None or frames_active.all()
         assert_equal(lines_cnt, [1])
         assert_equal(pts_cnt, [2])
+        assert_equal(wrench_cnt, [2])
         assert_equal(render_segs(is_debug=False), seg_normal_init)
         assert_equal(render_segs(is_debug=True), seg_debug_init)
-        assert_equal(cam_sensor.read().rgb, sensor_rgb_init)
+        if IS_RAYTRACER:
+            rgb_restored = camera.render(rgb=True)[0]
+            for seg_id in seg_ids:
+                mask = seg_normal_init[0] == seg_id
+                assert np.abs(rgb_restored.astype(float) - rgb_init.astype(float))[mask].mean() < 5.0
+        else:
+            assert_equal(cam_sensor.read().rgb, sensor_rgb_init)
     else:
         # Hide each entity in a distinct subset of environments, including calls inside inference_mode
         with torch.inference_mode():
@@ -4354,10 +4391,11 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         expected = ([True, False, True], [True, False, False], [False, True, False])
         for entity, exp in zip(entities, expected):
             assert_equal(entity.get_visible(), exp)
-        frames_active, lines_cnt, pts_cnt = get_markers_state()
+        frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
         assert_equal(frames_active, [[True], [False], [True]])
         assert_equal(lines_cnt, [1, 0, 0])
         assert_equal(pts_cnt, [1, 1, 0])
+        assert_equal(wrench_cnt, [2, 0, 2])
         for is_debug in (False, True):
             seg = render_segs(is_debug=is_debug)
             for seg_id, exp in zip(seg_ids, expected):
@@ -4372,15 +4410,15 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         # Updating visibility outside inference_mode works cleanly
         rigid_box.set_visible(True, envs_idx=[1])
         assert_equal(rigid_box.get_visible(), [True, True, True])
-        frames_active, _, _ = get_markers_state()
-        assert frames_active is None
+        frames_active, _, _, _ = get_markers_state()
+        assert frames_active is None or frames_active.all()
         assert (render_segs(is_debug=False)[1] == seg_ids[0]).any()
 
         # Partial reset restores visibility and markers only in the reset environment
         scene.reset(envs_idx=[1])
         assert_equal(fem_sphere.get_visible(), [True, True, False])
         assert_equal(pbd_box.get_visible(), [False, True, False])
-        _, lines_cnt, pts_cnt = get_markers_state()
+        _, lines_cnt, pts_cnt, _ = get_markers_state()
         assert_equal(lines_cnt, [1, 1, 0])
         assert_equal(pts_cnt, [1, 2, 0])
         seg_partial = render_segs(is_debug=False)
@@ -4391,8 +4429,8 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         scene.reset()
         for entity in entities:
             assert_equal(entity.get_visible(), [True, True, True])
-        frames_active, lines_cnt, pts_cnt = get_markers_state()
-        assert frames_active is None
+        frames_active, lines_cnt, pts_cnt, _ = get_markers_state()
+        assert frames_active is None or frames_active.all()
         assert_equal(lines_cnt, 1)
         assert_equal(pts_cnt, 2)
         assert_equal(render_segs(is_debug=False), seg_normal_init)

@@ -1506,6 +1506,8 @@ class RenderContext:
         # settings of each entity via 'Shape.roles'. Context subscribers see VISUAL as a change of appearance alone,
         # while active-mask changes also record GEOMETRY on the scoped changelog so shape trackers re-sync instances
         # without re-running 'update_shapes'.
+        if is_active and gs.backend == gs.metal:
+            qd.sync()
         for record in self._records:
             if record.scoped_context is scoped_context:
                 shapes_fork = {}
@@ -1661,10 +1663,12 @@ class RenderContext:
                 # the next one, and those of the trackables the new shapes follow first as it ends.
                 for tracker in record.shapes_trackers.values():
                     tracker.pull()
-                shapes = tuple(
-                    self._record_shape(record, shape, is_marker=False)
-                    for shape in scoped_context.update_shapes(envs_idx=None if is_current else envs_idx, view=view)
-                )
+                returned_shapes = scoped_context.update_shapes(envs_idx=None if is_current else envs_idx, view=view)
+                # On Metal, torch does not wait for Quadrants kernels before reading zero-copy views; sync before
+                # recording or re-masking shapes with active visibility masks.
+                if not is_current and gs.backend == gs.metal and scoped_context._entities_visible:
+                    qd.sync()
+                shapes = tuple(self._record_shape(record, shape, is_marker=False) for shape in returned_shapes)
                 shapes_before = record.views_shapes.get(view, ())
                 record.views_shapes[view] = shapes
                 shapes_invalidated_by: dict[TrackableMixin, tuple[StateChange, ...]] = {}

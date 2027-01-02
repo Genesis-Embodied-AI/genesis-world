@@ -4419,6 +4419,13 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             torque_free_sq = (torque_free**2).sum(dim=-1, keepdim=True)
             is_force_active = force_sq[..., 0] > gs.EPS
             is_torque_active = torque_free_sq[..., 0] > gs.EPS
+            if self._entities_visible:
+                for entity in solver.entities:
+                    is_visible = self._entities_visible.get(entity.idx)
+                    if is_visible is not None:
+                        l_slice = slice(entity.link_start, entity.link_end)
+                        is_force_active[:, l_slice] = is_force_active[:, l_slice] & is_visible[envs_idx, None]
+                        is_torque_active[:, l_slice] = is_torque_active[:, l_slice] & is_visible[envs_idx, None]
             axis_pos = links_pos + arm
             if self._external_forces_marker is None and is_force_active.any():
                 vec = torch.zeros((solver.n_envs_, solver.n_links, 3), dtype=gs.tc_float, device=gs.device)
@@ -4457,6 +4464,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 self._external_forces_marker is None
                 and self._external_torques_marker is None
                 and len(envs_idx) == solver.n_envs_
+                and not self._entities_visible
             ):
                 self._external_wrenches_tracker.pull()
         if self._geoms_is_contact_shown is None:
