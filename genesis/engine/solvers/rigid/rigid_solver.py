@@ -3,7 +3,7 @@ import weakref
 from collections.abc import Iterator, Sequence
 from enum import IntEnum
 from operator import attrgetter
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -277,6 +277,16 @@ class RIGID_STAGE(IntEnum):
     'Coupler.couple' writes the solution into the state of the constraint solver (`qacc` and `qfrc_constraint`), or into
     the acceleration and the force of the dofs in a scene with `disable_constraint`. The solver then integrates it.
     """
+
+
+class TorqueSpeedCurve(NamedTuple):
+    """Torque-speed curve of the motor of each dof."""
+
+    no_load_velocity: torch.Tensor
+    """Velocity at which the available force reaches zero, in rad/s (m/s for a prismatic dof). Infinite where the
+    curve is off."""
+    stall_force: torch.Tensor
+    """Force available at rest, in N*m (N for a prismatic dof). Infinite where the curve is off."""
 
 
 class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOptions]):
@@ -3333,7 +3343,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOpt
         motor_damping = qd_to_torch(self.dyn_info.dofs.motor_damping, envs_idx, dofs_idx, transpose=True)
         if self.n_envs == 0 and self._options.batch_dofs_info:
             stall_force, motor_damping = stall_force[0], motor_damping[0]
-        return stall_force / motor_damping, stall_force
+        return TorqueSpeedCurve(stall_force / motor_damping, stall_force)
 
     def get_dofs_stiffness(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
         if not self._options.batch_dofs_info and envs_idx is not None:

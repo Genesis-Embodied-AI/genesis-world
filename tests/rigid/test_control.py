@@ -249,10 +249,12 @@ def test_reset_control(robot_path, tol):
 def test_dofs_no_load_velocity(n_envs, batch_dofs_info, show_viewer, tol):
     FORCE_MAX = 60.0
     STALL_FORCE = 40.0
-    N_STEPS = 40
+    N_STEPS = 20
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
+            # Long enough for the stall force to push the box past the no-load velocity in one step
+            dt=0.1,
             gravity=(0.0, 0.0, 0.0),
         ),
         rigid_options=gs.options.RigidOptions(
@@ -282,22 +284,30 @@ def test_dofs_no_load_velocity(n_envs, batch_dofs_info, show_viewer, tol):
     # Force under a saturating command, for velocities given as a fraction of the no-load velocity
     box.set_dofs_no_load_velocity(no_load_vel, STALL_FORCE, dofs_idx_local=0)
     for vel_ratio, force_ctrl, force_expected in (
-        (0.0, 1e3, 40.0),  # stall force at rest
-        (0.5, 1e3, 20.0),  # weaker with speed
-        (-0.5, -1e3, -20.0),  # same when moving backward
-        (0.25, -1e3, -50.0),  # stronger against the motion
-        (1.0, -1e3, -60.0),  # capped by the force range
-        (1.5, 1e3, -20.0),  # brakes above the no-load velocity
+        # Stall force at rest
+        (0.0, 1e3, 40.0),
+        # Weaker with speed
+        (0.5, 1e3, 20.0),
+        # Same when moving backward
+        (-0.5, -1e3, -20.0),
+        # Stronger against the motion
+        (0.25, -1e3, -50.0),
+        # Capped by the force range
+        (1.0, -1e3, -60.0),
+        # Brakes above the no-load velocity
+        (1.5, 1e3, -20.0),
     ):
         box.set_dofs_velocity(vel_ratio * no_load_vel, dofs_idx_local=0)
         box.control_dofs_force(force_ctrl, dofs_idx_local=0)
         scene.step()
         assert_allclose(box.get_dofs_control_force(dofs_idx_local=0), force_expected, tol=tol)
 
-    # The box settles at the no-load velocity under a constant forward command
+    # The box reaches the no-load velocity from rest without overshoot under a constant forward command
+    box.set_dofs_velocity(0.0, dofs_idx_local=0)
     box.control_dofs_force(1e3, dofs_idx_local=0)
     for _ in range(N_STEPS):
         scene.step()
+        assert (box.get_dofs_velocity(dofs_idx_local=0) < (1.0 + tol) * no_load_vel).all()
     assert_allclose(box.get_dofs_velocity(dofs_idx_local=0), no_load_vel, tol=tol)
 
     # Infinity turns the curve off, which leaves the force range as the only limit. The curve would give no force here

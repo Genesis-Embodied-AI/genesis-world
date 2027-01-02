@@ -2547,14 +2547,14 @@ def func_apply_drive(
 ):
     """Clamp the force of the drive of one dof to its limits, and store it along with the implicit damping.
 
-    The limits are the force range and the torque-speed curve of the motor (see `set_dofs_no_load_velocity`), evaluated
-    at the velocity at the start of the substep.
+    The limits are the force range and the torque-speed curve of the motor (see `set_dofs_no_load_velocity`).
 
-    The velocity gain `kv` of the drive is made implicit under the velocity-implicit integrators. Once the force is
-    clamped, the gain is reduced: full at the limit, and zero for a drive staying clamped over the whole substep. For a
-    dof carrying no other load, the velocity step is then the backward Euler step of the clamped drive on the apparent
-    inertia of the dof. In the MuJoCo compatibility mode, the gain is zero as soon as the force of the drive reaches a
-    limit at the start of the substep.
+    The velocity gain `kv` of the drive and the slope of its torque-speed curve are made implicit under the
+    velocity-implicit integrators. Once the force is clamped, the gain is reduced: full at the limit, and zero for a
+    drive staying clamped to its force range over the whole substep. For a dof carrying no other load, the velocity step
+    is then the backward Euler step of the clamped drive on the apparent inertia of the dof. In the MuJoCo compatibility
+    mode, the gain is zero as soon as the force of the drive reaches a limit at the start of the substep, and the curve
+    is explicit.
 
     The apparent inertia is the one of the neutral configuration. A stiff drive whose inertia falls below half of it can
     therefore oscillate between its limits, which armature prevents by bounding the inertia from below.
@@ -2565,7 +2565,8 @@ def func_apply_drive(
     # The motor damping is zero where the torque-speed curve is off, along with an infinite stall force, so that neither
     # the bounds nor their gradient with respect to the velocity involve an infinity times zero
     stall_force = dyn_info.dofs.stall_force[I_d]
-    force_damping = dyn_info.dofs.motor_damping[I_d] * dyn_state.dofs.vel[i_d, i_b]
+    motor_damping = dyn_info.dofs.motor_damping[I_d]
+    force_damping = motor_damping * dyn_state.dofs.vel[i_d, i_b]
     force_range = dyn_info.dofs.force_range[I_d]
     force_min = qd.math.clamp(-stall_force - force_damping, force_range[0], force_range[1])
     force_max = qd.math.clamp(stall_force - force_damping, force_range[0], force_range[1])
@@ -2579,7 +2580,22 @@ def func_apply_drive(
             if force <= force_min or force >= force_max:
                 kv_implicit = 0.0
         else:
-            if force < force_min or force > force_max:
+            dt_invweight = rigid_info.substep_dt[None] * n_dofs_group * dyn_info.dofs.invweight[I_d]
+            force_end = force / (1.0 + dt_invweight * qd.max(kv, 0.0))
+            force_end_min, force_end_max = force_min, force_max
+            is_clamped = force < force_min or force > force_max
+            if motor_damping > 0.0:
+                # The velocity gained during the substep lowers the curve, which may clamp a drive that starts within
+                # its limits. Without it, a dof starting at rest can overshoot the no-load velocity in a single substep.
+                curve_scale = 1.0 / (1.0 + dt_invweight * motor_damping)
+                force_end_min = qd.math.clamp(
+                    (-stall_force - force_damping) * curve_scale, force_range[0], force_range[1]
+                )
+                force_end_max = qd.math.clamp(
+                    (stall_force - force_damping) * curve_scale, force_range[0], force_range[1]
+                )
+                is_clamped = is_clamped or force_end < force_end_min or force_end > force_end_max
+            if is_clamped:
                 # The step has to give the acceleration force_end / I, force_end being the clamped force the drive ends
                 # the substep with, hence (I + dt * kv_implicit) * force_end = I * force_clamped. Dropping the gain as
                 # soon as the force is clamped instead makes a stiff drive jump from one limit to the other forever, and
@@ -2587,8 +2603,7 @@ def func_apply_drive(
                 # it accounts for the motion of the other dofs of the tree. It is averaged over the dofs a joint moves
                 # together (see func_init_dofs_invweight), and their count bounds the ratio of any of them to the mean.
                 kv_implicit = 0.0
-                dt_invweight = rigid_info.substep_dt[None] * n_dofs_group * dyn_info.dofs.invweight[I_d]
-                force_end = qd.math.clamp(force / (1.0 + dt_invweight * qd.max(kv, 0.0)), force_min, force_max)
+                force_end = qd.math.clamp(force_end, force_end_min, force_end_max)
                 if qd.abs(force_end) < qd.abs(force_clamped):
                     kv_implicit = (force_clamped / force_end - 1.0) / dt_invweight
         damping = damping + kv_implicit

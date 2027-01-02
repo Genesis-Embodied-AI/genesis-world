@@ -2517,8 +2517,8 @@ class RigidEntity(KinematicEntity):
         from the stall force at rest to zero at the no-load velocity. Above that velocity, the motor brakes the dof. The
         force range still applies.
 
-        A light dof can oscillate around the no-load velocity. To prevent this, increase `substeps` in `SimOptions` or
-        the armature of the dof (see `set_dofs_armature`).
+        With the Euler integrator or MuJoCo compatibility, a light dof can oscillate around the no-load velocity. To
+        prevent this, increase `substeps` in `SimOptions` or the armature of the dof (see `set_dofs_armature`).
 
         Parameters
         ----------
@@ -2927,14 +2927,14 @@ class RigidEntity(KinematicEntity):
             The indices of the dofs to get. If None, all dofs will be returned. Note that these are local indices,
             not scene-level indices. Defaults to None.
         envs_idx : None | array_like, optional
-            The indices of the environments. If None, all environments will be considered. Defaults to None.
+            The indices of the environments, which requires `RigidOptions.batch_dofs_info`. If None, all environments
+            will be considered. Defaults to None.
 
         Returns
         -------
-        no_load_velocity : torch.Tensor, shape (n_dofs,) or (n_envs, n_dofs)
-            The velocity at which the available force reaches zero, infinite where the curve is off.
-        stall_force : torch.Tensor, shape (n_dofs,) or (n_envs, n_dofs)
-            The force available at rest, infinite where the curve is off.
+        curve : TorqueSpeedCurve
+            The no-load velocity and the stall force, each of shape (n_dofs,) or (n_envs, n_dofs). Both are infinite
+            where the curve is off.
         """
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         return self._solver.get_dofs_no_load_velocity(dofs_idx, envs_idx)

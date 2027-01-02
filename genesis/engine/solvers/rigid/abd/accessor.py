@@ -550,12 +550,14 @@ def kernel_set_dofs_stall_force(
         for i_d_, i_b_ in qd.ndrange(
             dofs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.dofs.stall_force))
         ):
-            dyn_info.dofs.stall_force[dofs_idx[i_d_], envs_idx[i_b_]] = stall_force[i_b_, i_d_]
-            dyn_info.dofs.motor_damping[dofs_idx[i_d_], envs_idx[i_b_]] = motor_damping[i_b_, i_d_]
+            i_d, i_b = dofs_idx[i_d_], envs_idx[i_b_]
+            dyn_info.dofs.stall_force[i_d, i_b] = stall_force[i_b_, i_d_]
+            dyn_info.dofs.motor_damping[i_d, i_b] = motor_damping[i_b_, i_d_]
     else:
         for i_d_ in range(dofs_idx.shape[0]):
-            dyn_info.dofs.stall_force[dofs_idx[i_d_]] = stall_force[i_d_]
-            dyn_info.dofs.motor_damping[dofs_idx[i_d_]] = motor_damping[i_d_]
+            i_d = dofs_idx[i_d_]
+            dyn_info.dofs.stall_force[i_d] = stall_force[i_d_]
+            dyn_info.dofs.motor_damping[i_d] = motor_damping[i_d_]
 
 
 @qd.kernel(fastcache=True)
