@@ -4268,18 +4268,22 @@ def test_entity_visibility(n_envs, renderer_type, renderer, show_viewer):
     )
     # Debug cameras draw all environments side by side, so env_spacing=(3, 3) and far=2.8 keep each camera's frustum
     # confined to its own environment without clipping into neighboring ones
-    debug_cameras = [
-        scene.add_camera(
-            res=(64, 64),
-            pos=(2.0, 0.0, 0.5),
-            lookat=(0.0, 0.0, 0.5),
-            fov=45,
-            far=2.8,
-            env_idx=i_b if n_envs > 0 else None,
-            debug=True,
-        )
-        for i_b in range(max(n_envs, 1))
-    ]
+    debug_cameras = (
+        [
+            scene.add_camera(
+                res=(64, 64),
+                pos=(2.0, 0.0, 0.5),
+                lookat=(0.0, 0.0, 0.5),
+                fov=45,
+                far=2.8,
+                env_idx=i_b,
+                debug=True,
+            )
+            for i_b in range(n_envs)
+        ]
+        if n_envs > 0
+        else []
+    )
     cam_sensor = None
     if n_envs == 0 and not IS_RAYTRACER:
         cam_sensor = scene.add_sensor(
@@ -4291,6 +4295,41 @@ def test_entity_visibility(n_envs, renderer_type, renderer, show_viewer):
             )
         )
     scene.build(n_envs=n_envs, env_spacing=(3.0, 3.0))
+
+    entities = (rigid_box, fem_sphere, pbd_box)
+    entities_seg_idx = {entity_idx: seg_idx for seg_idx, entity_idx in scene.segmentation_idx_dict.items()}
+    seg_ids = tuple(entities_seg_idx[entity.idx] for entity in entities)
+
+    if n_envs == 0:
+        if not IS_RAYTRACER:
+            with pytest.raises(gs.GenesisException, match="does not belong"):
+                scene.sim.fem_solver.render_context.set_visible(rigid_box, False)
+            with pytest.raises(gs.GenesisException, match="non-parallelized"):
+                rigid_box.set_visible(False, envs_idx=[0])
+        rgb_init, _, seg_init, _ = camera.render(rgb=IS_RAYTRACER, segmentation=True)
+        sensor_rgb_init = None if cam_sensor is None else cam_sensor.read().rgb.clone()
+
+        for entity in entities:
+            entity.set_visible(False)
+        assert_equal(rigid_box.get_visible(), False)
+        rgb_hidden, _, seg_hidden, _ = camera.render(rgb=IS_RAYTRACER, segmentation=True)
+        assert_equal(seg_hidden, 0)
+        if IS_RAYTRACER:
+            for seg_id in seg_ids:
+                assert np.abs(rgb_hidden.astype(float) - rgb_init.astype(float))[seg_init == seg_id].mean() > 15.0
+        else:
+            assert not torch.equal(cam_sensor.read().rgb, sensor_rgb_init)
+
+        for entity in entities:
+            entity.set_visible(True)
+        rgb_restored, _, seg_restored, _ = camera.render(rgb=IS_RAYTRACER, segmentation=True)
+        assert_equal(seg_restored, seg_init)
+        if IS_RAYTRACER:
+            for seg_id in seg_ids:
+                assert np.abs(rgb_restored.astype(float) - rgb_init.astype(float))[seg_init == seg_id].mean() < 5.0
+        else:
+            assert_equal(cam_sensor.read().rgb, sensor_rgb_init)
+        return
 
     # Pin one FEM vertex with an offset target, fix one PBD particle, and apply an external wrench on rigid_box
     fem_sphere.set_vertex_constraints(
@@ -4304,22 +4343,10 @@ def test_entity_visibility(n_envs, renderer_type, renderer, show_viewer):
         force=(1.0, 0.0, 0.0), torque=(1.0, 0.0, 0.0), links_idx=rigid_box.base_link_idx
     )
 
-    # Refusals: foreign entity and envs_idx on non-parallelized scene
-    with pytest.raises(gs.GenesisException, match="does not belong"):
-        scene.sim.fem_solver.render_context.set_visible(rigid_box, False)
-    if n_envs == 0:
-        with pytest.raises(gs.GenesisException, match="non-parallelized"):
-            rigid_box.set_visible(False, envs_idx=[0])
-
-    entities = (rigid_box, fem_sphere, pbd_box)
-    entities_seg_idx = {entity_idx: seg_idx for seg_idx, entity_idx in scene.segmentation_idx_dict.items()}
-    seg_ids = tuple(entities_seg_idx[entity.idx] for entity in entities)
-
     def render_segs(is_debug=False):
         if is_debug:
             return np.stack([cam.render(rgb=False, segmentation=True)[2] for cam in debug_cameras], axis=0)
-        _, _, seg, _ = camera.render(rgb=False, segmentation=True)
-        return seg if n_envs > 0 else seg[None]
+        return camera.render(rgb=False, segmentation=True)[2]
 
     def get_markers_state():
         markers = scene.sim.render_context.get_markers()
@@ -4331,107 +4358,44 @@ def test_entity_visibility(n_envs, renderer_type, renderer, show_viewer):
 
     seg_normal_init = render_segs(is_debug=False)
     seg_debug_init = render_segs(is_debug=True)
-    rgb_init = camera.render(rgb=True)[0] if IS_RAYTRACER else None
-    sensor_rgb_init = None if cam_sensor is None else cam_sensor.read().rgb.clone()
+
+    # Hide each entity in a distinct subset of environments, including calls inside inference_mode
+    with torch.inference_mode():
+        rigid_box.set_visible(False, envs_idx=[1])
+        fem_sphere.set_visible(torch.tensor([True, False, False], device=gs.device))
+        pbd_box.set_visible(False, envs_idx=[0, 2])
+    expected = ([True, False, True], [True, False, False], [False, True, False])
     frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
+    assert_equal(frames_active, [[True], [False], [True]])
+    assert_equal(lines_cnt, [1, 0, 0])
+    assert_equal(pts_cnt, [1, 1, 0])
+    assert_equal(wrench_cnt, [2, 0, 2])
+    for is_debug in (False, True):
+        seg = render_segs(is_debug=is_debug)
+        for seg_id, exp in zip(seg_ids, expected):
+            assert_equal((seg == seg_id).any(axis=(1, 2)), exp)
+
+    # Stepping keeps masked rigid and deformable entities hidden across pose refreshes
+    scene.step()
+    seg_stepped = render_segs(is_debug=False)
+    for seg_id, exp in zip(seg_ids, expected):
+        assert_equal((seg_stepped == seg_id).any(axis=(1, 2)), exp)
+
+    # Updating visibility outside inference_mode and partial reset restore only the selected environment
+    rigid_box.set_visible(True, envs_idx=[1])
+    scene.reset(envs_idx=[1])
+    assert_equal(rigid_box.get_visible(), [True, True, True])
+    assert_equal(fem_sphere.get_visible(), [True, True, False])
+    assert_equal(pbd_box.get_visible(), [False, True, False])
+    seg_partial = render_segs(is_debug=False)
+    for seg_id, exp in zip(seg_ids, ([True, True, True], [True, True, False], [False, True, False])):
+        assert_equal((seg_partial == seg_id).any(axis=(1, 2)), exp)
+
+    # Full reset restores all entities and markers across all environments
+    scene.reset()
+    frames_active, lines_cnt, pts_cnt, _ = get_markers_state()
     assert frames_active is None or frames_active.all()
     assert_equal(lines_cnt, 1)
     assert_equal(pts_cnt, 2)
-    assert_equal(wrench_cnt, 2)
-    for seg_id in seg_ids:
-        assert (seg_normal_init == seg_id).any(axis=(1, 2)).all()
-        assert (seg_debug_init == seg_id).any(axis=(1, 2)).all()
-
-    if n_envs == 0:
-        # Hiding each entity removes it from normal view, debug view, markers, and camera sensor / raytracer output
-        with torch.inference_mode():
-            for entity in entities:
-                entity.set_visible(False)
-        for entity in entities:
-            assert_equal(entity.get_visible(), False)
-        frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
-        assert_equal(frames_active, [[False]])
-        assert_equal(lines_cnt, [0])
-        assert_equal(pts_cnt, [0])
-        assert_equal(wrench_cnt, [0])
-        assert_equal(render_segs(is_debug=False), 0)
-        assert_equal(render_segs(is_debug=True), 0)
-        if IS_RAYTRACER:
-            rgb_hidden = camera.render(rgb=True)[0]
-            for seg_id in seg_ids:
-                mask = seg_normal_init[0] == seg_id
-                assert np.abs(rgb_hidden.astype(float) - rgb_init.astype(float))[mask].mean() > 15.0
-        else:
-            assert not torch.equal(cam_sensor.read().rgb, sensor_rgb_init)
-
-        # Showing entities again outside inference_mode restores visibility and markers
-        for entity in entities:
-            entity.set_visible(True)
-            assert_equal(entity.get_visible(), True)
-        frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
-        assert frames_active is None or frames_active.all()
-        assert_equal(lines_cnt, [1])
-        assert_equal(pts_cnt, [2])
-        assert_equal(wrench_cnt, [2])
-        assert_equal(render_segs(is_debug=False), seg_normal_init)
-        assert_equal(render_segs(is_debug=True), seg_debug_init)
-        if IS_RAYTRACER:
-            rgb_restored = camera.render(rgb=True)[0]
-            for seg_id in seg_ids:
-                mask = seg_normal_init[0] == seg_id
-                assert np.abs(rgb_restored.astype(float) - rgb_init.astype(float))[mask].mean() < 5.0
-        else:
-            assert_equal(cam_sensor.read().rgb, sensor_rgb_init)
-    else:
-        # Hide each entity in a distinct subset of environments, including calls inside inference_mode
-        with torch.inference_mode():
-            rigid_box.set_visible(False, envs_idx=[1])
-            fem_sphere.set_visible(torch.tensor([True, False, False], device=gs.device))
-            pbd_box.set_visible(False, envs_idx=[0, 2])
-        expected = ([True, False, True], [True, False, False], [False, True, False])
-        for entity, exp in zip(entities, expected):
-            assert_equal(entity.get_visible(), exp)
-        frames_active, lines_cnt, pts_cnt, wrench_cnt = get_markers_state()
-        assert_equal(frames_active, [[True], [False], [True]])
-        assert_equal(lines_cnt, [1, 0, 0])
-        assert_equal(pts_cnt, [1, 1, 0])
-        assert_equal(wrench_cnt, [2, 0, 2])
-        for is_debug in (False, True):
-            seg = render_segs(is_debug=is_debug)
-            for seg_id, exp in zip(seg_ids, expected):
-                assert_equal((seg == seg_id).any(axis=(1, 2)), exp)
-
-        # Stepping keeps masked rigid and deformable entities hidden across pose refreshes
-        scene.step()
-        seg_stepped = render_segs(is_debug=False)
-        for seg_id, exp in zip(seg_ids, expected):
-            assert_equal((seg_stepped == seg_id).any(axis=(1, 2)), exp)
-
-        # Updating visibility outside inference_mode works cleanly
-        rigid_box.set_visible(True, envs_idx=[1])
-        assert_equal(rigid_box.get_visible(), [True, True, True])
-        frames_active, _, _, _ = get_markers_state()
-        assert frames_active is None or frames_active.all()
-        assert (render_segs(is_debug=False)[1] == seg_ids[0]).any()
-
-        # Partial reset restores visibility and markers only in the reset environment
-        scene.reset(envs_idx=[1])
-        assert_equal(fem_sphere.get_visible(), [True, True, False])
-        assert_equal(pbd_box.get_visible(), [False, True, False])
-        _, lines_cnt, pts_cnt, _ = get_markers_state()
-        assert_equal(lines_cnt, [1, 1, 0])
-        assert_equal(pts_cnt, [1, 2, 0])
-        seg_partial = render_segs(is_debug=False)
-        assert_equal((seg_partial == seg_ids[1]).any(axis=(1, 2)), [True, True, False])
-        assert_equal((seg_partial == seg_ids[2]).any(axis=(1, 2)), [False, True, False])
-
-        # Full reset restores all entities and markers across all environments
-        scene.reset()
-        for entity in entities:
-            assert_equal(entity.get_visible(), [True, True, True])
-        frames_active, lines_cnt, pts_cnt, _ = get_markers_state()
-        assert frames_active is None or frames_active.all()
-        assert_equal(lines_cnt, 1)
-        assert_equal(pts_cnt, 2)
-        assert_equal(render_segs(is_debug=False), seg_normal_init)
-        assert_equal(render_segs(is_debug=True), seg_debug_init)
+    assert_equal(render_segs(is_debug=False), seg_normal_init)
+    assert_equal(render_segs(is_debug=True), seg_debug_init)

@@ -17,7 +17,7 @@ from genesis.engine.solvers.rigid.constraint.solver import (
 )
 from genesis.engine.state_change import StateChange
 from genesis.options.options import Options
-from genesis.utils.misc import qd_to_torch, tensor_to_array
+from genesis.utils.misc import tensor_to_array
 from genesis.vis.base_renderer import Renderer
 from genesis.vis.rasterizer import Rasterizer
 
@@ -279,7 +279,7 @@ def test_custom_coupler_full_substep_and_render_context(plugin_registries, show_
     assert_allclose(cloth.get_verts_pos()[0] - pos_init[0], (0.0, SHIFT, 0.0), tol=tol)
     assert_allclose(cloth.get_verts_vel()[0], (0.0, SHIFT / DT, 0.0), tol=tol)
     assert_equal(cloth.get_verts_pos()[1], pos_init[1])
-    assert_equal(qd_to_torch(fem_solver.fem_state.vertices.vel_next), 0.0)
+    assert_equal(cloth.get_verts_vel()[1], 0.0)
     _, _, seg_stepped, _ = camera.render(rgb=False, segmentation=True)
     assert (seg_stepped[1] == cloth_seg).nonzero()[1].mean() > (seg_replaced[1] == cloth_seg).nonzero()[1].mean() + 1.0
 

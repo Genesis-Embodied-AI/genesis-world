@@ -4226,12 +4226,26 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             # The lines join the two ends of each constraint, which the points mark
             ends = torch.zeros((solver.n_envs_, 2, solver.n_equalities, 3), dtype=gs.tc_float, device=gs.device)
             invalidated_by = {solver: (StateChange.GEOMETRY,)}
+            lines_roles = ShapeRoles.of(
+                [solver.links[i_l].entity.idx for i_l in links_idx[0]], is_looks=False, is_debug=True
+            )
+            points_roles = ShapeRoles.of(
+                [solver.links[i_l].entity.idx for i_l in links_idx.flat], is_looks=False, is_debug=True
+            )
             self._constraints_markers = (
-                Lines(ends[:, 0], ends[:, 1], CONSTRAINT_LINE_RADIUS, CONSTRAINT_COLOR, invalidated_by=invalidated_by),
+                Lines(
+                    ends[:, 0],
+                    ends[:, 1],
+                    CONSTRAINT_LINE_RADIUS,
+                    CONSTRAINT_COLOR,
+                    roles=lines_roles,
+                    invalidated_by=invalidated_by,
+                ),
                 Points(
                     ends.reshape((solver.n_envs_, -1, 3)),
                     CONSTRAINT_POINT_RADIUS,
                     CONSTRAINT_COLOR,
+                    roles=points_roles,
                     invalidated_by=invalidated_by,
                 ),
             )
@@ -4391,6 +4405,11 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                         )
                         self._dynamic_constraints_marker[(link_a, link_b)] = marker
                     is_bound = (objs_idx == torch.tensor((link_a, link_b), device=gs.device)).all(dim=-1).any(dim=-1)
+                    if self._entities_visible:
+                        for i_l in (link_a, link_b):
+                            is_visible = self._entities_visible.get(solver.links[i_l].entity.idx)
+                            if is_visible is not None:
+                                is_bound = is_bound & is_visible[envs_idx]
                     marker.start[envs_idx, 0] = links_pos[:, link_a]
                     marker.end[envs_idx, 0] = torch.where(is_bound[:, None], links_pos[:, link_b], links_pos[:, link_a])
                     markers.append(marker)

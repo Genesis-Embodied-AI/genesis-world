@@ -100,8 +100,7 @@ class SegmentationKeys(NamedTuple):
 
 
 class ShapeRoles(NamedTuple):
-    """What each part of a shape draws: each mesh of a StaticMeshBatch, each frame of a Frames, the whole shape
-    otherwise."""
+    """What each part of a shape draws: each item of a multi-item shape, or the whole shape."""
 
     entities_idx: np.ndarray
     """The entity each part draws."""
@@ -877,19 +876,18 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         it too, after this.
         """
         # A reset of every environment shows the authored appearance again, which a file exporting the scene holds
-        if self.entities_written:
+        if self.entities_written or self._entities_visible:
             envs_idx_sanitized = self.sanitize_envs_idx(envs_idx)
-            if envs_idx_sanitized.numel() == self._context._envs_idx.numel():
+            if self.entities_written and envs_idx_sanitized.numel() == self._context._envs_idx.numel():
                 self.entities_written.clear()
-        if self._entities_visible:
-            envs_idx_sanitized = self.sanitize_envs_idx(envs_idx)
-            with torch.inference_mode(False), torch.no_grad():
-                idx = envs_idx_sanitized.clone() if envs_idx_sanitized.is_inference() else envs_idx_sanitized
-                for entity_idx, mask in tuple(self._entities_visible.items()):
-                    mask[idx] = True
-                    if mask.all():
-                        self._entities_visible.pop(entity_idx)
-            self._context._resolve_roles(self, is_active=True)
+            if self._entities_visible:
+                with torch.inference_mode(False), torch.no_grad():
+                    idx = envs_idx_sanitized.clone() if envs_idx_sanitized.is_inference() else envs_idx_sanitized
+                    for entity_idx, mask in tuple(self._entities_visible.items()):
+                        mask[idx] = True
+                        if mask.all():
+                            self._entities_visible.pop(entity_idx)
+                self._context._resolve_roles(self, is_active=True)
         if self.dynamic_textures is not None:
             self.dynamic_textures.reset(envs_idx)
 
@@ -1394,20 +1392,20 @@ class RenderContext:
         entities_idx = roles.entities_idx.tolist()
         if not any(i_e in entities_visible for i_e in entities_idx):
             return base_is_active
-        if isinstance(shape, (StaticMeshBatch, Frames)):
+        if isinstance(shape, (StaticMesh, DynamicMesh)):
+            vis_mask = entities_visible[entities_idx[0]][envs_idx]
+        elif len(entities_idx) > 1:
             ones = torch.ones((len(envs_idx),), dtype=torch.bool, device=gs.device)
             vis_mask = torch.stack(
                 [entities_visible[i_e][envs_idx] if i_e in entities_visible else ones for i_e in entities_idx],
                 dim=1,
             )
         else:
-            vis_mask = entities_visible[entities_idx[0]][envs_idx]
-            if isinstance(shape, Points):
-                vis_mask = vis_mask[:, None]
+            vis_mask = entities_visible[entities_idx[0]][envs_idx][:, None]
+            if base_is_active is None:
+                items = shape.start if isinstance(shape, Lines) else (shape.pos if pos is None else pos)
+                return vis_mask.expand(-1, items.shape[1]).contiguous()
         if base_is_active is None:
-            if isinstance(shape, Points):
-                points_pos = shape.pos if pos is None else pos
-                return vis_mask.expand(-1, points_pos.shape[1]).contiguous()
             return vis_mask
         return torch.logical_and(base_is_active, vis_mask)
 
