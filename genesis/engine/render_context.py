@@ -1510,6 +1510,14 @@ class RenderContext:
             qd.sync()
         for record in self._records:
             if record.scoped_context is scoped_context:
+                if is_active:
+                    # Drop cached reconstructed surfaces so hiding or restoring a particle entity never retains an empty
+                    # or stale mesh reconstructed under the previous visibility mask.
+                    for meshes in record.reconstructed.values():
+                        for mesh in meshes:
+                            self._shapes_record.pop(mesh, None)
+                    record.reconstructed.clear()
+                    record.is_markers_stale = True
                 shapes_fork = {}
                 shapes_iter = itertools.chain(
                     *record.views_shapes.values(),
@@ -1533,8 +1541,6 @@ class RenderContext:
                     record.views_shapes[view] = tuple(shapes_fork.get(shape, shape) for shape in shapes)
                 for points, meshes in record.reconstructed.items():
                     record.reconstructed[points] = tuple(shapes_fork.get(shape, shape) for shape in meshes)
-                if is_active:
-                    record.is_markers_stale = True
                 if scoped_context.changelog is not None:
                     if is_active:
                         scoped_context.changelog.add(StateChange.GEOMETRY, StateChange.VISUAL)
