@@ -243,6 +243,8 @@ class DofsInfo(Data, kind=DataKind.INFO, shape=(DOFS, ENVS)):
     act_gain: qd.Tensor = field(float)
     act_bias: qd.Tensor = field((float, 3))
     force_range: qd.Tensor = field((float, 2))
+    stall_force: qd.Tensor = field(float)
+    motor_damping: qd.Tensor = field(float)
     dof_length: qd.Tensor = field(float)
 
 

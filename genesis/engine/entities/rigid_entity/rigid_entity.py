@@ -2509,6 +2509,36 @@ class RigidEntity(KinematicEntity):
         self._solver.set_dofs_force_range(lower, upper, dofs_idx, envs_idx)
 
     @gs.assert_built
+    def set_dofs_no_load_velocity(self, no_load_velocity, stall_force=None, dofs_idx_local=None, envs_idx=None):
+        """
+        Set the torque-speed curve for the entity's dofs.
+
+        A real motor gets weaker the faster it spins, until it reaches its top speed. The available force falls linearly
+        from the stall force at rest to zero at the no-load velocity. Above that velocity, the motor brakes the dof. The
+        force range still applies.
+
+        With the Euler integrator or MuJoCo compatibility, a light dof can oscillate around the no-load velocity. To
+        prevent this, increase `substeps` in `SimOptions` or the armature of the dof (see `set_dofs_armature`).
+
+        Parameters
+        ----------
+        no_load_velocity : array_like
+            The no-load speed on the motor's datasheet, in rad/s (m/s for a prismatic dof). Must be positive. Infinity
+            turns the curve off, which is the default.
+        stall_force : None | array_like, optional
+            The force available at rest, in N*m (N for a prismatic dof). Must be positive and finite. If None, the
+            largest magnitude of the current force range is used, which must be finite. Defaults to None.
+        dofs_idx_local : None | array_like, optional
+            The indices of the dofs to set. If None, all dofs will be set. Note that these are local indices, not
+            scene-level indices. Defaults to None.
+        envs_idx : None | array_like, optional
+            The indices of the environments. If None, all environments will be considered. Ignored unless
+            `batch_dofs_info=True` in `RigidOptions`. Defaults to None.
+        """
+        dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
+        self._solver.set_dofs_no_load_velocity(no_load_velocity, stall_force, dofs_idx, envs_idx)
+
+    @gs.assert_built
     def set_dofs_limit(self, lower, upper, dofs_idx_local=None, envs_idx=None):
         """
         Set the positional limits for the entity's dofs.
@@ -2885,6 +2915,29 @@ class RigidEntity(KinematicEntity):
         """
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         return self._solver.get_dofs_force_range(dofs_idx, envs_idx)
+
+    @gs.assert_built
+    def get_dofs_no_load_velocity(self, dofs_idx_local=None, envs_idx=None):
+        """
+        Get the torque-speed curve for the entity's dofs.
+
+        Parameters
+        ----------
+        dofs_idx_local : None | array_like, optional
+            The indices of the dofs to get. If None, all dofs will be returned. Note that these are local indices,
+            not scene-level indices. Defaults to None.
+        envs_idx : None | array_like, optional
+            The indices of the environments, which requires `RigidOptions.batch_dofs_info`. If None, all environments
+            will be considered. Defaults to None.
+
+        Returns
+        -------
+        curve : TorqueSpeedCurve
+            The no-load velocity and the stall force, each of shape (n_dofs,) or (n_envs, n_dofs). Both are infinite
+            where the curve is off.
+        """
+        dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
+        return self._solver.get_dofs_no_load_velocity(dofs_idx, envs_idx)
 
     @gs.assert_built
     def get_dofs_stiffness(self, dofs_idx_local=None, envs_idx=None):

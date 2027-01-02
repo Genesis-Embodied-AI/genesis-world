@@ -537,6 +537,30 @@ def kernel_set_dofs_force_range(
 
 
 @qd.kernel(fastcache=True)
+def kernel_set_dofs_stall_force(
+    dofs_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    stall_force: qd.types.ndarray(),
+    motor_damping: qd.types.ndarray(),
+    dyn_info: DynInfo,
+    rigid_config: qd.template(),
+):
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    if qd.static(rigid_config.batch_dofs_info):
+        for i_d_, i_b_ in qd.ndrange(
+            dofs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.dofs.stall_force))
+        ):
+            i_d, i_b = dofs_idx[i_d_], envs_idx[i_b_]
+            dyn_info.dofs.stall_force[i_d, i_b] = stall_force[i_b_, i_d_]
+            dyn_info.dofs.motor_damping[i_d, i_b] = motor_damping[i_b_, i_d_]
+    else:
+        for i_d_ in range(dofs_idx.shape[0]):
+            i_d = dofs_idx[i_d_]
+            dyn_info.dofs.stall_force[i_d] = stall_force[i_d_]
+            dyn_info.dofs.motor_damping[i_d] = motor_damping[i_d_]
+
+
+@qd.kernel(fastcache=True)
 def kernel_set_dofs_stiffness(
     dofs_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),

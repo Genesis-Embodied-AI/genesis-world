@@ -212,6 +212,10 @@ class RigidJointDescription:
     dofs_act_gain: np.ndarray | None = None
     dofs_act_bias: np.ndarray | None = None
     dofs_force_range: np.ndarray | None = None
+    dofs_stall_force: np.ndarray | None = None
+    """Motor force available at rest, in N*m or N. Infinite without a torque-speed curve."""
+    dofs_motor_damping: np.ndarray | None = None
+    """Motor force lost per unit of velocity, unlike the passive `dofs_damping`. Zero without a torque-speed curve."""
 
     def __post_init__(self):
         if self.init_qpos is None:
@@ -231,6 +235,10 @@ class RigidJointDescription:
             self.dofs_vel_limit = np.full(self.n_dofs, np.inf)
         if self.dofs_force_range is None:
             self.dofs_force_range = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
+        if self.dofs_stall_force is None:
+            self.dofs_stall_force = np.full(self.n_dofs, np.inf)
+        if self.dofs_motor_damping is None:
+            self.dofs_motor_damping = np.zeros(self.n_dofs)
         if self.dofs_act_bias is None:
             self.dofs_act_bias = np.zeros((self.n_dofs, 3))
         if self.dofs_invweight is None:
