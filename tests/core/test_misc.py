@@ -1335,7 +1335,7 @@ def test_changelog_trackable_release():
         mem_after, _ = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert mem_after - mem_before < 32_768
+    assert mem_after - mem_before < 10_000
 
 
 def test_per_solver_gravity():
