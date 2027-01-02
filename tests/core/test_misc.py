@@ -4,6 +4,7 @@ import dataclasses
 import functools
 import gc
 import itertools
+import tracemalloc
 import weakref
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
@@ -1322,13 +1323,19 @@ def test_changelog_trackable_release():
     persistent_data = _DummyData(sizes={ENVS: N_ENVS})
     persistent_log = ChangeLog(N_ENVS)
     persistent_log.register_arrays(iter_data(SimpleNamespace(data=persistent_data), "data"))
-    kernel_write_wrapped(persistent_data, _TransientWrapper(persistent_data))
+    for _ in range(5):
+        kernel_write_wrapped(persistent_data, wrapper=_TransientWrapper(persistent_data))
     gc.collect()
-    baseline_weakrefs = weakref.getweakrefcount(persistent_data)
-    for _ in range(10):
-        kernel_write_wrapped(persistent_data, _TransientWrapper(persistent_data))
-    gc.collect()
-    assert weakref.getweakrefcount(persistent_data) == baseline_weakrefs
+    tracemalloc.start()
+    try:
+        mem_before, _ = tracemalloc.get_traced_memory()
+        for _ in range(500):
+            kernel_write_wrapped(persistent_data, wrapper=_TransientWrapper(persistent_data))
+        gc.collect()
+        mem_after, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert mem_after - mem_before < 32_768
 
 
 def test_per_solver_gravity():
