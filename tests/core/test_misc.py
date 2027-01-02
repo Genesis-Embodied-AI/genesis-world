@@ -973,15 +973,26 @@ def test_solver_state_change_trackers(show_viewer):
     assert not solver.changelog.is_modified()
 
     # Empty selections modify no state, so they neither record changes nor notify eager subscribers
+    model_tracker = solver.changelog.track(StateChange.MODEL)
+    model_tracker.pull()
     eager_events.clear()
     solver.apply_links_external_wrench((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), links_idx=(), envs_idx=0)
     solver.set_base_links_pos((0.0, 0.0, 0.0), links_idx=(), envs_idx=0)
-    solver.set_dofs_velocity(None, dofs_idx=(), envs_idx=0)
+    solver.set_dofs_velocity(None, dofs_idx=slice(0, 0), envs_idx=0)
+    solver.set_dofs_kp(
+        torch.empty((2, 0), dtype=gs.tc_float, device=gs.device),
+        dofs_idx=torch.empty((2, 0), dtype=gs.tc_int, device=gs.device),
+    )
     cube.set_pos((0.0, 0.0, 0.0), envs_idx=[])
     assert not eager_events
     assert input_tracker.pull() is None
     assert geometry_tracker.pull() is None
     assert dynamics_tracker.pull() is None
+    assert model_tracker.pull() is None
+
+    # A shared (non-batched) model setter ignores envs_idx and still mutates the model when envs_idx is empty
+    solver.set_dofs_damping(0.0, envs_idx=[])
+    assert model_tracker.pull().changes == frozenset({StateChange.MODEL})
 
     # A tracker of the items reports the environments and the items each write names, as given, a step reaching every
     # one of them
@@ -996,8 +1007,6 @@ def test_solver_state_change_trackers(show_viewer):
     assert items_tracker.pull().masks is None
 
     # A whole-state restore reaches every environment and leaves the model untouched when no dynamic constraints exist
-    model_tracker = solver.changelog.track(StateChange.MODEL)
-    model_tracker.pull()
     scene.reset()
     assert geometry_tracker.pull().envs is None
     assert model_tracker.pull() is None

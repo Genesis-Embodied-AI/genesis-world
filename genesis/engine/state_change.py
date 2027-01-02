@@ -1478,6 +1478,8 @@ class ChangeLog:
             a tracker reads the change: the caller must never write them in place afterward, which corrupts the
             record. Defaults to None.
         """
+        if _noop_depth > 0:
+            return
         changes, entries = self._resolve_items(items)
         if not entries:
             if changes:
@@ -1901,6 +1903,9 @@ def _refreshing_state() -> Iterator[None]:
 # refreshable (see 'guard_reads')
 _guard_depth = 0
 
+# The depth of the empty-selection calls running, whose explicit 'ChangeLog.add' writes are skipped (see 'mutates').
+_noop_depth = 0
+
 # The kinds the blocks running give to some computed arrays, innermost last, each with the entries it names by change
 # log, None naming every computed array (see 'scoped_kind').
 _KIND_SCOPES: list[tuple[DataKind, frozenset[tuple["ChangeLog", int]] | None]] = []
@@ -2319,7 +2324,12 @@ def _method_writes(
     writes, state_refreshes = _get_write_effects(written, written, inferred=True)
     is_model = any(write.is_model for write in writes)
     logs_items_params = []
-    selection_params = [("envs_idx", i_arg_by_name.get("envs_idx", -1))] if "envs_idx" in param_names else []
+    # Only treat an empty 'envs_idx' as a no-op when every written array is per-environment. Shared model setters
+    # (e.g. non-batched DOF info) ignore 'envs_idx' and still write the shared array.
+    is_env_scoped = bool(written) and all(log._entries_meta[entry].envs_axis is not None for log, entry in written)
+    selection_params = (
+        [("envs_idx", i_arg_by_name.get("envs_idx", -1))] if is_env_scoped and "envs_idx" in param_names else []
+    )
     for log in dict.fromkeys((owner_log, *(log for log, _ in written))):
         items_params = tuple((name, i_arg_by_name.get(name, -1)) for name in log._items_args if name in param_names)
         logs_items_params.append((weakref.ref(log), items_params))
@@ -2484,13 +2494,34 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             for name, i_arg in method_writes.selection_params:
                 selection = args[i_arg] if 0 <= i_arg < n_args else kwargs.get(name)
                 if selection is not None and not isinstance(selection, int):
-                    if (isinstance(selection, (tuple, list, range)) and not selection) or (
-                        isinstance(selection, (np.ndarray, torch.Tensor))
-                        and selection.ndim > 0
-                        and selection.shape[0] == 0
-                    ):
-                        with untracked_launches():
-                            return method(self, *args, **kwargs)
+                    is_empty = (
+                        (isinstance(selection, (tuple, list, range)) and not selection)
+                        or (isinstance(selection, (np.ndarray, torch.Tensor)) and 0 in selection.shape)
+                        or (
+                            isinstance(selection, slice)
+                            and selection.stop is not None
+                            and (
+                                (selection.start is None and selection.stop == 0 and (selection.step or 1) > 0)
+                                or (
+                                    selection.start is not None
+                                    and (selection.start >= 0) == (selection.stop >= 0)
+                                    and (
+                                        selection.start <= selection.stop
+                                        if (selection.step or 1) < 0
+                                        else selection.start >= selection.stop
+                                    )
+                                )
+                            )
+                        )
+                    )
+                    if is_empty:
+                        global _noop_depth
+                        _noop_depth += 1
+                        try:
+                            with untracked_launches():
+                                return method(self, *args, **kwargs)
+                        finally:
+                            _noop_depth -= 1
             if method_writes.is_model:
                 if solver.is_recording:
                     if has_tracked_tensor((*args, *kwargs.values())):
