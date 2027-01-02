@@ -156,14 +156,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 solver_options = options._resolve_member(spec_cls.solver_options_cls())
                 solver = SOLVERS_MAP.create(solver_options, self)
                 self._register_solver(solver)
-        ordered_solvers: list["Solver"] = []
-        for spec_cls in _STOCK_SPECS:
-            solver = self._solvers_by_spec_cls[spec_cls]
-            if solver not in ordered_solvers:
-                ordered_solvers.append(solver)
-        for solver in explicit_solvers:
-            if solver not in ordered_solvers:
-                ordered_solvers.append(solver)
+        ordered_solvers = [self._solvers_by_spec_cls[spec_cls] for spec_cls in _STOCK_SPECS]
+        ordered_solvers.extend(solver for solver in explicit_solvers if solver.entity_spec_cls not in _STOCK_SPECS)
         self._solvers: list["Solver"] = gs.List(ordered_solvers)
 
         self._active_solvers: list["Solver"] = gs.List()
@@ -187,20 +181,18 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._render_context = RenderContext(options.vis.debug)
 
     def _register_solver(self, solver: "Solver") -> None:
-        if not solver.entity_spec_classes:
+        spec_cls = solver.entity_spec_cls
+        if spec_cls is None:
             gs.raise_exception(
-                f"{type(solver).__name__} declares no entity spec classes to simulate. State them as the second "
-                "generic argument of Solver, e.g. 'class MySolver(Solver[MyOptions, MySpec])'."
+                f"{type(solver).__name__} declares no entity spec class to simulate. State it as the second generic "
+                "argument of Solver, e.g. 'class MySolver(Solver[MyOptions, MySpec])'."
             )
-        for spec_cls in solver.entity_spec_classes:
-            existing = self._solvers_by_spec_cls.get(spec_cls)
-            if existing is not None:
-                gs.raise_exception(
-                    f"{type(existing).__name__} and {type(solver).__name__} both claim entity spec "
-                    f"'{spec_cls.__name__}'."
-                )
-        for spec_cls in solver.entity_spec_classes:
-            self._solvers_by_spec_cls[spec_cls] = solver
+        existing = self._solvers_by_spec_cls.get(spec_cls)
+        if existing is not None:
+            gs.raise_exception(
+                f"{type(existing).__name__} and {type(solver).__name__} both claim entity spec '{spec_cls.__name__}'."
+            )
+        self._solvers_by_spec_cls[spec_cls] = solver
         if self._coupler is not None:
             solver.check_entity = self._coupler.check_entity
         for force_field in self._force_fields:
@@ -213,7 +205,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if "solver_options_cls" in spec_cls.__dict__ and spec_cls.solver_options_cls is not None:
                 solver_options = self.scene.options._resolve_member(spec_cls.solver_options_cls())
                 solver = SOLVERS_MAP.create(solver_options, self)
-                if not issubclass(spec_cls, solver.entity_spec_classes):
+                if solver.entity_spec_cls is None or not issubclass(spec_cls, solver.entity_spec_cls):
                     gs.raise_exception(
                         f"{type(solver).__name__} (registered for {spec_cls.solver_options_cls.__name__}) "
                         f"does not claim entity spec '{spec_cls.__name__}'."
@@ -900,10 +892,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for solver in self._solvers:
             if type(solver) is solver_cls:
                 return solver
-        spec_classes = set(solver_cls.entity_spec_classes)
-        if spec_classes:
+        if solver_cls.entity_spec_cls is not None:
             for solver in self._solvers:
-                if isinstance(solver, solver_cls) and not spec_classes.isdisjoint(solver.entity_spec_classes):
+                if isinstance(solver, solver_cls) and solver.entity_spec_cls is solver_cls.entity_spec_cls:
                     return solver
             return None
         for solver in self._solvers:

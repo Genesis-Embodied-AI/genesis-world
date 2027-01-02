@@ -1,10 +1,9 @@
 import dataclasses
 import functools
-import types
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from enum import IntEnum, IntFlag
-from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, Union, get_args, get_origin, overload
+from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, overload
 
 import numpy as np
 import torch
@@ -626,14 +625,14 @@ SOLVERS_MAP: Registry[SolverOptions, "Solver"] = Registry()
 
 
 class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, Generic[OptionsT, SpecT]):
-    """The solver simulating the entities of one or more kinds in a scene.
+    """The solver simulating the entities of one kind in a scene.
 
-    A solver class states the class of the options configuring it and the entity spec class (or union of them) it
-    simulates as generic arguments, such as ``class SPHSolver(ParticleSolver, Solver[SPHOptions, gs.entities.SPH])``.
-    A subclass of an existing solver may state its options class alone to inherit the entity spec classes of its base.
-    The simulator creates the solver registered for every option given in ``Scene(solvers=[...])`` (or the matching
-    convenience option argument), claiming its entity spec classes, and instantiates default solvers for unclaimed
-    entity specs from ``Spec.solver_options_cls``.
+    A solver class states the class of the options configuring it and the entity spec class it simulates as generic
+    arguments, such as ``class SPHSolver(ParticleSolver, Solver[SPHOptions, gs.entities.SPH])``. A subclass of an
+    existing solver may state its options class alone to inherit the entity spec class of its base. The simulator
+    creates the solver registered for every option given in ``Scene(solvers=[...])`` (or the matching convenience
+    option argument), claiming its entity spec class, and instantiates default solvers for unclaimed entity specs from
+    ``Spec.solver_options_cls``.
     """
 
     # Whether the solver supports a scene with `requires_grad`, which every active solver of such a scene must
@@ -641,8 +640,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     # The enumeration of the stages of a substep at which the solver can hand over to the coupler, None if it always
     # runs its substep whole (see 'Coupler.resolve_handover')
     stage_cls: ClassVar[type[IntEnum] | None] = None
-    # The entity spec classes whose entities the solver simulates, recorded from the second generic argument of 'Solver'
-    entity_spec_classes: ClassVar[tuple[type[gs.entities.Spec], ...]] = ()
+    # The entity spec class whose entities the solver simulates, recorded from the second generic argument of 'Solver'
+    entity_spec_cls: ClassVar[type[gs.entities.Spec] | None] = None
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.Entity
     # Argument names of '@mutates' methods holding written item indices (see 'ChangeLog')
@@ -653,19 +652,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         SOLVERS_MAP.record(cls, Solver)
         args = get_stated_args(cls, Solver)
         if len(args) >= 2 and args[1] is not gs.entities.Spec and not isinstance(args[1], TypeVar):
-            spec_arg = args[1]
-            spec_classes = get_args(spec_arg) if get_origin(spec_arg) in (Union, types.UnionType) else (spec_arg,)
-            if not spec_classes or not all(
-                isinstance(spec_cls, type)
-                and issubclass(spec_cls, gs.entities.Spec)
-                and spec_cls is not gs.entities.Spec
-                for spec_cls in spec_classes
-            ):
+            spec_cls = args[1]
+            if not (isinstance(spec_cls, type) and issubclass(spec_cls, gs.entities.Spec)):
                 gs.raise_exception(
-                    f"{cls.__name__} must state a concrete gs.entities.Spec subclass or union of them as the second "
-                    f"generic argument of Solver, got {spec_arg!r}."
+                    f"{cls.__name__} must state a concrete gs.entities.Spec subclass as the second generic argument "
+                    f"of Solver, got {spec_cls!r}."
                 )
-            cls.entity_spec_classes = spec_classes
+            cls.entity_spec_cls = spec_cls
 
     def __init__(self, sim: "Simulator", options: OptionsT):
         self._uid = gs.UID()
