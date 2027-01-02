@@ -1710,21 +1710,39 @@ class RenderContext:
                 updated_shapes = []
                 is_any_updated = False
                 for i_s, resolved in enumerate(target_shapes):
-                    recorded = self._shapes_record.get(resolved)
+                    storage = None
+                    if is_markers:
+                        marker = record.markers[i_s]
+                        if not scoped_context.get_visible(marker):
+                            updated_shapes.append(resolved)
+                            continue
+                        marker_storage = self._markers_storage.get(marker)
+                        if marker_storage is not None and marker is not marker_storage.marker:
+                            storage = marker_storage
+                            recorded = self._shapes_record.get(marker)
+                        else:
+                            recorded = self._shapes_record.get(resolved)
+                    else:
+                        recorded = self._shapes_record.get(resolved)
                     # StaticMeshBatch base activity is build-time constant (heterogeneous variants), so only dynamic
                     # shapes or markers whose base active tensor changes per step need re-masking here
                     if (
                         recorded is not None
                         and recorded.base_is_active is not None
                         and not isinstance(resolved, StaticMeshBatch)
-                        and (not is_markers or scoped_context.get_visible(record.markers[i_s]))
                     ):
                         is_active = self._get_active(
                             record, recorded.resolved, recorded.base_is_active, recorded.resolved.envs_idx
                         )
                         if is_active is not recorded.resolved.is_active:
-                            resolved = recorded.resolved.fork(is_active=is_active)
-                            self._shapes_record[resolved] = recorded._replace(resolved=resolved)
+                            fork = recorded.resolved.fork(is_active=is_active)
+                            self._shapes_record[fork] = recorded._replace(resolved=fork)
+                            if storage is not None:
+                                padded = torch.zeros_like(resolved.is_active)
+                                padded[:, : storage.n_items] = is_active
+                                resolved = resolved.fork(is_active=padded)
+                            else:
+                                resolved = fork
                             is_any_updated = True
                     updated_shapes.append(resolved)
                 if is_any_updated:
