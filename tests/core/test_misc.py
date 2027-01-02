@@ -1,8 +1,10 @@
 """Tests for the entity naming system."""
 
+import dataclasses
 import functools
 import gc
 import itertools
+import tracemalloc
 import weakref
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
@@ -1349,6 +1351,33 @@ def test_changelog_trackable_release():
     del owner
     gc.collect()
     assert owner_data_ref() is None
+
+    # A transient struct argument past position 0 evicts its cached launch effect when collected
+    @dataclasses.dataclass(frozen=True)
+    class _TransientWrapper:
+        data: _DummyData
+
+    @qd.kernel
+    def kernel_write_wrapped(data: _DummyData, wrapper: _TransientWrapper):
+        for i_b in range(data.warm_start.shape[0]):
+            wrapper.data.warm_start[i_b] = 1.0
+
+    persistent_data = _DummyData(sizes={ENVS: N_ENVS})
+    persistent_log = ChangeLog(N_ENVS)
+    persistent_log.register_arrays(iter_data(SimpleNamespace(data=persistent_data), "data"))
+    for _ in range(5):
+        kernel_write_wrapped(persistent_data, wrapper=_TransientWrapper(persistent_data))
+    gc.collect()
+    tracemalloc.start()
+    try:
+        mem_before, _ = tracemalloc.get_traced_memory()
+        for _ in range(500):
+            kernel_write_wrapped(persistent_data, wrapper=_TransientWrapper(persistent_data))
+        gc.collect()
+        mem_after, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert mem_after - mem_before < 10_000
 
 
 def test_per_solver_gravity():

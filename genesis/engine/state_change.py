@@ -2024,7 +2024,7 @@ class _LaunchTracker:
 
     def __init__(self) -> None:
         # The positions of the struct/array arguments and non-struct template arguments of each kernel, and the effect of
-        # each specialization it took; structs are held weakly, with the first weakref dropping its entry on collection.
+        # each specialization it took; arguments are held weakly, with any weakref dropping its entry on collection.
         self._kernels_effects: dict[Any, tuple[tuple[int, ...], tuple[int, ...], list[list[Any]]]] = {}
         # Whether the launches go untracked, those another tape forwards included, and whether they still refresh the
         # derived arrays they read first (see 'untracked_launches').
@@ -2075,14 +2075,10 @@ class _LaunchTracker:
                     break
         else:
             effect = _compute_launch_effect(kernel, args, positions)
-            template_vals = tuple(_template_entry(args[i]) for i in template_positions)
-            structs_entry = [(), template_vals, effect]
-            structs_entry[0] = tuple(
-                weakref.ref(args[i], functools.partial(_drop_structs_entry, structs_effects, structs_entry))
-                if j == 0
-                else weakref.ref(args[i])
-                for j, i in enumerate(positions)
-            )
+            structs_entry = [(), (), effect]
+            drop = functools.partial(_drop_structs_entry, structs_effects, structs_entry)
+            structs_entry[0] = tuple(weakref.ref(args[i], drop) for i in positions)
+            structs_entry[1] = tuple(_template_entry(args[i], drop) for i in template_positions)
             structs_effects.append(structs_entry)
         if effect is None:
             return
@@ -2153,17 +2149,19 @@ class _LaunchTracker:
                 log_owner._produce(logs_entries_produced, sources, envs_idx)
 
 
-def _template_entry(arg: Any) -> Any:
+def _template_entry(arg: Any, drop: Callable[[weakref.ref], None]) -> Any:
     """Store a template argument weakly when weakref-able so cached launch effects never retain solver objects."""
     if isinstance(arg, (bool, int, float, str, bytes, type(None))):
         return arg
     try:
-        return weakref.ref(arg)
+        return weakref.ref(arg, drop)
     except TypeError:
         return arg
 
 
 def _drop_structs_entry(structs_effects: list, structs_entry: list, _: weakref.ref) -> None:
+    structs_entry[0] = ()
+    structs_entry[1] = ()
     for i, entry in enumerate(structs_effects):
         if entry is structs_entry:
             del structs_effects[i]
