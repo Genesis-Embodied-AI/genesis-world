@@ -448,6 +448,8 @@ def parse_link(mj, i_l, scale):
         # 'actuatorfrcrange' clamping whatever drives the joint. They are collected here and composed below.
         force_ranges = []
         i_a = -1
+        # Joint force per unit of actuator force, and actuator motion per unit of joint motion, leaving the gear aside
+        force_coef, feedback_coef = 1.0, 1.0
         try:
             actuator_mask_j = (mj.actuator_trnid[:, 0] == i_j) & (mj.actuator_trntype == mujoco.mjtTrn.mjTRN_JOINT)
             if actuator_mask_j.any():
@@ -456,12 +458,19 @@ def parse_link(mj, i_l, scale):
                 # Special case where all tendon are attached to joint. Very common in practice.
                 if (mj.wrap_type == mujoco.mjtWrap.mjWRAP_JOINT).all():
                     if i_j in mj.wrap_objid:
-                        (m,) = np.nonzero(mj.wrap_objid == i_j)[0]
+                        (m,) = np.nonzero((mj.wrap_objid == i_j) & (np.abs(mj.wrap_prm) > mujoco.mjMINVAL))[0]
                         i_t = bisect_right(np.cumsum(mj.tendon_num), m)
                         actuator_mask_t = (mj.actuator_trnid[:, 0] == i_t) & (
                             mj.actuator_trntype == mujoco.mjtTrn.mjTRN_TENDON
                         )
                         (i_a,) = np.nonzero(actuator_mask_t)[0]
+                        # The tendon pulls each joint by its coefficient, and its length sums 'coef * pos' over them. A
+                        # joint only sees its own position, so they are assumed to move in proportion to their
+                        # coefficients, which is exact for a single joint and for the coupled fingers of a gripper.
+                        tendon_adr = mj.tendon_adr[i_t]
+                        coefs = mj.wrap_prm[tendon_adr : tendon_adr + mj.tendon_num[i_t]]
+                        force_coef = mj.wrap_prm[m]
+                        feedback_coef = (coefs**2).sum() / force_coef
                         gs.logger.warning(f"(MJCF) Approximating tendon by joint actuator for `{j_info['name']}`")
         except ValueError:
             gs.logger.warning(f"(MJCF) Failed to parse actuator for joint `{j_info['name']}`.")
@@ -479,29 +488,34 @@ def parse_link(mj, i_l, scale):
                 gs.logger.warning("(MJCF) Actuator transmission gear is only supported of 1DoF joints")
 
             gear = mj.actuator_gear[i_a, 0]
+            force_gear = gear * force_coef
 
             if biastype == mujoco.mjtBias.mjBIAS_NONE:
                 # Direct-drive (motor): force = gainprm[0] * ctrl
                 # FORCE mode handles this directly; store gainprm for model consistency.
                 j_info["dofs_act_gain"] = np.full(
-                    (n_dofs,), float(gear * mj.actuator_gainprm[i_a, 0] * scale**3), dtype=gs.np_float
+                    (n_dofs,), float(force_gear * mj.actuator_gainprm[i_a, 0] * scale**3), dtype=gs.np_float
                 )
             else:
                 # General actuator: force = gainprm[0] * ctrl + biasprm[0] + biasprm[1] * pos + biasprm[2] * vel
                 gainprm = mj.actuator_gainprm[i_a]
                 biasprm = mj.actuator_biasprm[i_a]
-                j_info["dofs_act_gain"] = np.full((n_dofs,), float(gear * gainprm[0] * scale**3), dtype=gs.np_float)
-                bias = gear * biasprm[:3]
-                if mj.actuator_trntype[i_a] == mujoco.mjtTrn.mjTRN_JOINT:
-                    # The actuator sees the joint position and velocity multiplied by the gear
-                    bias[1:] *= gear
+                j_info["dofs_act_gain"] = np.full(
+                    (n_dofs,), float(force_gear * gainprm[0] * scale**3), dtype=gs.np_float
+                )
+                bias = force_gear * biasprm[:3]
+                # The actuator sees the joint position and velocity multiplied by the gear
+                bias[1:] *= gear * feedback_coef
                 j_info["dofs_act_bias"] = np.tile(bias * scale**3, (n_dofs, 1)).astype(gs.np_float)
 
             if mj.actuator_ctrllimited[i_a] and biastype == mujoco.mjtBias.mjBIAS_NONE:
                 # A negative gear swaps the bounds.
-                force_ranges.append(np.sort(gear * mj.actuator_ctrlrange[i_a]))
+                force_ranges.append(np.sort(force_gear * mj.actuator_ctrlrange[i_a]))
             if mj.actuator_forcelimited[i_a]:
-                force_ranges.append(mj.actuator_forcerange[i_a])
+                force_range = mj.actuator_forcerange[i_a]
+                if mj.actuator_trntype[i_a] == mujoco.mjtTrn.mjTRN_TENDON:
+                    force_range = np.sort(force_gear * force_range)
+                force_ranges.append(force_range)
         elif gs_type not in (gs.JOINT_TYPE.FIXED, gs.JOINT_TYPE.FREE):
             gs.logger.debug(f"(MJCF) No actuator found for joint `{j_info['name']}`")
 
