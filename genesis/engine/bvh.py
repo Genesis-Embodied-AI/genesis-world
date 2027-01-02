@@ -8,32 +8,34 @@ A leaf carries two indices: i_leaf names it by its box, in the order the caller 
 the sorted order the tree is laid out in, the one leaves_idx maps back to i_leaf.
 """
 
-import math
 from enum import IntEnum
 from typing import NamedTuple
 
 import numpy as np
 
 import quadrants as qd
-from quadrants.algorithms import sort as radix_sort
-from quadrants.algorithms import sort_scratch_slots
 
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import Config, Data, DataKind, Size, field
 from genesis.utils.misc import get_gpu_core_count, qd_to_numpy
+from genesis.utils.simt import (
+    RadixSortScratch,
+    func_radix_sort,
+    radix_sort_params,
+    radix_sort_sizes,
+    radix_sort_unused,
+)
 
 
 class BVH_SORT_KIND(IntEnum):
     """The sort ordering the leaf keys of a set of BVH trees."""
 
-    # The device-wide radix sort of quadrants over every key of the set (GPU, large trees)
-    DEVICE_RADIX = 0
+    # Stable 64-bit radix sort over every key of the set (large trees)
+    RADIX = 0
     # The rank of each leaf among the keys of its tree (small trees)
     RANK = 1
-    # A radix sort per tree, its units in parallel (CPU, large trees)
-    PER_TREE_RADIX = 2
 
 
 class BVHConfig(Config):
@@ -52,12 +54,10 @@ class BVHConfig(Config):
     sort_kind: int
     # Whether the bottom-up leaf walk brackets its arrival atomic with device fences (GPU)
     use_fenced_fit: bool
-    # SORT_MAX_UNITS capped by the CPU threads of quadrants
-    sort_max_units: int
 
 
-# Sizes of a set of linear bounding volume hierarchies (LBVH): its trees, the leaves of each tree, the slots of its
-# device-wide radix sort, the rows of unit histograms of its host radix sort and the lanes of its extent reduction.
+# Sizes of a set of linear bounding volume hierarchies (LBVH): its trees, the leaves of each tree, and the lanes of
+# its extent reduction.
 BVH_TREES = Size("bvh_trees")
 BVH_LEAVES = Size("bvh_leaves")
 # The nodes of each tree, 2 * n_leaves - 1 for a set and the sum of those of its trees for packed trees
@@ -65,14 +65,11 @@ BVH_NODES = Size("bvh_nodes")
 # The trees packed in one row (see BVHPackedTrees), and the instances of packed trees (see PackedInstances)
 BVH_PACKED_TREES = Size("bvh_packed_trees")
 BVH_INSTANCES = Size("bvh_instances")
-SORT_SLOTS = Size("sort_slots")
-SORT_UNITS = Size("sort_units")
 EXTENT_LANES = Size("extent_lanes")
 # The (tree, leaf, query) triplets a box query of a BVH holds
 QUERY_RESULTS = Size("query_results")
-# The scratch of each sort (see BVH_SORT_KIND)
-DEVICE_RADIX_SORT = "device_radix_sort"
-PER_TREE_RADIX_SORT = "per_tree_radix_sort"
+# The scratch of the radix sort (see BVH_SORT_KIND)
+RADIX_SORT = "radix_sort"
 
 
 class BVHTreeState(Data, kind=DataKind.SCRATCH, shape=(BVH_TREES, BVH_NODES)):
@@ -105,8 +102,7 @@ class BVHState(Data, kind=DataKind.SCRATCH):
     leaves: BVHLeaves
     leaves_keys: qd.Tensor = field(qd.u64, shape=(BVH_TREES * BVH_LEAVES,))
     keys_scratch: qd.Tensor = field(qd.u64, shape=(BVH_TREES * BVH_LEAVES,))
-    sort_scratch: qd.Tensor = field(qd.u32, shape=(SORT_SLOTS,), labels=DEVICE_RADIX_SORT)
-    sort_hist: qd.Tensor = field(int, shape=(SORT_UNITS, 256), labels=PER_TREE_RADIX_SORT)
+    sorter: RadixSortScratch = field(labels=RADIX_SORT)
     n_keys: qd.Tensor = field(int, shape=())
     nodes_parent_idx: qd.Tensor = field(int, shape=(BVH_TREES, BVH_NODES))
     nodes_n_arrivals: qd.Tensor = field(int, shape=(BVH_TREES, BVH_LEAVES - 1))
@@ -158,10 +154,6 @@ RANK_SORT_MAX_LEAVES_CPU = 256
 RANK_SORT_LEAVES_PER_CORE = 0.75
 # Lanes reducing the extent of one tree, each over a strided slice of its leaves, folded by one thread per tree.
 TREE_EXTENT_LANES = 64
-# Most units, the slices of the leaves of one tree that the host radix sort counts and scatters in parallel (see
-# func_build_bvh). The units bring parallelism to a build of few trees, a build of many trees being parallel over its
-# trees already, and every unit costs a histogram of 256 bins per pass.
-SORT_MAX_UNITS = 64
 
 
 class BVHData(NamedTuple):
@@ -198,29 +190,14 @@ def get_bvh_config(n_trees: int, n_leaves: int, n_trees_built: int | None = None
     # The key of a leaf packs the tree, the morton code and the leaf in 64 bits
     if key_bits > 64:
         gs.raise_exception(f"A BVH set of {n_trees} trees over {n_leaves} leaves needs {key_bits} key bits, above 64.")
-    # The radix sort orders a positive even multiple of 8 bits
-    end_bit = min(64, 16 * math.ceil(key_bits / 16))
-    log256_max_n = 1
-    while 256**log256_max_n < n_keys:
-        log256_max_n += 1
-    # Outside performance mode the radix sort serves every set, with the widest keys and a scan depth reaching any key
-    # count a device holds. The rank sort is still chosen per build, its single pass being much faster on small trees.
-    if gs.use_ndarray:
-        end_bit = 64
-        log256_max_n = max(log256_max_n, 4)
-    if is_rank_sort(n_trees_built, n_leaves):
-        sort_kind = BVH_SORT_KIND.RANK
-    elif gs.backend == gs.cpu:
-        sort_kind = BVH_SORT_KIND.PER_TREE_RADIX
-    else:
-        sort_kind = BVH_SORT_KIND.DEVICE_RADIX
+    end_bit, log256_max_n = radix_sort_params(key_bits, n_keys)
+    sort_kind = BVH_SORT_KIND.RANK if is_rank_sort(n_trees_built, n_leaves) else BVH_SORT_KIND.RADIX
     return BVHConfig(
         morton_bits=MORTON_BITS,
         end_bit=end_bit,
         log256_max_n=log256_max_n,
         sort_kind=sort_kind,
         use_fenced_fit=gs.backend != gs.cpu,
-        sort_max_units=min(SORT_MAX_UNITS, qd.cfg.cpu_max_num_threads),
     )
 
 
@@ -235,27 +212,26 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
         gs.raise_exception(f"A BVH set needs at least one leaf per tree, got {n_leaves}.")
     bvh_config = get_bvh_config(n_trees, n_leaves)
 
-    # The state: the scratch of the device-wide radix sort is sized by quadrants, the histograms of the host radix sort
-    # hold the units of every tree built (see func_build_bvh), and the lanes of the extent are fixed.
-    n_sort_scratch = 0
-    if bvh_config.sort_kind == BVH_SORT_KIND.DEVICE_RADIX:
-        n_sort_scratch = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
+    use_radix_sort = bvh_config.sort_kind == BVH_SORT_KIND.RADIX
     bvh_state = BVHState(
-        sizes=dict(
-            bvh_trees=n_trees,
-            bvh_leaves=n_leaves,
-            bvh_nodes=2 * n_leaves - 1,
-            sort_slots=n_sort_scratch,
-            sort_units=n_trees * max(1, bvh_config.sort_max_units // n_trees),
-            extent_lanes=TREE_EXTENT_LANES,
-        ),
+        sizes={
+            BVH_TREES: n_trees,
+            BVH_LEAVES: n_leaves,
+            BVH_NODES: 2 * n_leaves - 1,
+            EXTENT_LANES: TREE_EXTENT_LANES,
+            BVHState.sorter: radix_sort_sizes(n_trees * n_leaves, bvh_config.log256_max_n)
+            if use_radix_sort
+            else {BVHState.sorter: {}},
+        }
+        if use_radix_sort
+        else {
+            BVH_TREES: n_trees,
+            BVH_LEAVES: n_leaves,
+            BVH_NODES: 2 * n_leaves - 1,
+            EXTENT_LANES: TREE_EXTENT_LANES,
+        },
         # A set switched off leaves every array unused, else the scratch of the sort it does not run
-        unused=dict(
-            device_radix_sort=bvh_config.sort_kind != BVH_SORT_KIND.DEVICE_RADIX,
-            per_tree_radix_sort=bvh_config.sort_kind != BVH_SORT_KIND.PER_TREE_RADIX,
-        )
-        if is_active
-        else True,
+        unused=(radix_sort_unused() if use_radix_sort else {RADIX_SORT: True}) if is_active else True,
     )
 
     return BVHData(bvh_state, bvh_config)
@@ -390,20 +366,19 @@ def func_build_bvh(
         ) | key
 
     # Sort of the keys, every key unique through its leaf bits so the order is total
-    if qd.static(bvh_config.sort_kind == BVH_SORT_KIND.DEVICE_RADIX):
-        radix_sort(
+    if qd.static(bvh_config.sort_kind == BVH_SORT_KIND.RADIX):
+        func_radix_sort(
             bvh_state.leaves_keys,
             bvh_state.keys_scratch,
             bvh_state.leaves_keys,
             bvh_state.keys_scratch,
-            bvh_state.sort_scratch,
             bvh_state.n_keys,
-            key_dtype=qd.u64,
+            bvh_state.sorter,
             has_values=False,
-            end_bit=qd.static(bvh_config.end_bit),
-            log256_max_n=qd.static(bvh_config.log256_max_n),
+            end_bit=bvh_config.end_bit,
+            log256_max_n=bvh_config.log256_max_n,
         )
-    elif qd.static(bvh_config.sort_kind == BVH_SORT_KIND.RANK):
+    else:
         # Each leaf ranks itself among the keys of its tree
         for i_t, i_leaf in qd.ndrange(n_trees, n_leaves):
             key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf]
@@ -414,51 +389,6 @@ def func_build_bvh(
             bvh_state.keys_scratch[i_t * n_leaves + i_leaf_] = key
         for i_t, i_leaf_ in qd.ndrange(n_trees, n_leaves):
             bvh_state.leaves_keys[i_t * n_leaves + i_leaf_] = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_]
-    else:
-        # A least-significant-digit radix sort of eight bits per pass on the host backend, the leaves of each tree
-        # split over units: the units count their digits and scatter their keys in parallel, one thread per tree
-        # turning the counts into offsets in between. The passes ping-pong between the keys and the scratch and end
-        # in the keys. The passes unroll statically: a loop of the kernel is parallel at its top level alone, so a
-        # runtime loop over the passes would serialize the units. Row i_h of sort_hist holds the histogram of unit
-        # i_unit of tree i_t, and a build of fewer trees than the set splits the same rows into more units.
-        n_sort_units = qd.max(1, qd.min(qd.static(bvh_config.sort_max_units), bvh_state.sort_hist.shape[0] // n_trees))
-        for i_pass in qd.static(range(qd.static(bvh_config.end_bit) // 8)):
-            shift = 8 * i_pass
-            for i_t, i_unit in qd.ndrange(n_trees, n_sort_units):
-                i_h = i_t * n_sort_units + i_unit
-                for i_digit in range(256):
-                    bvh_state.sort_hist[i_h, i_digit] = 0
-                for i_leaf_src_ in range(i_unit * n_leaves // n_sort_units, (i_unit + 1) * n_leaves // n_sort_units):
-                    key = qd.u64(0)
-                    if qd.static(i_pass % 2 == 0):
-                        key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_src_]
-                    else:
-                        key = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_src_]
-                    i_digit = qd.i32((key >> shift) & qd.u64(0xFF))
-                    bvh_state.sort_hist[i_h, i_digit] = bvh_state.sort_hist[i_h, i_digit] + 1
-            for i_t in range(n_trees):
-                i_leaf_dst_start = 0
-                for i_digit in range(256):
-                    for i_unit in range(n_sort_units):
-                        i_h = i_t * n_sort_units + i_unit
-                        n_keys_digit = bvh_state.sort_hist[i_h, i_digit]
-                        bvh_state.sort_hist[i_h, i_digit] = i_leaf_dst_start
-                        i_leaf_dst_start += n_keys_digit
-            for i_t, i_unit in qd.ndrange(n_trees, n_sort_units):
-                i_h = i_t * n_sort_units + i_unit
-                for i_leaf_src_ in range(i_unit * n_leaves // n_sort_units, (i_unit + 1) * n_leaves // n_sort_units):
-                    key = qd.u64(0)
-                    if qd.static(i_pass % 2 == 0):
-                        key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_src_]
-                    else:
-                        key = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_src_]
-                    i_digit = qd.i32((key >> shift) & qd.u64(0xFF))
-                    i_leaf_dst_ = bvh_state.sort_hist[i_h, i_digit]
-                    bvh_state.sort_hist[i_h, i_digit] = i_leaf_dst_ + 1
-                    if qd.static(i_pass % 2 == 0):
-                        bvh_state.keys_scratch[i_t * n_leaves + i_leaf_dst_] = key
-                    else:
-                        bvh_state.leaves_keys[i_t * n_leaves + i_leaf_dst_] = key
 
     # Leaf of each sorted slot, the links of the leaf nodes and the root, and the arrival counters of the fit
     for i_t, i_leaf_ in qd.ndrange(n_trees, n_leaves):

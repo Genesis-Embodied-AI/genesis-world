@@ -57,7 +57,8 @@ class Rigid(Kinematic["RigidEntity"]):
     needs_coup : bool, optional
         Whether the material participates in coupling with other solvers. Default is True.
     coup_friction : float, optional
-        Friction used during coupling. Must be non-negative. Default is 0.1.
+        Friction used during explicit coupling. Must be non-negative. Default is 0.1. The implicit MPM solver uses
+        ``friction`` instead to match the rigid solver's pyramidal contact impedance.
     coup_softness : float, optional
         Softness of coupling interaction. Must be non-negative. Default is 0.002.
     coup_restitution : float, optional

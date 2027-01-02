@@ -9,22 +9,29 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-def test_particle_constraints(show_viewer, tol):
+@pytest.mark.parametrize("use_implicit_solver", [False, True])
+def test_particle_constraints(use_implicit_solver, show_viewer, tol):
     GRAVITY = 9.81
-    N_STEPS = 5
+    N_STEPS = 30
+    N_STEPS_FALL = 5
+    VELOCITY = 1.0
     # A density that single precision cannot represent
     RHO = 1000.1
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=2e-3,
-            substeps=20,
+            dt=1e-2 if use_implicit_solver else 2e-3,
+            substeps=1 if use_implicit_solver else 20,
             gravity=(0.0, 0.0, -GRAVITY),
         ),
         mpm_options=gs.options.MPMOptions(
             grid_density=64,
             lower_bound=(-1.0, -1.0, 0.0),
             upper_bound=(1.0, 1.0, 1.0),
+            use_implicit_solver=use_implicit_solver,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.5, -1.2, 1.0),
@@ -32,25 +39,26 @@ def test_particle_constraints(show_viewer, tol):
             camera_fov=32,
         ),
         show_viewer=show_viewer,
-        show_FPS=False,
     )
-    scene.add_entity(gs.morphs.Plane())
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
     rigid_box = scene.add_entity(
         gs.morphs.Box(
-            size=(0.12, 0.12, 0.05),
-            pos=(0, 0, 0.55),
+            pos=(0.0, 0.0, 0.55),
             fixed=True,
+            size=(0.12, 0.12, 0.05),
         ),
     )
     mpm_cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.35),
+            size=(0.15, 0.15, 0.15),
+        ),
         material=gs.materials.MPM.Elastic(
             E=5e4,
             nu=0.3,
             rho=RHO,
-        ),
-        morph=gs.morphs.Box(
-            size=(0.15, 0.15, 0.15),
-            pos=(0, 0, 0.35),
         ),
     )
     # Two copies of one box offset along its local y axis, each placed with its own member pose
@@ -69,8 +77,8 @@ def test_particle_constraints(show_viewer, tol):
     )
     moving_box = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.05, 0.05, 0.05),
             pos=(0.0, -0.5, 0.85),
+            size=(0.05, 0.05, 0.05),
         ),
         material=gs.materials.Rigid(
             gravity_compensation=1.0,
@@ -78,16 +86,16 @@ def test_particle_constraints(show_viewer, tol):
     )
     mpm_follower = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.05, 0.05, 0.05),
             pos=(0.0, -0.5, 0.7),
+            size=(0.05, 0.05, 0.05),
         ),
         material=gs.materials.MPM.Elastic(),
     )
     # A block held by its middle slab, the particles on either side mirroring each other about it
     mpm_held_block = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.1, 0.05, 0.05),
             pos=(0.5, -0.5, 0.3),
+            size=(0.1, 0.05, 0.05),
         ),
         material=gs.materials.MPM.Elastic(
             sampler="regular",
@@ -129,36 +137,41 @@ def test_particle_constraints(show_viewer, tol):
     link_idx = rigid_box.links[0].idx
     mpm_cube.set_particle_constraints(mask, link_idx, stiffness=1e5)
     initial_rigid_pos = rigid_box.get_pos()
-    initial_mpm_x = mpm_cube.get_particles_pos()[:, mask[0], 0].mean()
+    initial_mpm_x = mpm_cube.get_particles_pos()[:, mask[0], 0].mean(dim=-1)
 
-    pos_diff = torch.tensor([0.2, 0, 0], device=gs.device)
+    pos_diff = torch.tensor((0.2, 0.0, 0.0), dtype=gs.tc_float, device=gs.device)
     rigid_box.set_pos(initial_rigid_pos + pos_diff, zero_velocity=False)
 
     # Particles attached to a link translating at the velocity they share move rigidly with it
     mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=1e3)
-    moving_box.set_dofs_velocity((1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
-    mpm_follower.set_velocity((1.0, 0.0, 0.0))
+    moving_box.set_dofs_velocity((VELOCITY, 0.0, 0.0, 0.0, 0.0, 0.0))
+    mpm_follower.set_velocity((VELOCITY, 0.0, 0.0))
     follower_pos_0 = mpm_follower.get_particles_pos()
     moving_box_pos_0 = moving_box.get_pos()
 
     held_block_offset_x = mpm_held_block.init_particles[:, 0] - 0.5
     mpm_held_block.set_free(np.abs(held_block_offset_x) > mpm_held_block.particle_size)
 
-    for _ in range(30):
+    for _ in range(N_STEPS):
         scene.step()
 
     # The attached particles follow the link, the springs keeping every particle finite whatever their stiffness
     assert mpm_cube.get_particles_vel().isfinite().all()
-    mpm_diff = mpm_cube.get_particles_pos()[:, mask[0], 0].mean() - initial_mpm_x
+    mpm_diff = mpm_cube.get_particles_pos()[:, mask[0], 0].mean(dim=-1) - initial_mpm_x
     # The springs deflect under the pull of the rest of the block, so the attached particles lag the link by a physical
     # offset that precision does not bound
-    assert_allclose(mpm_diff, pos_diff[0], tol=1e-4)
+    assert_allclose(mpm_diff, pos_diff[0], atol=2e-3 if use_implicit_solver else 1e-4)
 
     # The followers keep their offset to the link along its motion, gravity only sagging them vertically
+    step_length = VELOCITY * scene.dt
     moving_box_disp = moving_box.get_pos() - moving_box_pos_0
-    assert_allclose(moving_box_disp, (30 * scene.dt, 0.0, 0.0), tol=tol)
     follower_offset = mpm_follower.get_particles_pos() - follower_pos_0 - moving_box_disp[:, None]
-    assert_allclose(follower_offset[..., :2], 0.0, tol=tol)
+    if use_implicit_solver:
+        assert_allclose(moving_box_disp, (N_STEPS * step_length, 0.0, 0.0), atol=1e-3)
+        assert_allclose(follower_offset[..., :2], 0.0, atol=1e-3)
+    else:
+        assert_allclose(moving_box_disp, (N_STEPS * step_length, 0.0, 0.0), tol=tol)
+        assert_allclose(follower_offset[..., :2], 0.0, tol=tol)
 
     # The held particles zero the cells they touch once every particle scattered into them, whatever the order of the
     # particles, so the sides of the block sag alike
@@ -166,18 +179,20 @@ def test_particle_constraints(show_viewer, tol):
     assert_allclose(
         held_block_pos[:, held_block_offset_x > 0.0, 2].mean(dim=-1),
         held_block_pos[:, held_block_offset_x < 0.0, 2].mean(dim=-1),
-        tol=tol,
+        atol=1e-4 if use_implicit_solver else tol,
     )
 
     # Restoring the checkpoint brings back unconstrained particles, which fall freely
     scene.sim.__setstate__(checkpoint_unconstrained)
-    for _ in range(N_STEPS):
+    for _ in range(N_STEPS_FALL):
         scene.step()
-    assert_allclose(mpm_follower.get_particles_vel()[..., 2], -GRAVITY * N_STEPS * scene.dt, tol=1e-3)
+    fall_vel = GRAVITY * N_STEPS_FALL * scene.dt
+    assert_allclose(mpm_follower.get_particles_vel()[..., 2], -fall_vel, atol=1e-3)
 
 
 @pytest.mark.required
-def test_elasto_plastic_uniaxial_yield_stress(show_viewer):
+@pytest.mark.parametrize("use_implicit_solver", [False, True])
+def test_elasto_plastic_uniaxial_yield_stress(use_implicit_solver, show_viewer):
     YIELD_STRESS = 1e4
     RHO = 1000.0
     LENGTH = 0.6
@@ -186,12 +201,18 @@ def test_elasto_plastic_uniaxial_yield_stress(show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-3,
-            substeps=10,
+            # Operator splitting evaluates trial stress before the G2P return map, so a smaller substep bounds the
+            # elastic overshoot within the same 5% window as the cross-section area change.
+            substeps=20 if use_implicit_solver else 10,
             gravity=(0.0, 0.0, 0.0),
         ),
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.45, -0.15, -0.15),
             upper_bound=(0.45, 0.15, 0.15),
+            use_implicit_solver=use_implicit_solver,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -1.0, 0.4),
@@ -413,64 +434,120 @@ def test_material_dispatch(variant, show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("use_implicit_solver", [False, True])
 @pytest.mark.parametrize("precision", ["32"])
-def test_nan_halt(show_viewer):
+def test_nan_halt(use_implicit_solver, show_viewer):
+    IMPACT_VELOCITY = 5.0
+    N_STEPS_IMPLICIT = 50
+
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, 0.0),
             upper_bound=(0.5, 0.5, 1.0),
+            use_implicit_solver=use_implicit_solver,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.6, 0.6, 0.5),
             camera_lookat=(0.0, 0.0, 0.2),
+            camera_fov=35,
         ),
         show_viewer=show_viewer,
     )
     block = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.3),
+            size=(0.1, 0.1, 0.1),
         ),
         material=gs.materials.MPM.Elastic(
             E=1e9,
+            sampler="regular",
         ),
     )
+    box = (
+        scene.add_entity(
+            gs.morphs.Box(
+                pos=(0.3, 0.0, 0.9),
+                size=(0.05, 0.05, 0.05),
+            ),
+        )
+        if use_implicit_solver
+        else None
+    )
     scene.build(n_envs=2)
+    n_steps_raise = 1 if gs.backend == gs.cpu else 2
 
-    # The explicit integration of a stiff block diverges, the block of the second env first since it hits the floor
-    # faster. The diverging env is flagged and frozen before its state stops being finite, while the other proceeds.
-    block.set_velocity(((0.0, 0.0, 0.0), (0.0, 0.0, -5.0)))
-    for _ in range(10):
+    if use_implicit_solver:
+        pos_0 = block.get_particles_pos()
+        span_0 = pos_0.amax(dim=-2) - pos_0.amin(dim=-2)
+        particle_size = block.particle_size
+
+        # A block as stiff as hard plastic falls onto the floor of the domain, thrown at it in the second env. Under
+        # the implicit solver it comes to rest on the floor undeformed without flagging any env.
+        block.set_velocity(((0.0, 0.0, 0.0), (0.0, 0.0, -IMPACT_VELOCITY)))
+        for _ in range(N_STEPS_IMPLICIT):
+            scene.step()
+        assert not scene.get_error_envs_mask().any()
+        pos = block.get_particles_pos()
+        assert_allclose(block.get_particles_vel(), 0.0, atol=1e-2)
+        assert_allclose(pos[..., 2].amin(dim=-1), scene.mpm_solver.boundary_lower[2], atol=0.5 * particle_size)
+        assert_allclose(pos.amax(dim=-2) - pos.amin(dim=-2), span_0, atol=0.1 * particle_size)
+
+        # A non-finite velocity fails the Newton solve of its env, flagging and freezing both its particles and the
+        # rigid box joining the solve while the other env proceeds.
+        block.set_velocity(((0.0, 0.0, 1.0), (0.0, 0.0, float("nan"))))
+        pos_free_0 = block.get_particles_pos(envs_idx=[0])
+        pos_failed_0 = block.get_particles_pos(envs_idx=[1])
+        box_pos_free_0 = box.get_pos(envs_idx=[0])
+        box_qpos_failed_0 = box.get_qpos(envs_idx=[1])
+        box_dofs_vel_failed_0 = box.get_dofs_velocity(envs_idx=[1])
         scene.step()
-        assert block.get_particles_pos().isfinite().all()
-        if scene.get_error_envs_mask().any():
-            break
-    assert_equal(scene.get_error_envs_mask(), (False, True))
+        assert_equal(scene.get_error_envs_mask(), (False, True))
+        assert (block.get_particles_pos(envs_idx=[0])[..., 2] > pos_free_0[..., 2]).all()
+        assert_equal(block.get_particles_pos(envs_idx=[1]), pos_failed_0)
+        assert (box.get_pos(envs_idx=[0])[..., 2] < box_pos_free_0[..., 2]).all()
+        assert_equal(box.get_qpos(envs_idx=[1]), box_qpos_failed_0)
+        assert_equal(box.get_dofs_velocity(envs_idx=[1]), box_dofs_vel_failed_0)
+        error_pattern = r"(?s)Newton solve of the implicit MPM solver.* Failing environments: \[1\]\.$"
+    else:
+        # The explicit integration of a stiff block diverges, the block of the second env first since it hits the floor
+        # faster. The diverging env is flagged and frozen before its state stops being finite, while the other proceeds.
+        block.set_velocity(((0.0, 0.0, 0.0), (0.0, 0.0, -IMPACT_VELOCITY)))
+        for _ in range(10):
+            scene.step()
+            assert block.get_particles_pos().isfinite().all()
+            if scene.get_error_envs_mask().any():
+                break
+        assert_equal(scene.get_error_envs_mask(), (False, True))
+        error_pattern = r"(?s)Invalid MPM particle velocities.* Failing environments: \[1\]\.$"
 
     # The error raises at the beginning of the next step on CPU, and at worst of the one after it on GPU, even when
     # another healthy env is reset before every step (non-blocking CUDA check included).
-    n_steps_raise = 1 if gs.backend == gs.cpu else 2
-    with pytest.raises(
-        gs.GenesisException, match=r"(?s)Invalid MPM particle velocities.* Failing environments: \[1\]\.$"
-    ):
+    with pytest.raises(gs.GenesisException, match=error_pattern):
         for _ in range(n_steps_raise):
             scene.reset(envs_idx=[0])
             scene.step()
 
-    # Resetting the failing env clears the error, so the simulation proceeds without stale false positives
+    # Resetting the failing env clears the error, so both particles and rigid bodies resume moving
     scene.reset(envs_idx=[1])
+    box_pos_reset = box.get_pos(envs_idx=[1]).clone() if box is not None else None
     for _ in range(n_steps_raise):
         scene.step()
     assert block.get_particles_pos().isfinite().all()
     assert not scene.get_error_envs_mask().any()
+    if box is not None:
+        assert (box.get_pos(envs_idx=[1])[..., 2] < box_pos_reset[..., 2]).all()
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.gpu])
-def test_batched_determinism(show_viewer):
+@pytest.mark.parametrize("use_implicit_solver", [False, True])
+def test_batched_determinism(use_implicit_solver, show_viewer):
     GRAVITY = 9.81
     DT = 2e-3
-    SUBSTEPS = 10
+    SUBSTEPS = 1 if use_implicit_solver else 10
     N_STEPS = 5
 
     scene = gs.Scene(
@@ -482,6 +559,7 @@ def test_batched_determinism(show_viewer):
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, 0.0),
             upper_bound=(0.5, 0.5, 1.0),
+            use_implicit_solver=use_implicit_solver,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.5, -1.5, 1.0),
@@ -513,3 +591,191 @@ def test_batched_determinism(show_viewer):
     expected_dz = -0.5 * GRAVITY * (N_STEPS * DT) ** 2 * (n_substeps + 1) / n_substeps
     assert_allclose(pos[..., 2].mean(dim=-1) - init_z, expected_dz, rtol=1e-3)
     assert_allclose(vel[..., 2].mean(dim=-1), -GRAVITY * N_STEPS * DT, rtol=1e-3)
+
+
+@pytest.mark.required
+def test_implicit_materials(show_viewer):
+    BOX_SIZE = 0.1
+    DROP_HEIGHT = 0.18
+    N_STEPS = 40
+
+    scene = gs.Scene(
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.9, -0.5, -0.05),
+            upper_bound=(0.9, 0.5, 0.5),
+            use_implicit_solver=True,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.6, 0.7),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    corotated = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.6, -0.2, DROP_HEIGHT),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=5e5,
+            sampler="regular",
+        ),
+    )
+    neohookean = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.2, -0.2, DROP_HEIGHT),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=5e5,
+            sampler="regular",
+            model="neohooken",
+        ),
+    )
+    elasto_plastic = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.2, -0.2, DROP_HEIGHT),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.ElastoPlastic(
+            E=5e4,
+            sampler="regular",
+            use_von_mises=False,
+        ),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.6, -0.2, DROP_HEIGHT),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Liquid(
+            sampler="regular",
+        ),
+    )
+    viscous_liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.6, 0.2, DROP_HEIGHT),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Liquid(
+            sampler="regular",
+            viscous=True,
+        ),
+    )
+    sand = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.2, 0.2, DROP_HEIGHT),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Sand(
+            E=5e4,
+            sampler="regular",
+            friction_angle=20.0,
+        ),
+    )
+    snow = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.2, 0.2, DROP_HEIGHT),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Snow(
+            E=5e4,
+            sampler="regular",
+        ),
+    )
+    scene.build(n_envs=2)
+
+    entities = (corotated, neohookean, elasto_plastic, liquid, viscous_liquid, sand, snow)
+    spans_0 = {e: e.get_particles_pos().amax(dim=-2) - e.get_particles_pos().amin(dim=-2) for e in entities}
+    for _ in range(N_STEPS):
+        scene.step()
+
+    assert not scene.get_error_envs_mask().any()
+    for entity in entities:
+        pos = entity.get_particles_pos()
+        assert pos.isfinite().all()
+        assert (pos[..., 2] > -entity.particle_size).all()
+        assert (pos[..., 2].mean(dim=-1) < DROP_HEIGHT - 0.05).all()
+
+    # Elastic models recover their shape on impact, elasto-plastic yields permanently, liquid spreads widest while
+    # viscosity resists spreading, and sand and snow flatten under gravity
+    for entity in (corotated, neohookean):
+        pos = entity.get_particles_pos()
+        span = pos.amax(dim=-2) - pos.amin(dim=-2)
+        assert_allclose(span, spans_0[entity], atol=1e-3)
+    ep_pos = elasto_plastic.get_particles_pos()
+    assert (ep_pos[..., 2].amax(dim=-1) - ep_pos[..., 2].amin(dim=-1) < 0.9 * spans_0[elasto_plastic][..., 2]).all()
+    liquid_pos = liquid.get_particles_pos()
+    liquid_xy = liquid_pos[..., :2].amax(dim=-2) - liquid_pos[..., :2].amin(dim=-2)
+    assert (liquid_xy > 1.5 * BOX_SIZE).all()
+    assert (liquid_pos[..., 2].amax(dim=-1) < 0.7 * BOX_SIZE).all()
+    viscous_pos = viscous_liquid.get_particles_pos()
+    viscous_xy = viscous_pos[..., :2].amax(dim=-2) - viscous_pos[..., :2].amin(dim=-2)
+    assert (viscous_xy < liquid_xy).all()
+    sand_pos = sand.get_particles_pos()
+    sand_xy = sand_pos[..., :2].amax(dim=-2) - sand_pos[..., :2].amin(dim=-2)
+    sand_z = sand_pos[..., 2].amax(dim=-1) - sand_pos[..., 2].amin(dim=-1)
+    assert (sand_xy > 1.05 * spans_0[sand][..., :2]).all()
+    assert (sand_z < 0.95 * spans_0[sand][..., 2]).all()
+    snow_pos = snow.get_particles_pos()
+    assert (snow_pos[..., 2].amax(dim=-1) - snow_pos[..., 2].amin(dim=-1) < 0.95 * spans_0[snow][..., 2]).all()
+
+
+@pytest.mark.required
+def test_implicit_emitted_particles(show_viewer):
+    NOZZLE_HEIGHT = 0.5
+    DROPLET_SIZE = 0.1
+    N_DROPLETS = 5
+    N_STEPS = 50
+
+    scene = gs.Scene(
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.5, -0.5, -0.1),
+            upper_bound=(0.5, 0.5, 1.0),
+            use_implicit_solver=True,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.7, -0.7, 0.55),
+            camera_lookat=(0.0, 0.0, 0.2),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    emitter = scene.add_emitter(
+        material=gs.materials.MPM.Liquid(),
+        max_particles=5000,
+    )
+    scene.build(n_envs=2)
+
+    # Stepping before any particle is emitted exercises the empty-grid path cleanly
+    scene.step()
+    assert not scene.get_error_envs_mask().any()
+
+    # Droplets shot down at the plane join the simulation as they are emitted
+    for _ in range(N_DROPLETS):
+        emitter.emit(droplet_shape="circle", droplet_size=DROPLET_SIZE, pos=(0.0, 0.0, NOZZLE_HEIGHT), speed=2.0)
+        scene.step()
+    is_emitted = emitter.entity.get_particles_active() != 0
+    assert is_emitted.any(dim=-1).all()
+    assert_equal(is_emitted[0], is_emitted[1])
+    for _ in range(N_STEPS):
+        scene.step()
+
+    # They land on the plane and spread over it in every environment independently
+    assert not scene.get_error_envs_mask().any()
+    pos = emitter.entity.get_particles_pos()[:, is_emitted[0]]
+    assert pos.isfinite().all()
+    assert (pos[..., 2] > -emitter.entity.particle_size).all()
+    assert (pos[..., 2] < 0.2 * NOZZLE_HEIGHT).all()
+    assert ((pos[..., :2].amax(dim=-2) - pos[..., :2].amin(dim=-2)) > 2.0 * DROPLET_SIZE).all()

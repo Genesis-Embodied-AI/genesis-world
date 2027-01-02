@@ -10,8 +10,6 @@ import numpy as np
 import igl
 
 import quadrants as qd
-from quadrants.algorithms import sort as radix_sort
-from quadrants.algorithms import sort_scratch_slots
 
 import genesis as gs
 import genesis.utils.element as eu
@@ -312,12 +310,11 @@ FEM_ENTITIES = Size("fem_entities")
 VERTEX_UNITS = Size("vertex_units")
 VERTEX_DOF_UNITS = Size("vertex_dof_units")
 ELEMENT_UNITS = Size("element_units")
-# The constraint handlers, the slots of their constraints over all environments, the units of the sorted constraints of
-# every environment, and the scratch of the device radix sort of their keys.
+# The constraint handlers, the slots of their constraints over all environments, and the units of the sorted
+# constraints of every environment.
 CONSTRAINT_HANDLERS = Size("constraint_handlers")
 CONSTRAINT_SLOTS_BATCH = Size("constraint_slots_batch")
 CONSTRAINT_UNITS_BATCH = Size("constraint_units_batch")
-CONSTRAINT_SORT_SLOTS = Size("constraint_sort_slots")
 # The entries of the lists of the contacts of the FEM vertices and of the rigid links, and the wrench shares of a link
 FEM_INCIDENCE_BATCH = Size("fem_incidence_batch")
 LINK_INCIDENCE_BATCH = Size("link_incidence_batch")
@@ -336,8 +333,6 @@ FEM_PRESSURE = "fem_pressure"
 RIGID_VOLUME = "rigid_volume"
 TET_CONTACT = "tet_contact"
 LINK_CONSTRAINTS = "link_constraints"
-HOST_SORT = "host_sort"
-DEVICE_SORT = "device_sort"
 LAGGED_FRICTION = "lagged_friction"
 SCRATCH_CHAIN_STORAGE = "scratch_chain_storage"
 
@@ -461,10 +456,8 @@ class SAPConstraintOrder(Data, kind=DataKind.SCRATCH):
     key_scratch: qd.Tensor = field(qd.u64, shape=(CONSTRAINT_SLOTS_BATCH,))
     sort_idx: qd.Tensor = field(int, shape=(CONSTRAINT_SLOTS_BATCH,))
     sort_idx_scratch: qd.Tensor = field(int, shape=(CONSTRAINT_SLOTS_BATCH,))
-    # Scratch of the device radix sort, then of the host one
-    sort_scratch: qd.Tensor = field(qd.u32, shape=(CONSTRAINT_SORT_SLOTS,), labels=DEVICE_SORT)
-    sort_histogram: qd.Tensor = field(int, shape=(256, ENVS), labels=HOST_SORT)
-    envs_next_idx: qd.Tensor = field(int, shape=(ENVS,), labels=HOST_SORT)
+    # Scratch of the radix sort
+    sorter: su.RadixSortScratch
     n_constraints_batch: qd.Tensor = field(int, shape=())
     # Start of the sorted constraints of each environment
     envs_constraint_start: qd.Tensor = field(int, shape=(ENVS + 1,))
@@ -1509,20 +1502,15 @@ class SAPCoupler(Coupler[SAPCouplerOptions]):
         handler_bits = max(1, len(self.handlers.constraints) - 1).bit_length()
         env_bits = max(1, self.n_envs_ - 1).bit_length()
         assert env_bits + handler_bits + key_bits <= 64
-        # Outside performance mode, the device radix sort orders the widest keys, with a scan depth reaching any count
-        # of them a device holds, so that its kernels serve every scene.
-        constraints_sort_end_bit = 16 * math.ceil((env_bits + handler_bits + key_bits) / 16)
-        constraints_sort_log256 = max(1, math.ceil(math.log(max(n_slots_batch, 2), 256)))
+        constraints_sort_end_bit, constraints_sort_log256 = su.radix_sort_params(
+            env_bits + handler_bits + key_bits, n_slots_batch
+        )
         # A patch key is the environment, then the handler, then the two bodies of its pairs: the kinematic trees of the
         # rigid solver, then the FEM entities, then the floor (see kernel_sum_contact_patches)
         n_rigid_trees = self.rigid_solver.n_trees_ if self.rigid_solver.is_active else 0
         patches_body_bits = (n_rigid_trees + len(self.fem_solver.entities)).bit_length()
         assert env_bits + handler_bits + 2 * patches_body_bits <= 64
-        patches_sort_end_bit = 16 * math.ceil((env_bits + handler_bits + 2 * patches_body_bits) / 16)
-        if gs.use_ndarray:
-            constraints_sort_end_bit = patches_sort_end_bit = 64
-            constraints_sort_log256 = max(constraints_sort_log256, 4)
-        is_device_sort = gs.backend != gs.cpu
+        patches_sort_end_bit, _ = su.radix_sort_params(env_bits + handler_bits + 2 * patches_body_bits, n_slots_batch)
         # The units of the sorted constraints of each environment
         max_units_batch = (
             self.n_envs_ * math.ceil(n_slots_batch // self.n_envs_ / UNIT_SIZE) if n_slots_batch >= self.n_envs_ else 1
@@ -1623,13 +1611,13 @@ class SAPCoupler(Coupler[SAPCouplerOptions]):
             constraint_handlers=len(self.handlers.constraints),
             constraint_slots_batch=n_slots_batch,
             constraint_units_batch=max_units_batch,
-            constraint_sort_slots=sort_scratch_slots(n_slots_batch, constraints_sort_log256) if is_device_sort else 0,
             fem_incidence_batch=self.n_envs_ * max_fem_incidence,
             link_incidence_batch=self.n_envs_ * max_link_incidence,
             link_wrench_shares=n_links * n_link_wrench_shares,
             sap_contacts=sum([handler.max_contact_pairs_batch // self.n_envs_ for handler in self.handlers.contacts]),
             chain_slots=qd.cfg.cpu_max_num_threads * 2 * n_chain_dofs_max,
         )
+        sizes[SAPData.sap_state.constraint_order.sorter] = su.radix_sort_sizes(n_slots_batch, constraints_sort_log256)
         precision = np.finfo(gs.np_float).eps
         self.sap_data = SAPData(
             sizes=sizes,
@@ -1695,8 +1683,7 @@ class SAPCoupler(Coupler[SAPCouplerOptions]):
                 rigid_volume=not self._has_rigid_rigid_contact,
                 tet_contact=not has_tet_contact,
                 link_constraints=not has_link_constraints,
-                host_sort=is_device_sort,
-                device_sort=not is_device_sort,
+                **su.radix_sort_unused(),
                 lagged_friction=not self._enable_lagged_friction,
                 scratch_chain_storage=chain_storage != CHAIN_STORAGE.SCRATCH,
             ),
@@ -2170,38 +2157,6 @@ def kernel_update_contact(
         )
 
 
-@qd.func
-def func_sort_keys_per_env(
-    i_b: int, key: qd.Tensor, sort_idx: qd.Tensor, constraint_order: SAPConstraintOrder, n_passes: int
-):
-    """Sort the keys of the constraints of an environment with the slots they carry.
-
-    The radix sort is stable and orders 8 bits per pass over the n_passes lowest bytes of the keys.
-    """
-    i_key_start = constraint_order.envs_constraint_start[i_b]
-    i_key_end = constraint_order.envs_constraint_start[i_b + 1]
-    for i_pass in range(n_passes):
-        for i_digit in range(256):
-            constraint_order.sort_histogram[i_digit, i_b] = 0
-        for i_key in range(i_key_start, i_key_end):
-            i_digit = qd.cast((key[i_key] >> qd.u64(8 * i_pass)) & qd.u64(255), gs.qd_int)
-            constraint_order.sort_histogram[i_digit, i_b] = constraint_order.sort_histogram[i_digit, i_b] + 1
-        i_key_digit_start = i_key_start
-        for i_digit in range(256):
-            n_keys_digit = constraint_order.sort_histogram[i_digit, i_b]
-            constraint_order.sort_histogram[i_digit, i_b] = i_key_digit_start
-            i_key_digit_start = i_key_digit_start + n_keys_digit
-        for i_key in range(i_key_start, i_key_end):
-            i_digit = qd.cast((key[i_key] >> qd.u64(8 * i_pass)) & qd.u64(255), gs.qd_int)
-            i_key_next = constraint_order.sort_histogram[i_digit, i_b]
-            constraint_order.key_scratch[i_key_next] = key[i_key]
-            constraint_order.sort_idx_scratch[i_key_next] = sort_idx[i_key]
-            constraint_order.sort_histogram[i_digit, i_b] = i_key_next + 1
-        for i_key in range(i_key_start, i_key_end):
-            key[i_key] = constraint_order.key_scratch[i_key]
-            sort_idx[i_key] = constraint_order.sort_idx_scratch[i_key]
-
-
 @qd.kernel(fastcache=True)
 def kernel_order_constraints(
     sap_state: SAPState,
@@ -2291,8 +2246,6 @@ def kernel_order_constraints(
                 sap_state.constraint_order.units_start[i_u_next] = i_key_start + i_u_ * UNIT_DIM
                 i_u_next = i_u_next + 1
             i_key_start = i_key_start + n_constraints
-            if qd.static(gs.backend == gs.cpu):
-                sap_state.constraint_order.envs_next_idx[i_b] = sap_state.constraint_order.envs_constraint_start[i_b]
         sap_state.constraint_order.envs_constraint_start[n_envs] = i_key_start
         sap_state.constraint_order.envs_unit_start[n_envs] = i_u_next
         sap_state.constraint_order.n_units_batch[None] = i_u_next
@@ -2305,8 +2258,7 @@ def kernel_order_constraints(
                 if i_target < incidence.starts.shape[0]:
                     incidence.starts[i_target, i_b] = 0
 
-    # The key of every constraint, laid out by environment on CPU, then sorted. The device radix sort runs on GPU alone,
-    # while on CPU each environment sorts its own constraints by a radix sort of 8 bits per pass.
+    # The key of every constraint, then sorted across all environments by radix sort.
     sap_state.constraint_order.n_constraints_batch[None] = sap_state.constraint_order.handlers_constraint_start[
         N_HANDLERS
     ]
@@ -2318,42 +2270,28 @@ def kernel_order_constraints(
             ):
                 i_con_ = i_con_dense - sap_state.constraint_order.handlers_constraint_start[i_h]
                 i_b = handler.func_constraint_env(i_con_)
-                i_key = i_con_dense
-                if qd.static(gs.backend == gs.cpu):
-                    i_key = qd.atomic_add(sap_state.constraint_order.envs_next_idx[i_b], 1)
-                sap_state.constraint_order.key[i_key] = (
+                sap_state.constraint_order.key[i_con_dense] = (
                     (qd.u64(i_b) << env_shift) | (qd.u64(i_h) << handler_shift) | handler.func_constraint_key(i_con_)
                 )
-                sap_state.constraint_order.sort_idx[i_key] = sap_info.handlers_slot_start[i_h] + i_con_
+                sap_state.constraint_order.sort_idx[i_con_dense] = sap_info.handlers_slot_start[i_h] + i_con_
                 for incidence in qd.static(INCIDENCES):
                     for i_entry_ in range(incidence.max_entries_per_contact):
                         i_target = func_contact_target(i_con_, i_entry_, fem_info, handler, is_fem=incidence.is_fem)
                         if i_target >= 0:
                             qd.atomic_add(incidence.starts[i_target + 1, i_b], 1)
-    if qd.static(gs.backend == gs.cpu):
-        for i_b in range(n_envs):
-            func_sort_keys_per_env(
-                i_b,
-                sap_state.constraint_order.key,
-                sap_state.constraint_order.sort_idx,
-                sap_state.constraint_order,
-                n_passes=(sap_info.constraints_env_shift[None] + 7) // 8,
-            )
-    else:
-        # FIXME: quadrants#1098 - the device-resident count launches every phase of the sort with a saturating grid,
-        # whatever the number of constraints, which costs a few microseconds per phase at a single environment.
-        radix_sort(
-            sap_state.constraint_order.key,
-            sap_state.constraint_order.key_scratch,
-            sap_state.constraint_order.sort_idx,
-            sap_state.constraint_order.sort_idx_scratch,
-            sap_state.constraint_order.sort_scratch,
-            sap_state.constraint_order.n_constraints_batch,
-            key_dtype=qd.u64,
-            has_values=True,
-            end_bit=qd.static(sap_config.constraints_sort_end_bit),
-            log256_max_n=qd.static(sap_config.constraints_sort_log256),
-        )
+    # FIXME: quadrants#1098 - the device-resident count launches every phase of the sort with a saturating grid,
+    # whatever the number of constraints, which costs a few microseconds per phase at a single environment.
+    su.func_radix_sort(
+        sap_state.constraint_order.key,
+        sap_state.constraint_order.key_scratch,
+        sap_state.constraint_order.sort_idx,
+        sap_state.constraint_order.sort_idx_scratch,
+        sap_state.constraint_order.n_constraints_batch,
+        sap_state.constraint_order.sorter,
+        has_values=True,
+        end_bit=sap_config.constraints_sort_end_bit,
+        log256_max_n=sap_config.constraints_sort_log256,
+    )
 
     # The counts of each environment summed into the start of the list of each target, which the slot of the next target
     # holds, the first slot holding the start of the lists of the environment.
@@ -2493,28 +2431,17 @@ def kernel_sum_contact_patches(
                     patch_key = patch_key | (qd.u64(i_body_a) << body_shift) | qd.u64(i_body_b)
         sap_state.constraint_order.patch_key[i_key] = patch_key
         sap_state.constraint_order.patch_sort_idx[i_key] = i_key
-    if qd.static(gs.backend == gs.cpu):
-        for i_b in range(n_envs):
-            func_sort_keys_per_env(
-                i_b,
-                sap_state.constraint_order.patch_key,
-                sap_state.constraint_order.patch_sort_idx,
-                sap_state.constraint_order,
-                n_passes=(sap_info.patches_env_shift[None] + 7) // 8,
-            )
-    else:
-        radix_sort(
-            sap_state.constraint_order.patch_key,
-            sap_state.constraint_order.key_scratch,
-            sap_state.constraint_order.patch_sort_idx,
-            sap_state.constraint_order.sort_idx_scratch,
-            sap_state.constraint_order.sort_scratch,
-            sap_state.constraint_order.n_constraints_batch,
-            key_dtype=qd.u64,
-            has_values=True,
-            end_bit=qd.static(sap_config.patches_sort_end_bit),
-            log256_max_n=qd.static(sap_config.constraints_sort_log256),
-        )
+    su.func_radix_sort(
+        sap_state.constraint_order.patch_key,
+        sap_state.constraint_order.key_scratch,
+        sap_state.constraint_order.patch_sort_idx,
+        sap_state.constraint_order.sort_idx_scratch,
+        sap_state.constraint_order.n_constraints_batch,
+        sap_state.constraint_order.sorter,
+        has_values=True,
+        end_bit=sap_config.patches_sort_end_bit,
+        log256_max_n=sap_config.constraints_sort_log256,
+    )
 
     # The first constraint of each patch sums the stiffness of its pairs in their order, then gives it to each of them.
     # The first pass sums, the second one writes.
@@ -6213,15 +6140,9 @@ class RigidContactHandler(BaseContactHandler):
         position of the contact relative to it, so that the Hessian is T G T^T, G the Hessian of the pair. The sign of
         the side cancels out.
         """
-        G = self.func_contact_hessian(i_con)
-        pos_skew = gu.qd_vec_to_skew(self.contact_pairs.contact_pos[i_con] - pos_ref)
-        pos_skew_G = pos_skew @ G
-        hessian = qd.Matrix.zero(gs.qd_float, 6, 6)
-        hessian[:3, :3] = G
-        hessian[:3, 3:] = pos_skew_G.transpose()
-        hessian[3:, :3] = pos_skew_G
-        hessian[3:, 3:] = pos_skew_G @ pos_skew.transpose()
-        return hessian
+        return gu.qd_spatial_point_stiffness(
+            self.func_contact_hessian(i_con), self.contact_pairs.contact_pos[i_con] - pos_ref
+        )
 
     @qd.func
     def func_compute_delassus(
