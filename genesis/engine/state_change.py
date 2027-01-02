@@ -482,7 +482,7 @@ class _Invalidation:
         if (
             was_stale
             and envs_idx is not None
-            and _refresh_depth == 0
+            and not _IS_REFRESHING.get()
             and not any(envs_idx is envs_all for envs_all in log._envs_idx_all)
         ):
             masks = self.get_stale_masks(log)
@@ -881,7 +881,7 @@ class ChangeLog:
             # the arrays it reads to their valid value first (see '_ARRAY_READERS').
             def read(envs_idx: IndexType | None = None) -> bool:
                 log = log_ref()
-                if log is not None and (not launch_tracker.is_suspended or _refresh_depth > 0):
+                if log is not None and (not launch_tracker.is_suspended or _IS_REFRESHING.get()):
                     log._refresh_state(log._state_refreshes[state_refresh_idx])
                 return True
 
@@ -1269,7 +1269,6 @@ class ChangeLog:
             self._refresh(self._entries_meta[tracked[1]].derived_refresh)
 
     def _refresh(self, derived_refresh: _DerivedRefresh) -> None:
-        global _refresh_depth
         # Scratch arrays count only where a scope makes them derived. Merge the writes before resolving the
         # environment mask so that shared inputs of several outputs are processed just once.
         productions = {
@@ -1292,14 +1291,14 @@ class ChangeLog:
         if stale_envs_mask is not None and gs.backend == gs.metal:
             torch.mps.synchronize()
         # The productions the refresh makes leave no environment pending, since it refreshes every one of them it must
-        _refresh_depth += 1
+        token = _IS_REFRESHING.set(True)
         try:
             if self._run_refresh is None:
                 derived_refresh.refresh(stale_envs_mask)
             else:
                 self._run_refresh(derived_refresh.refresh, stale_envs_mask)
         finally:
-            _refresh_depth -= 1
+            _IS_REFRESHING.reset(token)
 
     def _produce(
         self,
@@ -1309,7 +1308,7 @@ class ChangeLog:
     ) -> None:
         """Record the dependencies of a write to derived arrays, keeping skipped environments pending."""
         # A refresh covers every stale environment. A full write also replaces every previous computation.
-        if envs_idx is None or _refresh_depth > 0 or any(envs_idx is envs_all for envs_all in self._envs_idx_all):
+        if envs_idx is None or _IS_REFRESHING.get() or any(envs_idx is envs_all for envs_all in self._envs_idx_all):
             production = _Production(sources)
             for log, entries in logs_entries.items():
                 for entry in entries:
@@ -1478,7 +1477,7 @@ class ChangeLog:
             a tracker reads the change: the caller must never write them in place afterward, which corrupts the
             record. Defaults to None.
         """
-        if _noop_depth > 0:
+        if not _IS_RECORDING_ADDS.get():
             return
         changes, entries = self._resolve_items(items)
         if not entries:
@@ -1513,16 +1512,17 @@ class ChangeLog:
     def _record_write(
         self, write: "_LogWrite", envs_idx: IndexType | None, extra_changes: list[int] | None = None
     ) -> None:
+        is_refreshing = _IS_REFRESHING.get()
         # A write can change dependencies and update their dependents together. Check staleness before advancing
         # any version, then mark the written environments fresh against the new versions.
-        if write.entries_dependent and envs_idx is not None and _refresh_depth == 0:
+        if write.entries_dependent and envs_idx is not None and not is_refreshing:
             stale_entries = {
                 entry for entry in write.entries_dependent if self._entries_meta[entry].invalidation.is_stale(self)
             }
         else:
             stale_entries = ()
         # Maintenance writes normalize state without invalidating the arrays derived from it.
-        if _refresh_depth > 0:
+        if is_refreshing:
             entries, changes, is_model = write.entries_computed, (), False
         else:
             entries, changes, is_model = write.entries, write.changes, write.is_model
@@ -1530,7 +1530,7 @@ class ChangeLog:
             changes = (*changes, *extra_changes)
         if entries or changes:
             envs_idx = self._record(*changes, *entries, envs_idx=envs_idx, is_model=is_model)
-        if write.entries_sources and _refresh_depth == 0:
+        if write.entries_sources and not is_refreshing:
             writes = self._source_writes.get(write.entries_sources)
             if writes is None:
                 writes = self._source_writes[write.entries_sources] = []
@@ -1572,7 +1572,7 @@ class ChangeLog:
         for change in changes:
             self._versions[change] = clock
         items = None
-        if self._write_mask is not None and _refresh_depth == 0:
+        if self._write_mask is not None and not _IS_REFRESHING.get():
             if self._subscribers:
                 self._mutation_changes.update([change for change in changes if change < _N_CHANGES])
             # A kernel can receive a new tensor for the same environments. Keep the caller's tensor so the
@@ -1883,28 +1883,27 @@ def recorded_state_refreshes(
         _RECORDED_STATE_REFRESHES.reset(token)
 
 
-# The depth of the refreshes running, whose writes maintain the existing state (see 'ChangeLog._record_write').
-_refresh_depth = 0
+# Whether a refresh is running, whose writes maintain the existing state (see 'ChangeLog._record_write')
+_IS_REFRESHING: ContextVar[bool] = ContextVar("is_refreshing", default=False)
 
 
 @contextmanager
 def _refreshing_state() -> Iterator[None]:
     """Track maintenance writes while a refresh of the state reads the stored state."""
-    global _refresh_depth
-    _refresh_depth += 1
+    token = _IS_REFRESHING.set(True)
     try:
         with no_read_guard():
             yield
     finally:
-        _refresh_depth -= 1
+        _IS_REFRESHING.reset(token)
 
 
-# The depth of the guarded methods running, whose launches are skipped once they read an array neither fresh nor
+# Whether a guarded method is running, whose launches are skipped once they read an array neither fresh nor
 # refreshable (see 'guard_reads')
-_guard_depth = 0
+_IS_GUARDING_READS: ContextVar[bool] = ContextVar("is_guarding_reads", default=False)
 
-# The depth of the empty-selection calls running, whose explicit 'ChangeLog.add' writes are skipped (see 'mutates').
-_noop_depth = 0
+# Whether explicit 'ChangeLog.add' calls record writes, lifted inside empty-selection setter calls (see 'mutates')
+_IS_RECORDING_ADDS: ContextVar[bool] = ContextVar("is_recording_adds", default=True)
 
 # The kinds the blocks running give to some computed arrays, innermost last, each with the entries it names by change
 # log, None naming every computed array (see 'scoped_kind').
@@ -2088,10 +2087,11 @@ class _LaunchTracker:
 
         # A launch within a block lifting the read guard reads the arrays as they stand (see 'no_read_guard')
         is_read_guarded = _IS_READ_GUARDED.get()
+        is_refreshing = _IS_REFRESHING.get()
         # A stale array of the state is refreshed before a launch reads it, as a derived array (see 'register_refresh').
         # An untracked block leaves it to its reader (see 'refresh_states'), save for the launches of a refresh, which
         # read their inputs at their valid value.
-        if is_read_guarded and (not self.is_suspended or _refresh_depth > 0):
+        if is_read_guarded and (not self.is_suspended or is_refreshing):
             for log_ref, state_refresh_idx in effect.state_refreshes:
                 log = log_ref()
                 if log is not None:
@@ -2106,19 +2106,19 @@ class _LaunchTracker:
         envs_idx = None if effect.i_envs is None else args[effect.i_envs]
         # A guarded method returns None in place of a launch reading what no refresh can compute in the environments it
         # runs over (see 'guard_reads')
-        if _guard_depth > 0 and _refresh_depth == 0 and is_read_guarded:
+        if _IS_GUARDING_READS.get() and not is_refreshing and is_read_guarded:
             for log_ref, entry in effect.reads_computed:
                 log = log_ref()
                 if log is not None and not _ARRAY_READERS[log._entries_meta[entry].arrays[0]](envs_idx):
                     raise _UnreadableArray
         # The launches of a refresh are tracked whatever the block running it
-        if self.is_suspended and _refresh_depth == 0:
+        if self.is_suspended and not is_refreshing:
             return
         for write in effect.writes:
             log = write.log()
             if log is not None:
                 # A refresh the call triggers writes no array the call itself does
-                log._n_recorded_launches += _refresh_depth == 0
+                log._n_recorded_launches += not is_refreshing
                 log._record_write(write, envs_idx)
         if effect.has_computed_writes:
             # The sources of the computed arrays read are sources of the arrays computed from them. An array read while
@@ -2138,7 +2138,7 @@ class _LaunchTracker:
                     # A launch leaves no result in a scratch array in the environments it runs over, whereas a refresh
                     # computes one (see 'scoped_kind').
                     entries_scratch = ()
-                    if _refresh_depth == 0:
+                    if not is_refreshing:
                         entries_scratch = tuple(
                             entry for entry in entries_computed if _effective_kind(log, entry) == DataKind.SCRATCH
                         )
@@ -2506,13 +2506,12 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             for name, i_arg in method_writes.selection_params:
                 selection = args[i_arg] if 0 <= i_arg < n_args else kwargs.get(name)
                 if selection is not None and not isinstance(selection, int) and _is_empty_selection(selection):
-                    global _noop_depth
-                    _noop_depth += 1
+                    token = _IS_RECORDING_ADDS.set(False)
                     try:
                         with untracked_launches():
                             return method(self, *args, **kwargs)
                     finally:
-                        _noop_depth -= 1
+                        _IS_RECORDING_ADDS.reset(token)
             if method_writes.is_model:
                 if solver.is_recording:
                     if has_tracked_tensor((*args, *kwargs.values())):
@@ -2555,13 +2554,12 @@ def guard_reads(method: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(method)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        global _guard_depth
-        _guard_depth += 1
+        token = _IS_GUARDING_READS.set(True)
         try:
             return method(*args, **kwargs)
         except _UnreadableArray:
             return None
         finally:
-            _guard_depth -= 1
+            _IS_GUARDING_READS.reset(token)
 
     return wrapper
