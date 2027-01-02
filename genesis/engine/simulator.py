@@ -2,7 +2,7 @@ import contextlib
 import os
 import weakref
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
@@ -60,8 +60,6 @@ if TYPE_CHECKING:
 
     from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 
-
-SolverT = TypeVar("SolverT", bound=Solver)
 
 # Built-in entity specs whose solvers are instantiated eagerly in stepping order unless replaced by a custom solver
 _STOCK_SPECS = (
@@ -881,25 +879,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def solvers(self):
         """The list of solvers in the simulator."""
         return self._solvers
-
-    def get_solver(self, solver_cls: type[SolverT]) -> SolverT | None:
-        """Return the solver of ``solver_cls`` managed by this simulator, or None if absent."""
-        for solver in self._solvers:
-            if type(solver) is solver_cls:
-                return solver
-        target_spec_cls = next(
-            (base.__dict__["entity_spec_cls"] for base in solver_cls.__mro__ if "entity_spec_cls" in base.__dict__),
-            None,
-        )
-        if target_spec_cls is not None:
-            for solver in self._solvers:
-                if isinstance(solver, solver_cls) and solver.entity_spec_cls is target_spec_cls:
-                    return solver
-            return None
-        for solver in self._solvers:
-            if isinstance(solver, solver_cls):
-                return solver
-        return None
 
     @property
     def rigid_solver(self) -> "RigidSolver":

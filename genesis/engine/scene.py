@@ -11,7 +11,7 @@ import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from functools import cached_property, partial
-from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, TypeVar, overload
+from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, overload
 
 import numpy as np
 import torch
@@ -96,12 +96,8 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.simulator import Simulator
-    from genesis.engine.solvers.base_solver import Solver
     from genesis.options.sensors.options import SensorOptions
     from genesis.recorders import Recorder
-
-
-SolverT = TypeVar("SolverT", bound="Solver")
 
 
 SCENE_FORMAT = ".gscene"
@@ -2376,10 +2372,6 @@ class Scene(BuildableMixin, RBC):
     def solvers(self):
         """All the solvers managed by the scene's simulator."""
         return self._sim.solvers
-
-    def get_solver(self, solver_cls: type[SolverT]) -> SolverT | None:
-        """Return the solver of ``solver_cls`` managed by this scene's simulator, or None if absent."""
-        return self._sim.get_solver(solver_cls)
 
     @property
     def entities(self) -> list["Entity"]:

@@ -7,7 +7,7 @@ import quadrants as qd
 import genesis as gs
 from genesis.engine.couplers import Coupler
 from genesis.engine.render_context import DynamicMesh, ScopedRenderContext, select_view_shapes
-from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, KinematicSolver, RigidSolver
+from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.engine.solvers.rigid.constraint.island import func_group_rows_by_island_per_env
 from genesis.engine.solvers.rigid.constraint.solver import (
@@ -557,10 +557,8 @@ def test_custom_solver(plugin_registries, tmp_path, show_viewer, tol):
             ),
         ],
     )
-    assert scene.get_solver(LightRigidSolver) is scene.rigid_solver
-    assert scene.get_solver(KinematicSolver) is scene.kinematic_solver
-    assert isinstance(scene.get_solver(CustomFEMSolver), CustomFEMSolver)
-    assert scene.get_solver(CustomFEMSolver) is not scene.fem_solver
+    custom_fem_solver = next((s for s in scene.solvers if isinstance(s, CustomFEMSolver)), None)
+    assert custom_fem_solver is not None and custom_fem_solver is not scene.fem_solver
 
     box = scene.add_entity(
         morph=gs.morphs.Box(
@@ -597,8 +595,9 @@ def test_custom_solver(plugin_registries, tmp_path, show_viewer, tol):
     scene.export(exported)
     restored = gs.Scene.load(exported, show_viewer=False)
     assert isinstance(restored.rigid_solver, LightRigidSolver)
-    assert isinstance(restored.get_solver(CustomFEMSolver), CustomFEMSolver)
-    assert_equal(restored.get_solver(CustomFEMSolver).options.gravity_scale, FEM_GRAVITY_SCALE)
+    restored_custom_fem = next((s for s in restored.solvers if isinstance(s, CustomFEMSolver)), None)
+    assert restored_custom_fem is not None
+    assert_equal(restored_custom_fem.options.gravity_scale, FEM_GRAVITY_SCALE)
 
     scene.build(n_envs=2)
     custom_fem_init = custom_fem.get_verts_pos()
@@ -614,15 +613,15 @@ def test_custom_solver(plugin_registries, tmp_path, show_viewer, tol):
     # Declaring the solvers leaves stock slots untouched, while adding a custom entity instantiates its default solver
     default_scene = gs.Scene(show_viewer=False)
     assert not isinstance(default_scene.rigid_solver, LightRigidSolver)
-    assert default_scene.get_solver(CustomFEMSolver) is None
-    default_scene.add_entity(
+    assert not any(isinstance(s, CustomFEMSolver) for s in default_scene.solvers)
+    default_fem = default_scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.5),
         ),
         material=CustomFEMMaterial(),
     )
-    assert isinstance(default_scene.get_solver(CustomFEMSolver), CustomFEMSolver)
+    assert isinstance(default_fem.solver, CustomFEMSolver)
 
 
 @pytest.mark.required
