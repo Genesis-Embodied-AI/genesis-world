@@ -16,7 +16,7 @@ import inspect
 import weakref
 from collections.abc import Callable, Collection, Iterable, Iterator, KeysView
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from itertools import chain
 from typing import Any, NamedTuple, Protocol
 
@@ -1139,7 +1139,7 @@ class ChangeLog:
             log = log_ref()
             if log is None:
                 return True
-            if _KIND_SCOPES:
+            if _KIND_SCOPES.get():
                 if _effective_kind(log, entry) != DataKind.DERIVED:
                     return True
             elif is_scratch:
@@ -1907,12 +1907,14 @@ _IS_RECORDING_ADDS: ContextVar[bool] = ContextVar("is_recording_adds", default=T
 
 # The kinds the blocks running give to some computed arrays, innermost last, each with the entries it names by change
 # log, None naming every computed array (see 'scoped_kind').
-_KIND_SCOPES: list[tuple[DataKind, frozenset[tuple["ChangeLog", int]] | None]] = []
+_KIND_SCOPES: ContextVar[tuple[tuple[DataKind, frozenset[tuple["ChangeLog", int]] | None], ...]] = ContextVar(
+    "kind_scopes", default=()
+)
 
 
 def _effective_kind(log: "ChangeLog", entry: int) -> DataKind:
     """Return the kind of a computed array, as the innermost block naming it gives it, else as declared."""
-    for kind, entries in reversed(_KIND_SCOPES):
+    for kind, entries in reversed(_KIND_SCOPES.get()):
         if entries is None or (log, entry) in entries:
             return kind
     return log._entries_meta[entry].kind
@@ -2364,6 +2366,7 @@ class scoped_kind:
         assert kind in _COMPUTED_KINDS
         self._kind = kind
         self._arrays = arrays
+        self._token: Token | None = None
 
     def __enter__(self) -> "scoped_kind":
         entries = None
@@ -2374,11 +2377,13 @@ class scoped_kind:
                 for log, entry in _resolve_paths([("array",)], {"array": array})
                 if log._entries_meta[entry].kind in _COMPUTED_KINDS
             )
-        _KIND_SCOPES.append((self._kind, entries))
+        self._token = _KIND_SCOPES.set((*_KIND_SCOPES.get(), (self._kind, entries)))
         return self
 
     def __exit__(self, *exc_info: Any) -> None:
-        _KIND_SCOPES.pop()
+        assert self._token is not None
+        _KIND_SCOPES.reset(self._token)
+        self._token = None
 
     def __call__(self, method: Callable[..., Any]) -> Callable[..., Any]:
         kind, arrays_of = self._kind, self._arrays
