@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING, override
 
 import numpy as np
+import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -85,6 +86,26 @@ class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
         plane_color = (*self.options.color[:3], self.options.color[3] * 0.5)
         plane_vmesh, _ = create_plane(plane_size=(0.3, 0.3), color_or_texture=plane_color, double_sided=True)
         self._plane_mesh = plane_vmesh
+
+        # Pre-compile every solver kernel and read path the plugin uses during interactive grabs so the first click
+        # neither stalls the viewer nor races a threaded raycast (see quadrants#887 in Raycaster.__init__).
+        solver = scene.rigid_solver
+        if solver.is_active and solver.n_dofs > 0:
+            envs_idx = 0 if solver.n_envs > 0 else None
+            zero_vec = np.zeros(3, dtype=gs.np_float)
+            if self.options.use_force:
+                solver.get_links_vel(0, envs_idx, relative=False)
+                solver.get_links_ang(0, envs_idx)
+                solver.get_links_COM(0, envs_idx if solver.is_links_info_batched else None)
+                solver.get_links_spatial_inertia_inv(0, envs_idx, pos=zero_vec)
+                solver.apply_links_external_wrench(zero_vec, zero_vec, links_idx=(), envs_idx=envs_idx, pos=zero_vec)
+            else:
+                solver.set_base_links_pos(zero_vec, links_idx=(), envs_idx=envs_idx, relative=False)
+                solver.set_dofs_velocity(None, dofs_idx=(), envs_idx=envs_idx)
+                if solver.collider is not None and solver.n_envs > 0:
+                    solver.collider.reset(torch.zeros(solver.n_envs, dtype=torch.bool, device=gs.device))
+            solver.get_links_pos(0, envs_idx, relative=False)
+            solver.get_links_quat(0, envs_idx, relative=False)
 
     @override
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int) -> EVENT_HANDLE_STATE:

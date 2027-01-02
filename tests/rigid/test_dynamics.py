@@ -1512,6 +1512,19 @@ def test_links_spatial_inertia_inv(xml_path, n_envs, show_viewer, tol):
             spatial_inertia_inv_acc[..., 3:, i] = ang_acc
         assert_allclose(spatial_inertia_inv_acc, spatial_inertia_inv_expected, tol=tol)
 
+    # Mass matrix factor freshness is tracked across queries and invalidated by inertial updates.
+    slider = bodies.get_link("slider")
+    slider_dof_idx = slider.joints[0].dofs_idx_local
+    slider_armature = bodies.get_dofs_armature(slider_dof_idx)[..., 0]
+    assert_allclose(
+        solver.get_links_spatial_inertia_inv(slider.idx)[..., 0, 2, 2], 1.0 / (2.0 + slider_armature), tol=tol
+    )
+    assert solver.changelog.is_fresh(solver.rigid_info.mass_mat_L)
+    bodies.set_dofs_armature(2.0, slider_dof_idx)
+    assert not solver.changelog.is_fresh(solver.rigid_info.mass_mat_L)
+    assert_allclose(solver.get_links_spatial_inertia_inv(slider.idx)[..., 0, 2, 2], 0.25, tol=tol)
+    assert solver.changelog.is_fresh(solver.rigid_info.mass_mat_L)
+
 
 @pytest.mark.required
 @pytest.mark.parametrize(
