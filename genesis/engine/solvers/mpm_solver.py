@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Sequence
 from enum import auto
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -372,9 +372,7 @@ class MPMData(Data):
         )
 
 
-class MPMSolver(ParticleSolver, Solver[MPMOptions]):
-    entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.MPM
-
+class MPMSolver(ParticleSolver, Solver[MPMOptions, gs.entities.MPM]):
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
 

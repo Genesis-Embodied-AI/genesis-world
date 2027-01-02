@@ -1,6 +1,6 @@
 import math
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -184,9 +184,7 @@ class PBDConfig(Config):
     n_viscosity_iterations: int
 
 
-class PBDSolver(ParticleSolver, Solver[PBDOptions]):
-    entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.PBD
-
+class PBDSolver(ParticleSolver, Solver[PBDOptions, gs.entities.PBD]):
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
 

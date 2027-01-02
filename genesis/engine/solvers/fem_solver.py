@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from enum import IntEnum, auto
-from typing import TYPE_CHECKING, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
@@ -577,9 +577,8 @@ class FEM_STAGE(IntEnum):
     """
 
 
-class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
+class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions, gs.entities.FEM]):
     stage_cls = FEM_STAGE
-    entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.FEM
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True

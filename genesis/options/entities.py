@@ -18,6 +18,7 @@ from . import indices
 from .morphs import Morph
 from .options import Options
 from .patches import Geom, Patch, Vertex, VGeom
+from .solvers import FEMOptions, KinematicOptions, MPMOptions, PBDOptions, RigidOptions, SolverOptions, SPHOptions
 from .surfaces import DynamicVertices, Surface
 from .textures import DynamicTexture
 from .vis import EntityVisOptions
@@ -137,6 +138,8 @@ class Spec(Options, Generic[EntityT]):
         and its setters alone record (see ``select``). Default is none.
     """
 
+    # Options class of the default solver simulating entities of this spec, which extensions set on a new spec class
+    solver_options_cls: ClassVar[type[SolverOptions] | None] = None
     # Whether the kind of entity admits several morphs, one per variant of a heterogeneous entity
     _admits_variants: ClassVar[bool] = False
     # The representations of the kind of entity in the debug view (see 'EntityVisOptions'), the first by default
@@ -538,6 +541,7 @@ class Rigid(Spec["RigidEntity"]):
         be sensed or picked by their appearance. Default is False.
     """
 
+    solver_options_cls = RigidOptions
     _admits_variants = True
     _debug_vis_modes = ("collision", "sdf")
     _patches_selector_types = {Geom: (indices.Link, indices.Geom), VGeom: (indices.Link, indices.VGeom)}
@@ -606,6 +610,7 @@ class Kinematic(Spec["KinematicEntity"]):
         See ``gs.entities.Rigid``.
     """
 
+    solver_options_cls = KinematicOptions
     _admits_variants = True
     _patches_selector_types = {VGeom: (indices.Link, indices.VGeom)}
 
@@ -652,6 +657,7 @@ class FEM(Spec["FEMEntity"]):
         One of ``gs.materials.FEM.Elastic``, ``Muscle`` or ``Cloth``, a Cloth entity refusing any vertex selection.
     """
 
+    solver_options_cls = FEMOptions
     _debug_vis_modes = ("tet",)
     _patches_selector_types = {Vertex: (indices.Vertex,), VGeom: (indices.VGeom,)}
 
@@ -709,6 +715,7 @@ class MPM(Spec["MPMEntity"]):
         One of ``gs.materials.MPM.Elastic``, ``ElastoPlastic``, ``Liquid``, ``Sand``, ``Snow`` or ``Muscle``.
     """
 
+    solver_options_cls = MPMOptions
     _debug_vis_modes = ("particle",)
 
     material: materials.MPM.Base
@@ -723,6 +730,7 @@ class SPH(Spec["SPHEntity"]):
         The material of the liquid. Defaults to ``gs.materials.SPH.Liquid()``.
     """
 
+    solver_options_cls = SPHOptions
     _debug_vis_modes = ("particle",)
 
     material: materials.SPH.Base = Field(default_factory=materials.SPH.Liquid)
@@ -737,6 +745,7 @@ class PBD(Spec["PBDBaseEntity"]):
         The material of the entity, one of ``gs.materials.PBD.Cloth``, ``Elastic``, ``Liquid`` or ``Particle``.
     """
 
+    solver_options_cls = PBDOptions
     _debug_vis_modes = ("particle",)
 
     material: materials.PBD.Base

@@ -161,7 +161,7 @@ def _fill_base_link_geom_offsets(offset_pos, offset_quat, entity, geoms, ranges)
         )
 
 
-class KinematicSolver(Solver[KinematicOptions]):
+class KinematicSolver(Solver[KinematicOptions, gs.entities.Kinematic]):
     """
     Base solver for articulated kinematic entities (FK, rendering, state get/set).
 
@@ -171,7 +171,6 @@ class KinematicSolver(Solver[KinematicOptions]):
     RigidSolver extends this with physics (collision, constraints, dynamics).
     """
 
-    entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Kinematic
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.KinematicEntity
     items_args: ClassVar[tuple[str, ...]] = ("links_idx", "dofs_idx", "qs_idx")
 
