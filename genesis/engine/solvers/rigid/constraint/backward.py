@@ -140,23 +140,16 @@ def kernel_solve_adjoint_u(
                 break
 
             # Apply M + J^T diag(D * active) J to the current solution for refinement or the search direction for CG.
-            for i_d in range(n_dofs):
-                Mp = gs.qd_float(0.0)
-                for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
-                    Mp = Mp + rigid_info.mass_mat[i_d, j_d, i_b] * constraint_state.bw_p[j_d, i_b]
-                constraint_state.bw_Ap[i_d, i_b] = Mp
-            for i_row in range(constraint_state.n_rows[i_b]):
-                if constraint_state.is_active[i_row, i_b] != 0:
-                    Jp = gs.qd_float(0.0)
-                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                        Jp = Jp + constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
-                    DJp = Jp * constraint_state.efc_D[i_row, i_b]
-                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                        constraint_state.bw_Ap[i_d, i_b] = (
-                            constraint_state.bw_Ap[i_d, i_b] + constraint_state.jac[i_row, i_d, i_b] * DJp
-                        )
+            solver.func_apply_constraint_hessian_per_env(
+                i_b,
+                0,
+                constraint_state.bw_p,
+                constraint_state.bw_Ap,
+                constraint_state,
+                rigid_info,
+                n_lanes=1,
+                has_rows=True,
+            )
 
             if qd.static(is_newton):
                 r_sq_next = gs.qd_float(0.0)

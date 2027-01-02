@@ -1,5 +1,6 @@
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from enum import IntEnum
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -40,6 +41,7 @@ from genesis.engine.solvers.rigid.data import (
     RigidData,
     RigidInfo,
 )
+from genesis.engine.solvers.rigid.rigid_solver import RIGID_STAGE, RigidSolver
 from genesis.engine.solvers.sph_solver import (
     SPHInfo,
     SPHState,
@@ -98,6 +100,7 @@ from genesis.utils.simt import (
     ExactSums,
     func_exact_sum_add,
     func_exact_sum_take,
+    init_exact_sums_bins,
     qd_block_any,
     qd_block_max,
     qd_block_min,
@@ -110,10 +113,13 @@ from genesis.utils.simt import (
 )
 
 from .base_coupler import Coupler
+from .newton_solver import NewtonSolver
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_geom import RigidGeom
     from genesis.engine.simulator import Simulator
+    from genesis.engine.solvers.base_solver import Solver
+    from genesis.typing import IndexType
 
 
 # The segments of the surfaces of the FEM entities and of the rigid geoms, which a scene without their coupling with
@@ -425,6 +431,8 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
         self.legacy_coupler_config: LegacyCouplerConfig | None = None
         self.sph_boundaries: SPHBoundaries | None = None
         self._has_world_grid = False
+        self._is_mpm_implicit = False
+        self._newton_solver: NewtonSolver | None = None
 
         # The MPM and PBD particles and the FEM vertices collide with the rigid geoms through their SDF
         opt_in(SDFInfo, cond=lambda: any([self.rigid_couplings[i] for i in (0, 2, 3)]))
@@ -450,10 +458,31 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
             cond=lambda: bool(self.rigid_sph_geoms) and is_opted_in(SPHState.envs_solve.sums),
         )
 
+    def resolve_handover(self) -> Mapping[type["Solver"], IntEnum]:
+        if (
+            self.mpm_solver.is_active
+            and self.mpm_solver.use_implicit_solver
+            and self.rigid_couplings[0]
+            and any(
+                geom.needs_coup and not link.is_fixed
+                for entity in self.rigid_solver.entities
+                for link in entity.links
+                for geom in link.geoms
+            )
+        ):
+            return {RigidSolver: RIGID_STAGE.CONSTRAINT_SOLVE}
+        return {}
+
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
+        if self._newton_solver is not None:
+            self._newton_solver.reset()
+
     @property
     def data(self) -> Iterator[DataItem]:
         """Yield every array the coupler holds, under the dotted name a checkpoint uses for it (see 'Solver.data')."""
-        # A coupler whose build failed holds no array
+        if self._newton_solver is not None:
+            yield from self._newton_solver.data
+        # A coupler whose build failed before state allocation holds no coupler-level arrays
         if self.legacy_coupler_state is None:
             return
         yield from iter_data(self, "legacy_coupler_state")
@@ -524,6 +553,30 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
         has_rigid_mpm, _, has_rigid_pbd, has_rigid_fem = self.rigid_couplings
         has_mpm_sph = self.mpm_solver.is_active and self.sph_solver.is_active and self.options.mpm_sph
         has_mpm_pbd = self.mpm_solver.is_active and self.pbd_solver.is_active and self.options.mpm_pbd
+        has_fem_mpm = self.fem_solver.is_active and self.mpm_solver.is_active and self.options.fem_mpm
+        self._is_mpm_implicit = self.mpm_solver.is_active and self.mpm_solver.use_implicit_solver
+        if self._is_mpm_implicit:
+            for is_coupled, name, option in (
+                (has_mpm_sph, "SPH", "mpm_sph"),
+                (has_mpm_pbd, "PBD", "mpm_pbd"),
+                (has_fem_mpm, "FEM", "fem_mpm"),
+            ):
+                if is_coupled:
+                    gs.raise_exception(
+                        f"Coupling MPM with {name} requires the explicit MPM solver: set "
+                        f"MPMOptions(use_implicit_solver=False), or LegacyCouplerOptions({option}=False)."
+                    )
+            self._newton_solver = NewtonSolver(
+                self.mpm_solver,
+                self.rigid_solver,
+                self.sim.sim_state,
+                self.sim.sim_info,
+                has_rigid_contact=has_rigid_mpm,
+                has_rigid_dofs=self.rigid_solver._handover_stage == RIGID_STAGE.CONSTRAINT_SOLVE,
+                requires_grad=self.sim.requires_grad,
+            )
+            self._newton_solver.build(n_envs)
+            has_rigid_mpm = False
         geoms = self.rigid_sph_geoms
         is_grid_local = not self.has_fem_sph and not any(geom.type == gs.GEOM_TYPE.PLANE for geom in geoms)
         has_rigid_sph, has_fixed_rigid_sph = self._build_sph_boundaries(geoms, is_grid_local)
@@ -537,7 +590,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
             has_rigid_fem=has_rigid_fem,
             has_mpm_sph=has_mpm_sph,
             has_mpm_pbd=has_mpm_pbd,
-            has_fem_mpm=self.fem_solver.is_active and self.mpm_solver.is_active and self.options.fem_mpm,
+            has_fem_mpm=has_fem_mpm,
             has_fem_sph=self.has_fem_sph,
             batch_links_info=self.rigid_solver.rigid_config.batch_links_info,
             is_external_wrench_exact=has_rigid_sph and is_opted_in(RigidData.dyn_state.links.cfrc_external_sums),
@@ -1074,9 +1127,7 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
             self.sph_boundaries.rigid_segments_geom_idx.from_numpy(rigid_segments_geom_idx)
             self.sph_boundaries.rigid_segments_corners.from_numpy(rigid_segments_corners.astype(gs.np_float))
             # Units from 2^-40 kg up to 2^24 kg, 2^32 apart (see ExactSums)
-            self.sph_boundaries.links_wet_mass_sums.bins_unit.from_numpy(
-                2.0 ** np.array([-40.0, -8.0, 24.0], dtype=gs.np_float)
-            )
+            init_exact_sums_bins(self.sph_boundaries.links_wet_mass_sums, exp_min=-40)
         if has_fixed_rigid_sph:
             # FIXME: quadrants#1100 - from_numpy holds as much memory as it uploads on a unified-memory GPU, so these
             # arrays, scaling with the area of the fixed geoms, go through their zero-copy view.
@@ -1302,7 +1353,9 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
 
     def couple(self, i_substep: int) -> None:
         # MPM <-> all others
-        if self.mpm_solver.is_active:
+        if self._is_mpm_implicit:
+            self._newton_solver.solve(i_substep, self.sim.cur_substep_global)
+        elif self.mpm_solver.is_active:
             kernel_mpm_grid_update(
                 i_substep,
                 self.sim.sim_state,
@@ -1356,6 +1409,8 @@ class LegacyCoupler(Coupler[LegacyCouplerOptions]):
             )
 
     def postprocess(self, i_substep: int) -> None:
+        if self._newton_solver is not None and self._newton_solver.newton_config.has_rigid_dofs:
+            self._newton_solver.unfreeze_rigid()
         # The rigid geoms push the MPM particles up to the end of the substep of the MPM solver, with CPIC
         if self.legacy_coupler_config.has_rigid_mpm and requires_deterministic_accumulation():
             kernel_flush_external_wrenches(

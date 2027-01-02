@@ -20,7 +20,15 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidInfo
+from genesis.engine.solvers.rigid.data import (
+    DofsState,
+    DynInfo,
+    DynState,
+    IslandState,
+    LinksInfo,
+    LinksState,
+    RigidInfo,
+)
 from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.utils.data import eoa
 
@@ -117,13 +125,110 @@ def kernel_update_acc(
 
 
 @qd.func
+def func_spatial_twist_at_point(
+    i_l: int,
+    i_b: int,
+    pos_world: qd.types.vector(3),
+    vel: qd.Tensor,
+    ang: qd.Tensor,
+    links_state: LinksState,
+):
+    """Evaluate spatial linear+angular twist `(vel, ang)` of link `i_l` at world point `pos_world`."""
+    return vel[i_l, i_b] + ang[i_l, i_b].cross(pos_world - links_state.root_COM[i_l, i_b])
+
+
+@qd.func
 def func_vel_at_point(i_l: int, i_b: int, pos_world: qd.types.vector(3), links_state: LinksState):
     """
     Velocity of a certain point on a rigid link.
     """
-    vel_rot = links_state.cd_ang[i_l, i_b].cross(pos_world - links_state.root_COM[i_l, i_b])
-    vel_lin = links_state.cd_vel[i_l, i_b]
-    return vel_rot + vel_lin
+    return func_spatial_twist_at_point(i_l, i_b, pos_world, links_state.cd_vel, links_state.cd_ang, links_state)
+
+
+@qd.func
+def func_dofs_to_links_spatial_motion_per_root(
+    i_r: int,
+    i_b: int,
+    src_dofs: qd.Tensor,
+    out_vel: qd.Tensor,
+    out_ang: qd.Tensor,
+    dofs_state: DofsState,
+    links_info: LinksInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Propagate generalized DOF motion `src_dofs` top-down into link spatial motion `(out_vel, out_ang)` over root `i_r`."""
+    i_rl = rigid_info.roots_link_idx[i_r]
+    i_l_end = rigid_info.links_root_end[i_rl]
+    for i_l in range(i_rl, i_l_end):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        if links_info.root_idx[I_l] == i_rl:
+            i_pl = links_info.parent_idx[I_l]
+            motion_vel = qd.Vector.zero(gs.qd_float, 3)
+            motion_ang = qd.Vector.zero(gs.qd_float, 3)
+            if i_pl >= 0:
+                motion_vel = out_vel[i_pl, i_b]
+                motion_ang = out_ang[i_pl, i_b]
+            for i_d in range(links_info.dof_start[I_l], links_info.dof_end[I_l]):
+                val = src_dofs[i_d, i_b]
+                motion_vel = motion_vel + dofs_state.cdof_vel[i_d, i_b] * val
+                motion_ang = motion_ang + dofs_state.cdof_ang[i_d, i_b] * val
+            out_vel[i_l, i_b] = motion_vel
+            out_ang[i_l, i_b] = motion_ang
+
+
+@qd.func
+def func_fold_links_spatial_force_to_dofs_per_root(
+    i_r: int,
+    i_b: int,
+    force_vel_field: qd.Tensor,
+    force_ang_field: qd.Tensor,
+    out_dofs: qd.Tensor,
+    dofs_state: DofsState,
+    links_info: LinksInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Fold spatial link forces bottom-up over root `i_r` and accumulate generalized forces `J^T f` into `out_dofs`."""
+    i_rl = rigid_info.roots_link_idx[i_r]
+    i_l_end = rigid_info.links_root_end[i_rl]
+    for i_l_ in range(i_l_end - i_rl):
+        i_l = i_l_end - 1 - i_l_
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        if links_info.root_idx[I_l] == i_rl:
+            force_vel = force_vel_field[i_l, i_b]
+            force_ang = force_ang_field[i_l, i_b]
+            for i_d in range(links_info.dof_start[I_l], links_info.dof_end[I_l]):
+                out_dofs[i_d, i_b] = (
+                    out_dofs[i_d, i_b]
+                    + dofs_state.cdof_vel[i_d, i_b].dot(force_vel)
+                    + dofs_state.cdof_ang[i_d, i_b].dot(force_ang)
+                )
+            i_pl = links_info.parent_idx[I_l]
+            if i_pl >= 0:
+                force_vel_field[i_pl, i_b] = force_vel_field[i_pl, i_b] + force_vel
+                force_ang_field[i_pl, i_b] = force_ang_field[i_pl, i_b] + force_ang
+
+
+@qd.func
+def func_fold_links_spatial_stiffness_per_root(
+    i_r: int,
+    i_b: int,
+    stiffness_field: qd.Tensor,
+    links_info: LinksInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Fold 6 x 6 spatial link stiffnesses bottom-up over root `i_r` into subtree stiffnesses."""
+    i_rl = rigid_info.roots_link_idx[i_r]
+    i_l_end = rigid_info.links_root_end[i_rl]
+    for i_l_ in range(i_l_end - i_rl):
+        i_l = i_l_end - 1 - i_l_
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        if links_info.root_idx[I_l] == i_rl:
+            i_pl = links_info.parent_idx[I_l]
+            if i_pl >= 0:
+                stiffness_field[i_pl, i_b] = stiffness_field[i_pl, i_b] + stiffness_field[i_l, i_b]
 
 
 @qd.func

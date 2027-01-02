@@ -190,6 +190,48 @@ def qd_svd(A: qd.types.matrix(3, 3)):
 
 
 @qd.func
+def _qd_jacobi_apply_row(k, p, q, c: float, s: float, B, Q):
+    if k != p and k != q:
+        b_kp = B[k, p]
+        b_kq = B[k, q]
+        rot_kp = c * b_kp - s * b_kq
+        rot_kq = s * b_kp + c * b_kq
+        B[k, p] = rot_kp
+        B[p, k] = rot_kp
+        B[k, q] = rot_kq
+        B[q, k] = rot_kq
+    q_kp = Q[k, p]
+    q_kq = Q[k, q]
+    Q[k, p] = c * q_kp - s * q_kq
+    Q[k, q] = s * q_kp + c * q_kq
+    return B, Q
+
+
+@qd.func
+def _qd_jacobi_rotate(p, q, B, Q, tiny: qd.template(), unroll: qd.template()):
+    N = qd.static(B.n)
+    b_pq = B[p, q]
+    if qd.abs(b_pq) > tiny:
+        tau = (B[q, q] - B[p, p]) / (2.0 * b_pq)
+        t = 1.0 / (qd.abs(tau) + qd.sqrt(1.0 + tau**2))
+        if tau < 0.0:
+            t = -t
+        c = 1.0 / qd.sqrt(1.0 + t**2)
+        s = t * c
+        B[p, p] = B[p, p] - t * b_pq
+        B[q, q] = B[q, q] + t * b_pq
+        B[p, q] = 0.0
+        B[q, p] = 0.0
+        if qd.static(unroll):
+            for k in qd.static(range(N)):
+                B, Q = _qd_jacobi_apply_row(k, p, q, c, s, B, Q)
+        else:
+            for k in range(N):
+                B, Q = _qd_jacobi_apply_row(k, p, q, c, s, B, Q)
+    return B, Q
+
+
+@qd.func
 def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
     """Decompose a symmetric matrix into Q diag(eigenvalues) Q^T by cyclic Jacobi rotations.
 
@@ -200,6 +242,7 @@ def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
     a matrix.
     """
     N = qd.static(A.n)
+    is_unrolled = qd.static(N <= 4)
     TINY = qd.static(1e-37 if qd.lang.impl.get_runtime().default_fp == qd.f32 else 1e-300)
     B = A
     Q = qd.Matrix.identity(gs.qd_float, N)
@@ -207,36 +250,26 @@ def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
     converged = False
     for _ in range(max_sweeps):
         if not converged:
-            # Summed over the off-diagonal entries alone, since the total minus the diagonal would cancel to rounding noise
-            B_off = B
-            for i in qd.static(range(N)):
-                B_off[i, i] = 0.0
-            off_sq = (B_off * B_off).sum()
-            if off_sq < tolerance * tolerance * frobenius_sq:
-                converged = True
+            # Sum upper-triangle off-diagonal entries alone, since total minus diagonal cancels to rounding noise
+            off_sq = gs.qd_float(0.0)
+            if qd.static(is_unrolled):
+                for p in qd.static(range(N - 1)):
+                    for q in qd.static(range(p + 1, N)):
+                        off_sq = off_sq + B[p, q] ** 2
             else:
                 for p in range(N - 1):
                     for q in range(p + 1, N):
-                        b_pq = B[p, q]
-                        if qd.abs(b_pq) > TINY:
-                            tau = (B[q, q] - B[p, p]) / (2.0 * b_pq)
-                            t = 1.0 / (qd.abs(tau) + qd.sqrt(1.0 + tau * tau))
-                            if tau < 0.0:
-                                t = -t
-                            c = 1.0 / qd.sqrt(1.0 + t * t)
-                            s = t * c
-                            col_p = B[:, p]
-                            col_q = B[:, q]
-                            B[:, p] = c * col_p - s * col_q
-                            B[:, q] = s * col_p + c * col_q
-                            row_p = B[p, :]
-                            row_q = B[q, :]
-                            B[p, :] = c * row_p - s * row_q
-                            B[q, :] = s * row_p + c * row_q
-                            q_col_p = Q[:, p]
-                            q_col_q = Q[:, q]
-                            Q[:, p] = c * q_col_p - s * q_col_q
-                            Q[:, q] = s * q_col_p + c * q_col_q
+                        off_sq = off_sq + B[p, q] ** 2
+            if 2.0 * off_sq <= tolerance**2 * frobenius_sq:
+                converged = True
+            elif qd.static(is_unrolled):
+                for p in qd.static(range(N - 1)):
+                    for q in qd.static(range(p + 1, N)):
+                        B, Q = _qd_jacobi_rotate(p, q, B, Q, TINY, unroll=True)
+            else:
+                for p in range(N - 1):
+                    for q in range(p + 1, N):
+                        B, Q = _qd_jacobi_rotate(p, q, B, Q, TINY, unroll=False)
     eigenvalues = qd.Vector.zero(gs.qd_float, N)
     for i in qd.static(range(N)):
         eigenvalues[i] = B[i, i]
@@ -254,7 +287,9 @@ def qd_project_psd(A, max_rank: qd.template(), rank_tolerance: float, tolerance:
     PSD. 'tolerance' and 'max_sweeps' are those of qd_symmetric_eigen. Returns the projected matrix, exactly symmetric.
     """
     N = qd.static(A.n)
+    is_unrolled = qd.static(N <= 4)
     projected = qd.Matrix.zero(gs.qd_float, N, N)
+    is_full_decomp_needed = True
     if qd.static(max_rank < N):
         frobenius = qd.sqrt((A * A).sum())
         basis = qd.Matrix.zero(gs.qd_float, N, max_rank)
@@ -276,6 +311,7 @@ def qd_project_psd(A, max_rank: qd.template(), rank_tolerance: float, tolerance:
                     is_low_rank = False
 
         if is_low_rank:
+            is_full_decomp_needed = False
             # Padded with zeros beyond the rank, which the rotations of the decomposition skip
             reduced = qd.Matrix.zero(gs.qd_float, max_rank, max_rank)
             for j in range(rank):
@@ -286,25 +322,101 @@ def qd_project_psd(A, max_rank: qd.template(), rank_tolerance: float, tolerance:
                 if eigenvalues[i_eig] > 0.0:
                     axis = basis @ eigenvectors[:, i_eig]
                     projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
+
+    if is_full_decomp_needed:
+        # Overflow-free LDL^T fast path certifies strict SPD for small matrices without running Jacobi sweeps
+        is_spd = False
+        if qd.static(N == 2):
+            d0 = A[0, 0]
+            if d0 > 0.0:
+                a01 = A[0, 1]
+                is_spd = A[1, 1] - (a01 / d0) * a01 > 0.0
+        elif qd.static(N == 3):
+            d0 = A[0, 0]
+            if d0 > 0.0:
+                a01 = A[0, 1]
+                a02 = A[0, 2]
+                l10 = a01 / d0
+                l20 = a02 / d0
+                d1 = A[1, 1] - l10 * a01
+                if d1 > 0.0:
+                    u21 = A[1, 2] - l20 * a01
+                    d2 = A[2, 2] - l20 * a02 - (u21 / d1) * u21
+                    is_spd = d2 > 0.0
+
+        if is_spd:
+            projected = A
         else:
             eigenvalues, eigenvectors = qd_symmetric_eigen(A, tolerance, max_sweeps)
             if eigenvalues.min() >= 0.0:
                 projected = A
+            elif qd.static(is_unrolled):
+                for i_eig in qd.static(range(N)):
+                    if eigenvalues[i_eig] > 0.0:
+                        axis = eigenvectors[:, i_eig]
+                        projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
             else:
                 for i_eig in range(N):
                     if eigenvalues[i_eig] > 0.0:
                         axis = eigenvectors[:, i_eig]
                         projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
-    else:
-        eigenvalues, eigenvectors = qd_symmetric_eigen(A, tolerance, max_sweeps)
-        if eigenvalues.min() >= 0.0:
-            projected = A
-        else:
-            for i_eig in range(N):
-                if eigenvalues[i_eig] > 0.0:
-                    axis = eigenvectors[:, i_eig]
-                    projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
     return 0.5 * (projected + projected.transpose())
+
+
+@qd.func
+def qd_vec_product(v: qd.types.vector(3)):
+    """Return the product of the three components of a vector."""
+    return v[0] * v[1] * v[2]
+
+
+@qd.func
+def qd_vec_cofactor(v: qd.types.vector(3)):
+    """Return the product of the other two components for each component of a 3-vector (gradient of `qd_vec_product`)."""
+    return qd.Vector([v[1] * v[2], v[0] * v[2], v[0] * v[1]], dt=gs.qd_float)
+
+
+@qd.func
+def qd_vec_cofactor_jacobian(v: qd.types.vector(3)):
+    """Return the Jacobian of `qd_vec_cofactor`, the third component off the diagonal and zero on it."""
+    return qd.Matrix(
+        [
+            [0.0, v[2], v[1]],
+            [v[2], 0.0, v[0]],
+            [v[1], v[0], 0.0],
+        ],
+        dt=gs.qd_float,
+    )
+
+
+@qd.func
+def qd_spatial_point_stiffness(hessian: qd.types.matrix(3, 3), r: qd.types.vector(3)):
+    """Return the 6 x 6 spatial stiffness T H T^T of a symmetric 3 x 3 point stiffness H at arm r, with T = [I; [r]x]."""
+    r_skew = qd_vec_to_skew(r)
+    r_skew_H = r_skew @ hessian
+    stiffness = qd.Matrix.zero(gs.qd_float, 6, 6)
+    stiffness[:3, :3] = hessian
+    stiffness[:3, 3:] = r_skew_H.transpose()
+    stiffness[3:, :3] = r_skew_H
+    stiffness[3:, 3:] = r_skew_H @ r_skew.transpose()
+    return stiffness
+
+
+@qd.func
+def qd_invert_equilibrated_block(block: qd.types.matrix(3, 3), eps: float):
+    """Return the equilibrated 3 x 3 block-Jacobi inverse of a diagonal Hessian block."""
+    diagonal = qd.Vector([block[0, 0], block[1, 1], block[2, 2]], dt=gs.qd_float)
+    scale = qd.select(diagonal > 0.0, 1.0 / qd.sqrt(qd.select(diagonal > 0.0, diagonal, 1.0)), 1.0)
+    scaling = scale.outer_product(scale)
+    inverse = qd.Matrix.identity(gs.qd_float, 3)
+    scaled_block = block * scaling
+    is_spd = (
+        scaled_block[0, 0] > 0.0
+        and scaled_block[0, 0] * scaled_block[1, 1] - scaled_block[0, 1] ** 2 > eps
+        and scaled_block.determinant() > eps
+    )
+    if is_spd:
+        inverse = scaled_block.inverse()
+    return inverse * scaling
 
 
 @qd.func
@@ -1045,23 +1157,31 @@ def func_joint_equality_residual(pos: float, diff: float, eq_data: qd.types.vect
 
 
 @qd.func
-def func_imp_aref(params, neg_penetration, vel, pos):
+def func_imp_params(params, neg_penetration):
+    """Return `(imp, damping, stiffness, imp_raw, imp_x)` of MuJoCo's smooth impedance curve."""
     timeconst, dampratio, dmin, dmax, width, mid, power = params
 
     imp_x = qd.abs(neg_penetration) / width
-    imp_a = (1.0 / mid ** (power - 1)) * imp_x**power
-    imp_b = 1.0 - (1.0 / (1.0 - mid) ** (power - 1)) * (1.0 - imp_x) ** power
-    imp_y = imp_a if imp_x < mid else imp_b
+    imp_y = gs.qd_float(1.0)
+    if imp_x <= 0.0:
+        imp_y = 0.0
+    elif imp_x < mid:
+        imp_y = (1.0 / mid ** (power - 1)) * imp_x**power
+    elif imp_x < 1.0:
+        imp_y = 1.0 - (1.0 / (1.0 - mid) ** (power - 1)) * (1.0 - imp_x) ** power
 
-    imp = dmin + imp_y * (dmax - dmin)
-    imp = qd.math.clamp(imp, dmin, dmax)
-    imp = dmax if imp_x > 1.0 else imp
+    imp_raw = dmin + imp_y * (dmax - dmin)
+    imp = qd.math.clamp(imp_raw, dmin, dmax)
 
     damping = 2.0 / (dmax * timeconst)
     stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
+    return imp, damping, stiffness, imp_raw, imp_x
 
+
+@qd.func
+def func_imp_aref(params, neg_penetration, vel, pos):
+    imp, damping, stiffness, _imp_raw, _imp_x = func_imp_params(params, neg_penetration)
     aref = -damping * vel - stiffness * imp * pos
-
     return imp, aref
 
 
@@ -1074,21 +1194,11 @@ def func_imp_aref_grad(params, neg_penetration):
     aref = -damping * vel - stiffness * imp * pos and the impedance imp feeding diag / efc_D. d_imp_d_x is zero outside
     the smooth band (imp_raw clamped at dmin / dmax or x > 1), matching the piecewise-flat regions of the forward.
     """
-    timeconst, dampratio, dmin, dmax, width, mid, power = params
+    _timeconst, _dampratio, dmin, dmax, _width, mid, power = params
+    imp, damping, stiffness, imp_raw, imp_x = func_imp_params(params, neg_penetration)
 
-    imp_x = qd.abs(neg_penetration) / width
     imp_a_coef = 1.0 / mid ** (power - 1.0)
     imp_b_coef = 1.0 / (1.0 - mid) ** (power - 1.0)
-    imp_a = imp_a_coef * imp_x**power
-    imp_b = 1.0 - imp_b_coef * (1.0 - imp_x) ** power
-    imp_y = imp_a if imp_x < mid else imp_b
-    imp_raw = dmin + imp_y * (dmax - dmin)
-    imp = qd.math.clamp(imp_raw, dmin, dmax)
-    imp = dmax if imp_x > 1.0 else imp
-
-    damping = 2.0 / (dmax * timeconst)
-    stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
-
     d_imp_y_d_x = power * imp_a_coef * imp_x ** (power - 1.0)
     if imp_x >= mid:
         d_imp_y_d_x = power * imp_b_coef * (1.0 - imp_x) ** (power - 1.0)

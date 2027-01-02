@@ -343,14 +343,18 @@ def _check_adjoint(
 def adjoint_check(request, precision, monkeypatch):
     # Dot-product test of every reversed LaunchRecorder entry against fourth-order finite differences of its launches
     # (double precision only). Consecutive entries coupled across gauge or overwrite/scatter boundaries (grid reset ->
-    # SVD -> P2G) are checked together as one window so the solver code stays untouched.
+    # SVD -> P2G, or rigid smooth acceleration -> implicit MPM coupled Newton overwrite) are checked together as one
+    # window so the solver code stays untouched.
     markers = list(request.node.iter_markers("no_adjoint_check"))
     if precision != "64" or any(not marker.args for marker in markers):
         yield
         return
 
     RTOL = 2e-7
-    GROUPED_SEQUENCES = (("kernel_reset_grid", "kernel_svd", "kernel_transfer_particles_to_grid"),)
+    GROUPED_SEQUENCES = (
+        ("kernel_reset_grid", "kernel_svd", "kernel_transfer_particles_to_grid"),
+        ("kernel_compute_smooth_qacc", "kernel_sort_particles"),
+    )
     skipped_kernels = frozenset(name for marker in markers for name in marker.args)
 
     orig_insert, orig_reverse, orig_paused = operator.attrgetter("insert", "reverse", "paused")(LaunchRecorder)
@@ -412,7 +416,7 @@ def adjoint_check(request, precision, monkeypatch):
             for seq in GROUPED_SEQUENCES:
                 n_seq = len(seq)
                 if i_stop - n_seq >= start and all(
-                    len(recorder.entries[i_stop - n_seq + j].launches) == 1
+                    recorder.entries[i_stop - n_seq + j].launches
                     and recorder.entries[i_stop - n_seq + j].launches[0][0].func.__name__ == seq[j]
                     for j in range(n_seq)
                 ):

@@ -24,7 +24,7 @@ from genesis.engine.materials.MPM.base import (
 )
 from genesis.engine.materials.MPM.elastic import func_neohookean_stress
 from genesis.engine.materials.MPM.elasto_plastic import func_von_mises_projection, func_yield_clamp
-from genesis.engine.materials.MPM.liquid import func_liquid_projection
+from genesis.engine.materials.MPM.liquid import func_liquid_projection, func_liquid_return_map
 from genesis.engine.materials.MPM.muscle import func_muscle_stress
 from genesis.engine.materials.MPM.sand import func_sand_projection, func_sand_stress
 from genesis.engine.materials.MPM.snow import func_snow_hardening, func_snow_plastic_volume_ratio
@@ -73,6 +73,8 @@ class MPM_ERROR_CODE(ERROR_CODE):
     """The error flags the material point method (MPM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VELOCITY_NAN = auto()
+    INVALID_SOLVE_NAN = auto()
+    OVERFLOW_GRID_RANGE = auto()
 
 
 # The cells of the grid of the material point method (MPM) solver along each axis
@@ -85,7 +87,7 @@ ACTIVE_TILES = Size("active_tiles")
 ENVS_GROUPS = Size("envs_groups")
 # The distinct materials of the entities (see MPMMaterials)
 MATERIALS = Size("materials")
-# The arrays of the sparse reset of the grid, which the backward pass leaves out (see MPMGrid)
+# The arrays of the sparse reset of the grid, which the backward pass and the implicit solver leave out (see MPMGrid)
 SPARSE_GRID_RESET = "sparse_grid_reset"
 # The arrays of the compatible particle-in-cell (CPIC) separation of the particles from the cells by the rigid geoms
 CPIC = "cpic"
@@ -97,6 +99,8 @@ AFFINE_MOMENTUM = "affine_momentum"
 SHARED_P2G = "shared_p2g"
 # The arrays the backward pass alone reads
 GRAD = "grad"
+# The arrays of the explicit transfers, which the implicit solver leaves out
+EXPLICIT = "explicit"
 
 
 class MPMParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
@@ -116,10 +120,10 @@ class MPMParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     Jp_next: qd.Tensor = field(float, kind=DataKind.SCRATCH, grad=True)
     # The deformation gradient advected over the substep, before the plasticity of the material applies, and its
     # singular value decomposition
-    F_tmp: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, grad=True)
-    U: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, grad=True)
-    V: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, grad=True)
-    S: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, grad=True)
+    F_tmp: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=EXPLICIT, grad=True)
+    U: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=EXPLICIT, grad=True)
+    V: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=EXPLICIT, grad=True)
+    S: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=EXPLICIT, grad=True)
     # The actuation of the muscles
     actu: qd.Tensor = field(float, grad=True)
     # The plastic state: the volume ratio of the snow, or the logarithmic volume correction of the sand
@@ -179,9 +183,9 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
     With gradient, the grid is zeroed whole at the start of every substep instead.
     """
 
-    mass: qd.Tensor = field(float, grad=True)
-    momentum: qd.Tensor = field((float, 3), grad=True)
-    vel_out: qd.Tensor = field((float, 3), grad=True)
+    mass: qd.Tensor = field(float, labels=EXPLICIT, grad=True)
+    momentum: qd.Tensor = field((float, 3), labels=EXPLICIT, grad=True)
+    vel_out: qd.Tensor = field((float, 3), labels=EXPLICIT, grad=True)
     is_dirty: qd.Tensor = field(int, shape=(GRID_X, GRID_Y, GRID_Z), labels=SPARSE_GRID_RESET)
     dirty_cells_idx: qd.Tensor = field(int, shape=(GRID_X * GRID_Y * GRID_Z,), labels=SPARSE_GRID_RESET)
     n_dirty_cells: qd.Tensor = field(int, shape=(1,), labels=SPARSE_GRID_RESET)
@@ -308,9 +312,14 @@ class MPMData(Data):
     errno: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
 
     def __init__(self, solver: "MPMSolver"):
-        grid_x, grid_y, grid_z = solver._grid_res.tolist()
-        # See TILE_DIM and N_ENVS_GROUP in 'func_sort_particles'
-        n_tiles = int(np.prod((solver._grid_res + 3) // 4))
+        is_implicit = solver.use_implicit_solver
+        if is_implicit:
+            grid_x = grid_y = grid_z = 1
+            n_tiles = 1
+        else:
+            grid_x, grid_y, grid_z = solver._grid_res.tolist()
+            # See TILE_DIM and N_ENVS_GROUP in 'func_sort_particles'
+            n_tiles = int(np.prod((solver._grid_res + 3) // 4))
         values = {}
         unused = {(MPMData.mpm_info, MPMData.mpm_state): True}
         if solver.is_active:
@@ -327,12 +336,13 @@ class MPMData(Data):
             )
             values = dict(mpm_info=info_values)
             unused = {
-                SPARSE_GRID_RESET: solver._requires_grad,
+                SPARSE_GRID_RESET: solver._requires_grad or is_implicit,
                 CPIC: not solver.mpm_config.is_cpic,
                 DETERMINISTIC: not solver.mpm_config.is_deterministic,
                 AFFINE_MOMENTUM: not (solver.mpm_config.is_deterministic or solver.mpm_config.enable_shared_p2g),
                 SHARED_P2G: not solver.mpm_config.enable_shared_p2g,
-                GRAD: not solver._requires_grad,
+                GRAD: not solver._requires_grad or is_implicit,
+                EXPLICIT: is_implicit,
                 MPMData.mpm_state.hash_grid: not solver.mpm_config.is_deterministic,
                 # The flat index of a cell picks its slot (see func_sort_particles), so the grid of the hash goes unread
                 (MPMData.mpm_state.hash_grid.cell_size, MPMData.mpm_state.hash_grid.grid_res): True,
@@ -387,12 +397,14 @@ class MPMSolver(ParticleSolver, Solver[MPMOptions]):
 
         self._grid_density = options.grid_density
         self._enable_CPIC = options.enable_CPIC
+        self._use_implicit_solver = options.use_implicit_solver
         # The rigid geoms separate the particles from the cells by their SDF (see MPMParticlesCPIC)
         opt_in(SDFInfo, cond=lambda: self.is_active and self._enable_CPIC)
-        # The grid and the particles sum their forces on the rigid links exactly when the order of the sums is fixed
+        # The grid and the particles sum their forces on the rigid links exactly when the order of the sums is fixed.
+        # The implicit solver couples with the rigid links within its Newton solve instead.
         opt_in(
             RigidData.dyn_state.links.cfrc_external_sums,
-            cond=lambda: self.is_active and requires_deterministic_accumulation(),
+            cond=lambda: self.is_active and not self._use_implicit_solver and requires_deterministic_accumulation(),
         )
 
         # The actual volume of a particle may be very small, which its mass would suffer from numerically. The volume
@@ -409,7 +421,8 @@ class MPMSolver(ParticleSolver, Solver[MPMOptions]):
         # Both corners included
         self._grid_res = self._upper_bound_cell - self._lower_bound_cell + 1
         self._grid_offset = qd.Vector(self._lower_bound_cell)
-        if np.prod(self._grid_res) > 1e9:
+        # The implicit solver allocates only the blocks of the grid its particles reach (see MPMSparseGrid)
+        if not self._use_implicit_solver and np.prod(self._grid_res) > 1e9:
             gs.raise_exception(
                 """Grid size larger than 1e9 not supported by MPM solver.
 Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upper_bound'."""
@@ -439,12 +452,18 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
                 "CPIC is not supported in differentiable mode yet. Submit a feature request if you need it."
             )
 
+        is_implicit = self.is_active and self._use_implicit_solver
+        if is_implicit and not isinstance(self._sim.coupler.options, gs.options.LegacyCouplerOptions):
+            gs.raise_exception(
+                f"The implicit MPM solver requires LegacyCouplerOptions, got {type(self._sim.coupler.options).__name__}."
+            )
+
         materials = tuple(self._materials_idx)
         models = {m.model_id for m in materials}
         # When every material is neo-Hookean or an inviscid liquid, nothing reads U, S, V, and the transfer to the grid
         # takes J from the determinant of the advected deformation gradient. The backward pass always decomposes.
         # TODO: validate the J = det(F_tmp) shortcut composes with quadrants autograd before enabling it there.
-        is_deterministic = requires_deterministic_accumulation()
+        is_deterministic = requires_deterministic_accumulation() and not is_implicit
         self.mpm_config = MPMConfig(
             is_svd_needed=self._requires_grad or bool(models - {MPM_MODEL.NEOHOOKEAN, MPM_MODEL.LIQUID}),
             requires_grad=self._requires_grad,
@@ -452,6 +471,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
             is_deterministic=is_deterministic,
             enable_shared_p2g=(
                 self.is_active
+                and not is_implicit
                 and gs.backend != gs.cpu
                 and self.n_envs_ <= 8
                 and not self._requires_grad
@@ -459,6 +479,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
             ),
             enable_tile_gather=(
                 self.is_active
+                and not is_implicit
                 and gs.backend != gs.cpu
                 and self.n_envs_ < 32
                 and not self._requires_grad
@@ -507,6 +528,14 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
                     """Invalid MPM particle velocities causing 'nan' or 'inf'.
 Please decrease the simulation timestep or adjust the material parameters."""
                 ),
+                MPM_ERROR_CODE.INVALID_SOLVE_NAN: lambda: (
+                    "The Newton solve of the implicit MPM solver produced values that are not finite. Please decrease "
+                    "the simulation timestep or adjust the material parameters."
+                ),
+                MPM_ERROR_CODE.OVERFLOW_GRID_RANGE: lambda: (
+                    "MPM particles have positions that are not finite, or left the range the sparse grid of the "
+                    "implicit solver indexes."
+                ),
             },
         )
 
@@ -519,13 +548,14 @@ Please decrease the simulation timestep or adjust the material parameters."""
             for entity in self._entities:
                 entity._add_to_solver()
 
-            # See: https://github.com/taichi-dev/taichi_elements/blob/d19678869a28b09a32ef415b162e35dc929b792d/engine/mpm_solver.py#L84
-            suggested_dt = 2e-2 * self._dx
-            if self.substep_dt > suggested_dt:
-                gs.logger.warning(
-                    f"""Current `substep_dt` ({self.substep_dt:.6g}) is greater than suggested_dt
+            if not self._use_implicit_solver:
+                # See: https://github.com/taichi-dev/taichi_elements/blob/d19678869a28b09a32ef415b162e35dc929b792d/engine/mpm_solver.py#L84
+                suggested_dt = 2e-2 * self._dx
+                if self.substep_dt > suggested_dt:
+                    gs.logger.warning(
+                        f"""Current `substep_dt` ({self.substep_dt:.6g}) is greater than suggested_dt
 ({suggested_dt:.6g}, calculated based on `grid_density`). Simulation might be unstable."""
-                )
+                    )
 
         self._build_gravity(self.mpm_info.gravity)
 
@@ -580,6 +610,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     def substep_pre_coupling(self, i_substep: int) -> None:
         super().substep_pre_coupling(i_substep)
+        if self._use_implicit_solver:
+            # The Newton solve in LegacyCoupler runs the implicit P2G, prediction, solve and G2P
+            return
         if self._requires_grad:
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, compute_svd=False)
             kernel_reset_grid(self.mpm_state)
@@ -600,6 +633,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
         )
 
     def substep_post_coupling(self, i_substep: int) -> None:
+        if self._use_implicit_solver:
+            kernel_copy_next_to_state(self.mpm_state, self._errno)
+            return
         rigid_solver = self._sim.rigid_solver
         # With gradient, the advection of the particles reads back the velocity they gathered, which the backward pass
         # of the gather reverses alone (see kernel_transfer_grid_to_particles_grad)
@@ -856,6 +892,10 @@ Please decrease the simulation timestep or adjust the material parameters."""
         return self._particle_volume_scale
 
     @property
+    def use_implicit_solver(self) -> bool:
+        return self._use_implicit_solver
+
+    @property
     def grid_density(self) -> float:
         return self._grid_density
 
@@ -906,6 +946,113 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
 
 @qd.func
+def func_particle_lame(i_mat: int, Jp: float, mpm_info: MPMInfo):
+    """Return `(model, mu, lam)` for material `i_mat`, applying snow hardening from plastic volume ratio `Jp`."""
+    model = mpm_info.materials.model[i_mat]
+    mu = mpm_info.materials.mu[i_mat]
+    lam = mpm_info.materials.lam[i_mat]
+    if model == MPM_MODEL.SNOW:
+        hardening = func_snow_hardening(Jp)
+        mu = mu * hardening
+        lam = lam * hardening
+    return model, mu, lam
+
+
+@qd.func
+def func_plastic_project(
+    i_mat: int,
+    F: qd.types.matrix(3, 3),
+    U_in: qd.types.matrix(3, 3),
+    S_in: qd.types.matrix(3, 3),
+    V_in: qd.types.matrix(3, 3),
+    J_in: float,
+    Jp: float,
+    mpm_info: MPMInfo,
+    compute_svd: qd.template(),
+    liquid_J_min: float = 0.0,
+):
+    """Apply the plastic return map of material `i_mat` to `F`, returning `(F_proj, sigma_proj, Jp_proj)`.
+
+    When `compute_svd` is False, uses caller-provided `(U_in, S_in, V_in, J_in)` (explicit MPM). When `compute_svd` is
+    True, computes `qd_svd(F)` lazily for solid plastic models and clamps liquid `det(F)` to `[liquid_J_min, 1.0]`.
+    """
+    model = mpm_info.materials.model[i_mat]
+    mu = mpm_info.materials.mu[i_mat]
+    lam = mpm_info.materials.lam[i_mat]
+    eps = mpm_info.EPS[None]
+
+    F_proj = F
+    sigma_proj = func_diagonal(S_in)
+    Jp_proj = Jp
+    if model == MPM_MODEL.LIQUID or model == MPM_MODEL.VISCOUS_LIQUID:
+        if qd.static(compute_svd):
+            F_proj = func_liquid_return_map(F, liquid_J_min)
+        else:
+            F_proj = func_liquid_projection(J_in)
+    elif model != MPM_MODEL.COROTATED and model != MPM_MODEL.NEOHOOKEAN:
+        U = U_in
+        sigma = sigma_proj
+        V = V_in
+        if qd.static(compute_svd):
+            U, S_svd, V = gu.qd_svd(F)
+            sigma = func_diagonal(S_svd)
+            sigma_proj = sigma
+        is_projected = False
+        if model == MPM_MODEL.VON_MISES:
+            sigma_proj, is_projected, _d_sigma = func_von_mises_projection(
+                sigma, mu, mpm_info.materials.von_mises_yield_stress[i_mat], eps
+            )
+        elif model == MPM_MODEL.YIELD_CLAMP or model == MPM_MODEL.SNOW:
+            sigma_proj, _d_sigma = func_yield_clamp(
+                sigma, mpm_info.materials.yield_lower[i_mat], mpm_info.materials.yield_higher[i_mat]
+            )
+            is_projected = True
+            if model == MPM_MODEL.SNOW:
+                Jp_proj, _d_Jp_sigma, _d_Jp_Jp = func_snow_plastic_volume_ratio(sigma, sigma_proj, Jp)
+        elif model == MPM_MODEL.SAND:
+            sigma_proj, Jp_proj, _d_sigma, _d_sigma_Jp, _d_Jp_sigma, _d_Jp_Jp = func_sand_projection(
+                sigma, Jp, mu, lam, mpm_info.materials.sand_alpha[i_mat], eps
+            )
+            is_projected = True
+        if is_projected:
+            F_proj = U @ func_diagonal_matrix(sigma_proj) @ V.transpose()
+    return F_proj, sigma_proj, Jp_proj
+
+
+@qd.func
+def func_copy_particle_to_next(i_p: int, i_b: int, mpm_state: MPMState):
+    """Copy a particle's current state unchanged into its next-substep buffers."""
+    mpm_state.particles.pos_next[i_p, i_b] = mpm_state.particles.pos[i_p, i_b]
+    mpm_state.particles.vel_next[i_p, i_b] = mpm_state.particles.vel[i_p, i_b]
+    mpm_state.particles.C_next[i_p, i_b] = mpm_state.particles.C[i_p, i_b]
+    mpm_state.particles.F_next[i_p, i_b] = mpm_state.particles.F[i_p, i_b]
+    mpm_state.particles.Jp_next[i_p, i_b] = mpm_state.particles.Jp[i_p, i_b]
+
+
+@qd.func
+def func_constrained_particle_target(
+    i_p: int,
+    i_b: int,
+    particle_constraints: MPMParticleConstraints,
+    links_state: LinksState,
+    mpm_info: MPMInfo,
+):
+    """Return `(target_pos, target_vel, stiffness, mass_real, damping)` for a constrained particle."""
+    target_pos = particle_constraints.target_pos[i_p, i_b]
+    target_vel = qd.Vector.zero(gs.qd_float, 3)
+    i_l = particle_constraints.link_idx[i_p, i_b]
+    if i_l >= 0:
+        target_pos = gu.qd_transform_by_trans_quat(
+            particle_constraints.link_local_pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
+        )
+        target_vel = func_vel_at_point(i_l, i_b, target_pos, links_state)
+    stiffness = particle_constraints.stiffness[i_p, i_b]
+    mass_real = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
+    damping = 2.0 * qd.math.sqrt(stiffness * mass_real)
+    return target_pos, target_vel, stiffness, mass_real, damping
+
+
+@qd.func
 def func_particle_material(
     i_mat: int,
     J: float,
@@ -926,38 +1073,12 @@ def func_particle_material(
     """
     # U, S, V hold the singular value decomposition only when MPMConfig.is_svd_needed, which every model reading them
     # must therefore set (see the build of MPMConfig).
-    model = mpm_info.materials.model[i_mat]
-    mu = mpm_info.materials.mu[i_mat]
-    lam = mpm_info.materials.lam[i_mat]
-    eps = mpm_info.EPS[None]
-
-    F_proj = F_tmp
-    sigma = func_diagonal(S)
-    sigma_proj = sigma
-    Jp_proj = Jp
-    is_projected = False
-    if model == MPM_MODEL.VON_MISES:
-        sigma_proj, is_projected = func_von_mises_projection(
-            sigma, mu, mpm_info.materials.von_mises_yield_stress[i_mat], eps
-        )
-    elif model == MPM_MODEL.YIELD_CLAMP or model == MPM_MODEL.SNOW:
-        sigma_proj = func_yield_clamp(
-            sigma, mpm_info.materials.yield_lower[i_mat], mpm_info.materials.yield_higher[i_mat]
-        )
-        is_projected = True
-        if model == MPM_MODEL.SNOW:
-            Jp_proj = func_snow_plastic_volume_ratio(sigma, sigma_proj, Jp)
-    elif model == MPM_MODEL.SAND:
-        sigma_proj, Jp_proj = func_sand_projection(sigma, Jp, mu, lam, mpm_info.materials.sand_alpha[i_mat], eps)
-        is_projected = True
-    if is_projected:
-        F_proj = U @ func_diagonal_matrix(sigma_proj) @ V.transpose()
-    elif model == MPM_MODEL.LIQUID or model == MPM_MODEL.VISCOUS_LIQUID:
-        F_proj = func_liquid_projection(J)
+    F_proj, sigma_proj, Jp_proj = func_plastic_project(i_mat, F_tmp, U, S, V, J, Jp, mpm_info, compute_svd=False)
 
     # The corotated models share one instance of their stress, each picking its deformation gradient and its Lame
     # parameters. A viscous liquid reads the advected deformation gradient, whose shear the plasticity removes, and
     # the snow hardens with the plastic volume ratio it starts the substep from.
+    model, mu, lam = func_particle_lame(i_mat, Jp, mpm_info)
     stress = qd.Matrix.zero(gs.qd_float, 3, 3)
     if model == MPM_MODEL.NEOHOOKEAN:
         stress = func_neohookean_stress(mu, lam, J, F_tmp)
@@ -967,9 +1088,8 @@ def func_particle_material(
         stress = func_sand_stress(mu, lam, U, sigma_proj)
     else:
         F_stress = F_tmp if model == MPM_MODEL.VISCOUS_LIQUID else F_proj
-        hardening = func_snow_hardening(Jp) if model == MPM_MODEL.SNOW else gs.qd_float(1.0)
         R = U @ V.transpose()
-        stress = func_corotated_stress(mu=mu * hardening, lam=lam * hardening, J=J, F=F_stress, R=R)
+        stress = func_corotated_stress(mu=mu, lam=lam, J=J, F=F_stress, R=R)
     if mpm_info.materials.is_muscle[i_mat]:
         stress += func_muscle_stress(mpm_info.materials.muscle_stiffness[i_mat], actu, F_tmp, muscle_direction)
     return F_proj, Jp_proj, stress
@@ -1841,7 +1961,7 @@ def kernel_copy_next_to_state(mpm_state: MPMState, errno: qd.Tensor):
     the rest of its step, as in the rigid solver.
     """
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.pos))):
-        if (errno[i_b] & MPM_ERROR_CODE.INVALID_VELOCITY_NAN) == 0:
+        if errno[i_b] == 0:
             mpm_state.particles.pos[i_p, i_b] = mpm_state.particles.pos_next[i_p, i_b]
             mpm_state.particles.vel[i_p, i_b] = mpm_state.particles.vel_next[i_p, i_b]
             mpm_state.particles.C[i_p, i_b] = mpm_state.particles.C_next[i_p, i_b]
@@ -2008,27 +2128,17 @@ def kernel_apply_particle_constraints(
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(particle_constraints.is_constrained))
     ):
-        if particle_constraints.is_constrained[i_p, i_b]:
+        if mpm_state.particles.is_active[i_p, i_b] and particle_constraints.is_constrained[i_p, i_b]:
             # The target of a particle attached to a link follows the link. It stays a local, since autodiff cannot
             # reverse an array read back after it is overwritten in the same kernel.
-            target_pos = particle_constraints.target_pos[i_p, i_b]
-            target_vel = qd.Vector.zero(gs.qd_float, 3)
-            i_l = particle_constraints.link_idx[i_p, i_b]
-            if i_l >= 0:
-                target_pos = gu.qd_transform_by_trans_quat(
-                    particle_constraints.link_local_pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
-                )
-                target_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(
-                    target_pos - links_state.root_COM[i_l, i_b]
-                )
+            target_pos, target_vel, stiffness, mass_real, damping = func_constrained_particle_target(
+                i_p, i_b, particle_constraints, links_state, mpm_info
+            )
 
             # The spring is integrated by backward Euler on the offset to the target, the offset moving with the
             # relative velocity it gives, which keeps it stable whatever its stiffness. The rigid solver has already
             # stepped and g2p has already advected the particle, so both offset and relative velocity are taken at the
             # end of the substep: m (v' - v) = -dt (k (x - x_t + dt (v' - v_t)) + c (v' - v_t)).
-            stiffness = particle_constraints.stiffness[i_p, i_b]
-            mass_real = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
-            damping = 2.0 * qd.math.sqrt(stiffness * mass_real)
             dt = mpm_info.substep_dt[None]
             dt_damping_stiffness = dt * damping + dt**2 * stiffness
 
