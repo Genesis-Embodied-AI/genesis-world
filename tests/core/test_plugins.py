@@ -15,7 +15,6 @@ from genesis.engine.solvers.rigid.constraint.solver import (
     func_hessian_and_cholesky_factor_direct,
     func_update_constraint,
 )
-from genesis.engine.state_change import StateChange
 from genesis.options.options import Options
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.base_renderer import Renderer
@@ -170,75 +169,53 @@ def test_custom_coupler(n_envs, plugin_registries, tmp_path, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_custom_coupler_full_substep_and_render_context(plugin_registries, show_viewer, tol):
-    DT = 0.01
-    SHIFT = 0.05
+def test_custom_coupler_render_context(plugin_registries, show_viewer):
+    SHIFT = 0.1
 
-    @qd.kernel
-    def kernel_shift_env(i_b_target: int, shift: float, dt: float, pos: qd.Tensor, vel: qd.Tensor):
-        for i_v in range(pos.shape[0]):
-            v = qd.Vector([0.0, shift / dt, 0.0], dt=gs.qd_float)
-            vel[i_v, i_b_target] = v
-            pos[i_v, i_b_target] = pos[i_v, i_b_target] + dt * v
-
-    class RetopoOptions(gs.options.BaseCouplerOptions):
+    class OverlayOptions(gs.options.BaseCouplerOptions):
         pass
 
-    class RetopoCoupler(Coupler[RetopoOptions]):
-        def resolve_handover(self):
-            return {FEMSolver: FEM_STAGE.FULL_SUBSTEP}
-
+    class OverlayCoupler(Coupler[OverlayOptions]):
         def build(self, n_envs):
             super().build(n_envs)
             self._is_built = True
 
         def couple(self, i_substep):
-            fem_solver = self.sim.fem_solver
-            kernel_shift_env(
-                0, SHIFT, fem_solver.substep_dt, fem_solver.fem_state.vertices.pos, fem_solver.fem_state.vertices.vel
-            )
-            for replacement in self.render_context.replacements.values():
-                replacement.verts[..., 1] += SHIFT
-            if self.render_context.replacements:
+            for mesh in self.render_context.overlays.values():
+                mesh.verts[..., 1] += SHIFT
+            if self.render_context.overlays:
                 self.render_context.invalidate()
 
-    class RetopoScopedRenderContext(ScopedRenderContext[RetopoCoupler]):
+    class OverlayScopedRenderContext(ScopedRenderContext[OverlayCoupler]):
         def build(self):
-            self.replacements: dict[int, DynamicMesh] = {}
+            self.overlays: dict[int, DynamicMesh] = {}
 
-        def set_replacement(self, i_b, replacement):
-            self.replacements[i_b] = replacement
+        def set_overlay(self, i_b, mesh):
+            self.overlays[i_b] = mesh
             self.invalidate()
 
         def update_shapes(self, envs_idx, view):
-            return select_view_shapes(self.replacements.values(), view)
+            return select_view_shapes(self.overlays.values(), view)
 
         def reset(self, envs_idx=None):
             super().reset(envs_idx)
             for i_b in tensor_to_array(self.sanitize_envs_idx(envs_idx)).tolist():
-                self.replacements.pop(i_b, None)
+                self.overlays.pop(i_b, None)
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=DT,
-            gravity=(0.0, 0.0, -9.81),
-        ),
-        vis_options=gs.options.VisOptions(
-            segmentation_level="entity",
-        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.5, 0.0, 0.5),
             camera_lookat=(0.0, 0.0, 0.5),
         ),
-        coupler_options=RetopoOptions(),
+        coupler_options=OverlayOptions(),
         show_viewer=show_viewer,
     )
-    cloth = scene.add_entity(
-        morph=gs.morphs.Sphere(
-            radius=0.1,
-            pos=(0.0, -0.2, 0.5),
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.15, 0.15, 0.15),
+            pos=(0.0, 0.3, 0.5),
+            fixed=True,
         ),
-        material=gs.materials.FEM.Cloth(),
     )
     camera = scene.add_camera(
         res=(64, 64),
@@ -247,47 +224,42 @@ def test_custom_coupler_full_substep_and_render_context(plugin_registries, show_
         fov=45,
     )
     scene.build(n_envs=2)
-    coupler, fem_solver = scene.sim.coupler, scene.sim.fem_solver
-    cloth_seg = next(seg_idx for seg_idx, entity_idx in scene.segmentation_idx_dict.items() if entity_idx == cloth.idx)
-    pos_init = cloth.get_verts_pos()
-    _, _, seg_init, _ = camera.render(rgb=False, segmentation=True)
 
-    # Hide the base FEM entity in env 1 and draw a larger replacement quad from the coupler's render context
-    cloth.set_visible(False, envs_idx=[1])
-    coupler.render_context.set_replacement(
+    def red_mask(rgb):
+        return (rgb[..., 0] > 180) & (rgb[..., 1] < 60) & (rgb[..., 2] < 60)
+
+    rgb_init = camera.render(rgb=True)[0]
+    assert not red_mask(rgb_init).any()
+
+    # Coupler draws a per-env overlay mesh in env 1 alone
+    scene.sim.coupler.render_context.set_overlay(
         1,
         DynamicMesh(
             torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=gs.tc_int, device=gs.device),
-            gs.surfaces.Default(),
+            gs.surfaces.Default(
+                color=(1.0, 0.0, 0.0),
+                emissive=(1.0, 0.0, 0.0),
+            ),
             torch.tensor(
-                [[[0.0, -0.35, 0.3], [0.0, -0.05, 0.3], [0.0, -0.05, 0.7], [0.0, -0.35, 0.7]]],
+                [[[0.0, -0.35, 0.35], [0.0, -0.05, 0.35], [0.0, -0.05, 0.65], [0.0, -0.35, 0.65]]],
                 dtype=gs.tc_float,
                 device=gs.device,
             ),
-            seg_keys=cloth.vgeoms[0].seg_keys,
             envs_idx=torch.tensor([1], dtype=gs.tc_int, device=gs.device),
-            invalidated_by={fem_solver: (StateChange.GEOMETRY,)},
         ),
     )
-    _, _, seg_replaced, _ = camera.render(rgb=False, segmentation=True)
-    assert (seg_replaced[1] == cloth_seg).sum() > 2 * (seg_init[1] == cloth_seg).sum()
-    assert_equal(seg_replaced[0], seg_init[0])
+    rgb_added = camera.render(rgb=True)[0]
+    assert red_mask(rgb_added[1]).any()
+    assert_equal(rgb_added[0], rgb_init[0])
 
-    # Under FULL_SUBSTEP, FEMSolver skips both pre- and post-coupling, while couple() drives pos/vel and invalidates
-    # the coupler's replacement mesh
+    # Stepping shifts the coupler's overlay and invalidates its render context
     scene.step()
-    assert_allclose(cloth.get_verts_pos()[0] - pos_init[0], (0.0, SHIFT, 0.0), tol=tol)
-    assert_allclose(cloth.get_verts_vel()[0], (0.0, SHIFT / DT, 0.0), tol=tol)
-    assert_equal(cloth.get_verts_pos()[1], pos_init[1])
-    assert_equal(cloth.get_verts_vel()[1], 0.0)
-    _, _, seg_stepped, _ = camera.render(rgb=False, segmentation=True)
-    assert (seg_stepped[1] == cloth_seg).nonzero()[1].mean() > (seg_replaced[1] == cloth_seg).nonzero()[1].mean() + 1.0
+    rgb_stepped = camera.render(rgb=True)[0]
+    assert red_mask(rgb_stepped[1]).nonzero()[1].mean() > red_mask(rgb_added[1]).nonzero()[1].mean() + 1.0
 
-    # Partial reset invokes ScopedRenderContext.reset(envs_idx) and restores env 1 alone
+    # Partial reset invokes ScopedRenderContext.reset(envs_idx) and removes env 1's overlay
     scene.reset(envs_idx=[1])
-    _, _, seg_reset, _ = camera.render(rgb=False, segmentation=True)
-    assert_equal(seg_reset[1], seg_init[1])
-    assert_allclose(cloth.get_verts_pos()[0] - pos_init[0], (0.0, SHIFT, 0.0), tol=tol)
+    assert_equal(camera.render(rgb=True)[0], rgb_init)
 
 
 @pytest.mark.required

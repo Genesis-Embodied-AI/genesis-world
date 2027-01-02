@@ -575,12 +575,6 @@ class FEM_STAGE(IntEnum):
     'Coupler.couple' writes the velocity of every vertex as for 'SUBSTEP_START'. The implicit solver alone has this
     stage, the explicit one running its substep whole.
     """
-    FULL_SUBSTEP = 2
-    """The coupler owns the entire substep of the FEM entities.
-
-    The solver skips both its pre-coupling and post-coupling substeps. 'Coupler.couple' writes `vertices.pos` and
-    `vertices.vel` directly for the entities and environments stored in the solver, leaving any others untouched.
-    """
 
 
 class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
@@ -926,7 +920,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
     def substep_pre_coupling(self, i_substep: int) -> None:
         if not self.is_active:
             return
-        if self._handover_stage in (FEM_STAGE.SUBSTEP_START, FEM_STAGE.FULL_SUBSTEP):
+        if self._handover_stage == FEM_STAGE.SUBSTEP_START:
             return
         links_state = self._sim.rigid_solver.dyn_state.links
         if self._use_implicit_solver:
@@ -943,7 +937,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver[FEMOptions]):
             kernel_apply_soft_constraints(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
 
     def substep_post_coupling(self, i_substep: int) -> None:
-        if not self.is_active or self._handover_stage == FEM_STAGE.FULL_SUBSTEP:
+        if not self.is_active:
             return
         kernel_compute_pos(self.fem_state, self.fem_info, self._errno)
         if not self._use_implicit_solver and self._handover_stage != FEM_STAGE.SUBSTEP_START:
