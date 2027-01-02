@@ -1455,6 +1455,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
             invalidated_by={solver: (StateChange.GEOMETRY,)},
         )
         self._is_link_frames_shown = solver.options.vis.link_frames and solver.n_links > 0
+        self._link_frames_visibility_version: int = 0
         # The shapes of the visual geoms, and the link of each of their meshes, which a solver coloring its links reads
         # (see 'RigidVisOptions.islands').
         self._shapes: tuple[Shape, ...] = ()
@@ -1630,17 +1631,18 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
         # The frames of the links view their poses, up to date once forward kinematics ran, which hidden frames skip
         if not self.is_hidden(self._link_frames):
             self.owner.changelog.refresh(self.owner.dyn_state.links.pos)
-        if not self._entities_visible:
-            if self._link_frames.is_active is not None:
-                self._link_frames = self._link_frames.fork(is_active=None)
-            return (self._link_frames,)
-        solver = self.owner
-        is_active = torch.ones((solver.n_envs_, solver.n_links), dtype=torch.bool, device=gs.device)
-        for entity in solver.entities:
-            is_visible = self._entities_visible.get(entity.idx)
-            if is_visible is not None:
-                is_active[:, entity.link_start : entity.link_end] = is_visible[:, None]
-        self._link_frames = self._link_frames.fork(is_active=is_active)
+        if self._link_frames_visibility_version != self._visibility_version:
+            if not self._entities_visible:
+                is_active = None
+            else:
+                solver = self.owner
+                is_active = torch.ones((solver.n_envs_, solver.n_links), dtype=torch.bool, device=gs.device)
+                for entity in solver.entities:
+                    is_visible = self._entities_visible.get(entity.idx)
+                    if is_visible is not None:
+                        is_active[:, entity.link_start : entity.link_end] = is_visible[:, None]
+            self._link_frames = self._link_frames.fork(is_active=is_active)
+            self._link_frames_visibility_version = self._visibility_version
         return (self._link_frames,)
 
     @property

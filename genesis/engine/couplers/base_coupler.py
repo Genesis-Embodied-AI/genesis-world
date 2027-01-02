@@ -87,8 +87,8 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
     def __init__(self, simulator: "Simulator", options: OptionsT) -> None:
         self.sim = simulator
         self.options = options
-        # The part of the render context the coupler draws, registered by the simulator once the coupler is built. It
-        # reads empty for a coupler whose class records no scoped context.
+        # The part of the render context the coupler draws, registered as it builds. It reads empty for a coupler whose
+        # class records no scoped context.
         self.render_context: "ScopedRenderContext | None" = None
 
     @gs.assert_unbuilt
@@ -104,6 +104,7 @@ class Coupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC, AB
             The number of parallel environments, 0 for a scene without them.
         """
         super().build(n_envs)
+        self.render_context = self.sim.render_context.register(self)
 
     def destroy(self) -> None:
         """Release what the coupler holds outside its data, a coupler whose build failed or never ran included."""

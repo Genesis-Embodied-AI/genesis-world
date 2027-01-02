@@ -610,9 +610,8 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
 
     A class of scoped context states the class of the components it draws as its generic parameter, such as
     ``class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver])``, which records it for that class and
-    its subclasses. The build of a solver, of a sensor or of the scene registers the component, and the simulator
-    registers the coupler once built. The component holds the scoped context it gets as ``render_context``, a component
-    drawing nothing holding one that reads empty.
+    its subclasses. The build of a solver, of the coupler, of a sensor or of the scene registers the component, which
+    holds the scoped context it gets as ``render_context``, a component drawing nothing holding one that reads empty.
     """
 
     debug_vis_modes: ClassVar[tuple[str, ...]] = ()
