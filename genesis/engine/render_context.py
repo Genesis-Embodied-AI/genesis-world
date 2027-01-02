@@ -605,8 +605,7 @@ SCOPED_RENDER_CONTEXTS_MAP: Registry[object, "ScopedRenderContext"] = Registry()
 
 
 class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
-    """The part of the render context one component of the scene draws: a solver, the coupler, a sensor or the scene
-    itself.
+    """The part of the render context one scene component draws: a solver, the coupler, a sensor or the scene.
 
     A class of scoped context states the class of the components it draws as its generic parameter, such as
     ``class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver])``, which records it for that class and
@@ -632,8 +631,7 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         self._hidden_markers: set[Shape] = set()
         # The representation the debug views show the entities asking for one in, by entity index (see 'set_debug')
         self._entities_debug: dict[int, bool] = {}
-        # Whether each environment shows an entity, by entity index, holding only entities hidden in at least one
-        # environment (see 'set_visible')
+        # Per-env entity visibility by entity index, storing only entities hidden in some envs (see 'set_visible')
         self._entities_visible: dict[int, torch.Tensor] = {}
 
     def get_shapes(

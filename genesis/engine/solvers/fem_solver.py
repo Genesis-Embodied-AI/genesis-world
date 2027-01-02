@@ -578,9 +578,8 @@ class FEM_STAGE(IntEnum):
     FULL_SUBSTEP = 2
     """The coupler owns the entire substep of the FEM entities.
 
-    The solver skips both its pre-coupling and post-coupling substeps. 'Coupler.couple' writes the vertex positions and
-    velocities (`vertices.pos`, `vertices.vel`) directly for the entities and environments stored in the solver, leaving
-    any others untouched.
+    The solver skips both its pre-coupling and post-coupling substeps. 'Coupler.couple' writes `vertices.pos` and
+    `vertices.vel` directly for the entities and environments stored in the solver, leaving any others untouched.
     """
 
 
