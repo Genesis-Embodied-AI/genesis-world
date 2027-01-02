@@ -16,7 +16,7 @@ import inspect
 import weakref
 from collections.abc import Callable, Collection, Iterable, Iterator, KeysView
 from contextlib import contextmanager
-from contextvars import ContextVar, Token
+from contextvars import ContextVar
 from itertools import chain
 from typing import Any, NamedTuple, Protocol
 
@@ -2366,7 +2366,6 @@ class scoped_kind:
         assert kind in _COMPUTED_KINDS
         self._kind = kind
         self._arrays = arrays
-        self._token: Token | None = None
 
     def __enter__(self) -> "scoped_kind":
         entries = None
@@ -2377,13 +2376,11 @@ class scoped_kind:
                 for log, entry in _resolve_paths([("array",)], {"array": array})
                 if log._entries_meta[entry].kind in _COMPUTED_KINDS
             )
-        self._token = _KIND_SCOPES.set((*_KIND_SCOPES.get(), (self._kind, entries)))
+        _KIND_SCOPES.set((*_KIND_SCOPES.get(), (self._kind, entries)))
         return self
 
     def __exit__(self, *exc_info: Any) -> None:
-        assert self._token is not None
-        _KIND_SCOPES.reset(self._token)
-        self._token = None
+        _KIND_SCOPES.set(_KIND_SCOPES.get()[:-1])
 
     def __call__(self, method: Callable[..., Any]) -> Callable[..., Any]:
         kind, arrays_of = self._kind, self._arrays
