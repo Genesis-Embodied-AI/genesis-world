@@ -22,7 +22,7 @@ from genesis.engine.interactive_scene import InteractiveScene
 from genesis.engine.sensors.camera import RasterizerCameraSensorArray
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
-from genesis.engine.state_change import REFRESH_POLICY, ChangeLog, StateChange, Subscriber, Tracker
+from genesis.engine.state_change import REFRESH_POLICY, ChangeLog, StateChange, Subscriber, Tracker, mutates
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.data import ENVS, Data, DataKind, Size, field, iter_data, iter_state_arrays
 from genesis.utils.misc import (
@@ -972,6 +972,25 @@ def test_solver_state_change_trackers(show_viewer):
     assert_equal(cube.get_links_acc(), links_acc)
     assert not solver.changelog.is_modified()
 
+    # Empty selections modify no state, so they neither record changes nor notify eager subscribers
+    model_tracker = solver.changelog.track(StateChange.MODEL)
+    model_tracker.pull()
+    eager_events.clear()
+    solver.apply_links_external_wrench(force=(0.0, 0.0, 0.0), torque=(0.0, 0.0, 0.0), links_idx=(), envs_idx=0)
+    solver.set_base_links_pos(pos=(0.0, 0.0, 0.0), links_idx=(), envs_idx=0)
+    solver.set_dofs_velocity(velocity=None, dofs_idx=slice(0, 0), envs_idx=0)
+    solver.set_dofs_kp(kp=(), dofs_idx=())
+    cube.set_pos(pos=(0.0, 0.0, 0.0), envs_idx=[])
+    assert not eager_events
+    assert input_tracker.pull() is None
+    assert geometry_tracker.pull() is None
+    assert dynamics_tracker.pull() is None
+    assert model_tracker.pull() is None
+
+    # A shared (non-batched) model setter ignores envs_idx and still mutates the model when envs_idx is empty
+    solver.set_dofs_damping(damping=0.0, envs_idx=[])
+    assert model_tracker.pull().changes == frozenset({StateChange.MODEL})
+
     # A tracker of the items reports the environments and the items each write names, as given, a step reaching every
     # one of them
     items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, track_item_indices=True)
@@ -985,8 +1004,6 @@ def test_solver_state_change_trackers(show_viewer):
     assert items_tracker.pull().masks is None
 
     # A whole-state restore reaches every environment and leaves the model untouched when no dynamic constraints exist
-    model_tracker = solver.changelog.track(StateChange.MODEL)
-    model_tracker.pull()
     scene.reset()
     assert geometry_tracker.pull().envs is None
     assert model_tracker.pull() is None
@@ -1268,6 +1285,31 @@ def test_changelog_refresh():
     item_log.refresh_states(policy=REFRESH_POLICY.TRACKED)
     assert len(refreshed) == 1
     assert_equal(refreshed[0].envs, [False, True, False])
+
+    # Empty 2D per-environment item selections suppress explicit ChangeLog.add writes inside @mutates methods
+    item_data_2d = _DummyData(sizes={ENVS: N_ENVS})
+
+    class _DummySolver:
+        is_recording = False
+        requires_grad = False
+
+        def __init__(self, changelog: ChangeLog):
+            self.changelog = changelog
+
+        @mutates
+        def write_items(self, items_idx, envs_idx=None):
+            self.changelog.add(item_data_2d.pos, envs_idx=envs_idx)
+
+    item_log_2d = ChangeLog(N_ENVS, items_args=("items_idx",))
+    item_log_2d.register_arrays(iter_data(SimpleNamespace(data=item_data_2d), "data"))
+    item_log_2d.commit()
+    dummy_solver = _DummySolver(item_log_2d)
+    item_tracker_2d = item_log_2d.track(StateChange.GEOMETRY)
+    item_tracker_2d.pull()
+    dummy_solver.write_items(items_idx=torch.empty((N_ENVS, 0), dtype=gs.tc_int, device=gs.device))
+    assert item_tracker_2d.pull() is None
+    dummy_solver.write_items(items_idx=torch.zeros((N_ENVS, 1), dtype=gs.tc_int, device=gs.device))
+    assert item_tracker_2d.pull().changes == frozenset({StateChange.GEOMETRY})
 
 
 @pytest.mark.required

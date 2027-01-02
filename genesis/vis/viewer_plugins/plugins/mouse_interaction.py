@@ -6,6 +6,7 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity import RigidLink
+from genesis.engine.state_change import untracked_launches
 from genesis.options.viewer_plugins import MouseInteraction
 from genesis.utils.mesh import create_cylinder, create_plane
 from genesis.utils.misc import tensor_to_array, with_lock
@@ -103,7 +104,8 @@ class MouseInteractionPlugin(RaycasterViewerPlugin[MouseInteraction]):
                 solver.set_base_links_pos(zero_vec, links_idx=(), envs_idx=envs_idx, relative=False)
                 solver.set_dofs_velocity(None, dofs_idx=(), envs_idx=envs_idx)
                 if solver.collider is not None and solver.n_envs > 0:
-                    solver.collider.reset(torch.zeros(solver.n_envs, dtype=torch.bool, device=gs.device))
+                    with untracked_launches():
+                        solver.collider.reset(torch.zeros(solver.n_envs, dtype=torch.bool, device=gs.device))
             solver.get_links_pos(0, envs_idx, relative=False)
             solver.get_links_quat(0, envs_idx, relative=False)
 
