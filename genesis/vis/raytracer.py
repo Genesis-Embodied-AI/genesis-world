@@ -10,7 +10,7 @@ import genesis.utils.mesh as mu
 import genesis.utils.misc as miscu
 import genesis.utils.particle as pu
 from genesis.engine.render_context import ParticlesPhysics, StaticMeshBatch
-from genesis.engine.state_change import StateChange, Tracker
+from genesis.engine.state_change import StateChange, Subscriber, Tracker
 from genesis.options.renderers import RayTracer as RayTracerOptions
 
 from .base_renderer import CameraImages, Renderer
@@ -154,6 +154,7 @@ class Raytracer(Renderer[RayTracerOptions]):
         self._scene = None
         # See 'RasterizerContext.update'
         self._trackers: list[Tracker] = []
+        self._render_context_subscriber: Subscriber | None = None
         self._shapes = dict()
         self._cameras = dict()
         self.camera_updated = False
@@ -235,6 +236,10 @@ class Raytracer(Renderer[RayTracerOptions]):
     def build(self):
         # Note that surfaces and entities added after building may not be included in LuisaRender
         self._trackers = [solver.changelog.track(*StateChange) for solver in self.sim.active_solvers]
+        self._render_context_subscriber = Subscriber(
+            to=frozenset(StateChange), callback=lambda *args, **kwargs: self.reset()
+        )
+        self.sim.render_context.subscribe(self._render_context_subscriber)
         if self.rendered_envs_idx is None:
             self.rendered_envs_idx = list(range(max(self.scene.n_envs, 1)))
 
@@ -604,6 +609,9 @@ class Raytracer(Renderer[RayTracerOptions]):
                 poses_T = gu.trans_quat_to_T(
                     miscu.tensor_to_array(shape.pos[rows]), miscu.tensor_to_array(shape.quat[rows])
                 )
+                if shape.is_active is not None:
+                    is_active = miscu.tensor_to_array(shape.is_active[rows], dtype=np.bool_)
+                    poses_T[..., :3, 3] = np.where(is_active[..., None], poses_T[..., :3, 3], gu.nowhere())
                 for i_m, geometry in enumerate(shape.geometries):
                     self.update_rigid_batch(str(geometry.seg_keys.geom), poses_T[:, i_m])
                 continue
@@ -624,6 +632,10 @@ class Raytracer(Renderer[RayTracerOptions]):
             particles = shape.particles
             for (_, i_b), vverts, is_shown in zip(rows_env, verts, rows_shown):
                 if not is_shown:
+                    if f"{name}_{i_b}" in self._shapes:
+                        self.update_deformable(name, vverts + gu.nowhere(), faces, np.zeros_like(vverts), uvs, i_b)
+                    if f"{name}_foams_{i_b}" in self._shapes:
+                        self.update_particles(f"{name}_foams", np.empty((0, 3), dtype=gs.np_float), 0.0, i_b)
                     continue
                 if f"{name}_{i_b}" not in self._shapes:
                     self.add_deformable(name, i_b)
@@ -664,6 +676,9 @@ class Raytracer(Renderer[RayTracerOptions]):
         return images
 
     def destroy(self):
+        if self._render_context_subscriber is not None:
+            self.sim.render_context.unsubscribe(self._render_context_subscriber)
+            self._render_context_subscriber = None
         self._trackers.clear()
         self._shapes = dict()
         self._cameras = dict()

@@ -1213,7 +1213,7 @@ class PBDScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[PB
                 ArrayRef(solver._particles_pos),
                 radius=solver.particle_radius * FIXED_PARTICLE_SIZE_SCALE,
                 color=CONSTRAINT_COLOR,
-                is_active=torch.zeros((solver.n_envs_, solver.n_particles), dtype=gs.tc_bool, device=gs.device),
+                is_active=torch.zeros((solver.n_envs_, solver.n_particles), dtype=torch.bool, device=gs.device),
                 invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)},
             )
 
@@ -1224,5 +1224,12 @@ class PBDScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[PB
             return boundary
         is_free = qd_to_torch(solver.pbd_state.particles.is_free, envs_idx, transpose=True)
         fixed_is_active = self._fixed_particles.is_active
-        fixed_is_active[envs_idx] = torch.logical_not(is_free)
+        is_fixed = torch.logical_not(is_free)
+        if self._entities_visible:
+            for entity in solver.entities:
+                is_visible = self._entities_visible.get(entity.idx)
+                if is_visible is not None:
+                    p_slice = slice(entity.particle_start, entity.particle_start + entity.n_particles)
+                    is_fixed[:, p_slice] = is_fixed[:, p_slice] & is_visible[envs_idx, None]
+        fixed_is_active[envs_idx] = is_fixed
         return (self._fixed_particles, *boundary)

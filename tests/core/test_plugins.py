@@ -1,10 +1,12 @@
 import numpy as np
 import pytest
+import torch
 
 import quadrants as qd
 
 import genesis as gs
 from genesis.engine.couplers import Coupler
+from genesis.engine.render_context import DynamicMesh, ScopedRenderContext, select_view_shapes
 from genesis.engine.solvers import FEM_STAGE, RIGID_STAGE, FEMSolver, RigidSolver
 from genesis.engine.solvers.base_solver import Solver
 from genesis.engine.solvers.rigid.constraint.island import func_group_rows_by_island_per_env
@@ -18,7 +20,7 @@ from genesis.utils.misc import tensor_to_array
 from genesis.vis.base_renderer import Renderer
 from genesis.vis.rasterizer import Rasterizer
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
@@ -164,6 +166,100 @@ def test_custom_coupler(n_envs, plugin_registries, tmp_path, show_viewer, tol):
     restored = gs.Scene.load(tmp_path / "plugin_sap.gscene", show_viewer=False)
     assert isinstance(restored.sim.coupler, PluginSAPCoupler)
     assert_allclose(restored.options.coupler.entry.gain, 2.5, tol=tol)
+
+
+@pytest.mark.required
+def test_custom_coupler_render_context(plugin_registries, show_viewer):
+    SHIFT = 0.1
+
+    class OverlayOptions(gs.options.BaseCouplerOptions):
+        pass
+
+    class OverlayCoupler(Coupler[OverlayOptions]):
+        def build(self, n_envs):
+            super().build(n_envs)
+            self._is_built = True
+
+        def couple(self, i_substep):
+            for mesh in self.render_context.overlays.values():
+                mesh.verts[..., 1] += SHIFT
+            if self.render_context.overlays:
+                self.render_context.invalidate()
+
+    class OverlayScopedRenderContext(ScopedRenderContext[OverlayCoupler]):
+        def build(self):
+            self.overlays: dict[int, DynamicMesh] = {}
+
+        def set_overlay(self, i_b, mesh):
+            self.overlays[i_b] = mesh
+            self.invalidate()
+
+        def update_shapes(self, envs_idx, view):
+            return select_view_shapes(self.overlays.values(), view)
+
+        def reset(self, envs_idx=None):
+            super().reset(envs_idx)
+            for i_b in tensor_to_array(self.sanitize_envs_idx(envs_idx)).tolist():
+                self.overlays.pop(i_b, None)
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, 0.0, 0.5),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        coupler_options=OverlayOptions(),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.15, 0.15, 0.15),
+            pos=(0.0, 0.3, 0.5),
+            fixed=True,
+        ),
+    )
+    camera = scene.add_camera(
+        res=(64, 64),
+        pos=(1.4, 0.0, 0.5),
+        lookat=(0.0, 0.0, 0.5),
+        fov=45,
+    )
+    scene.build(n_envs=2)
+
+    def red_mask(rgb):
+        return (rgb[..., 0] > 180) & (rgb[..., 1] < 60) & (rgb[..., 2] < 60)
+
+    rgb_init = camera.render(rgb=True)[0]
+    assert not red_mask(rgb_init).any()
+
+    # Coupler draws a per-env overlay mesh in env 1 alone
+    scene.sim.coupler.render_context.set_overlay(
+        1,
+        DynamicMesh(
+            torch.tensor([[0, 1, 2], [0, 2, 3]], dtype=gs.tc_int, device=gs.device),
+            gs.surfaces.Default(
+                color=(1.0, 0.0, 0.0),
+                emissive=(1.0, 0.0, 0.0),
+            ),
+            torch.tensor(
+                [[[0.0, -0.35, 0.35], [0.0, -0.05, 0.35], [0.0, -0.05, 0.65], [0.0, -0.35, 0.65]]],
+                dtype=gs.tc_float,
+                device=gs.device,
+            ),
+            envs_idx=torch.tensor([1], dtype=gs.tc_int, device=gs.device),
+        ),
+    )
+    rgb_added = camera.render(rgb=True)[0]
+    assert red_mask(rgb_added[1]).any()
+    assert_equal(rgb_added[0], rgb_init[0])
+
+    # Stepping shifts the coupler's overlay and invalidates its render context
+    scene.step()
+    rgb_stepped = camera.render(rgb=True)[0]
+    assert red_mask(rgb_stepped[1]).nonzero()[1].mean() > red_mask(rgb_added[1]).nonzero()[1].mean() + 1.0
+
+    # Partial reset invokes ScopedRenderContext.reset(envs_idx) and removes env 1's overlay
+    scene.reset(envs_idx=[1])
+    assert_equal(camera.render(rgb=True)[0], rgb_init)
 
 
 @pytest.mark.required

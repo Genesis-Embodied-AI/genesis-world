@@ -204,6 +204,8 @@ class ShapeNodes:
     tets_mesh: trimesh.Trimesh | None = None
     # The rows of a DynamicMesh shape drawn, a change of which makes its nodes anew
     rows_shown: np.ndarray | None = None
+    # The is_active tensor last synced for a StaticMeshBatch, identity-checked to avoid host readback on pose updates
+    active_mask: torch.Tensor | None = None
     # The views drawing each node (see 'ViewFlags')
     nodes_views: np.ndarray | None = None
     # The texture arrays the dynamic textures of the meshes of the shape are drawn from
@@ -603,12 +605,18 @@ class RasterizerContext(BuildableMixin):
             if shape.tint is not None:
                 tints = np.zeros((len(self.rendered_envs_idx), len(shape), 4), dtype=np.float32)
                 tints[selection.envs_pos] = self._read(shape.tint, shape_nodes, arrays_host)
-            # A tint gained or lost makes the nodes anew, since the shaders of the meshes take it as an attribute
+            # A tint or active mask change makes the nodes anew, since the shaders and instance selections depend on
+            # them. StaticMeshBatch.is_active only changes when RenderContext forks a new mask on visibility updates, so
+            # object identity avoids reading the mask back to the host on pose-only refreshes.
             primitives = shape_nodes.primitives
-            if not is_new and primitives and (tints is None) != (primitives[0].inst_tints is None):
+            is_active_changed = not is_marker and shape.is_active is not shape_nodes.active_mask
+            if not is_new and (
+                is_active_changed or (primitives and (tints is None) != (primitives[0].inst_tints is None))
+            ):
                 self._remove_nodes(shape_nodes)
                 is_new = True
             if is_new:
+                shape_nodes.active_mask = None if is_marker else shape.is_active
                 # One node per mesh, holding one instance per rendered environment holding it. Among the textured
                 # meshes, a single material is reused per genesis surface and per trimesh material (see
                 # 'surface_uvs_to_trimesh_visual'), so that meshes sharing either one (e.g. the many textured submeshes

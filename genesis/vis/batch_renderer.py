@@ -70,6 +70,7 @@ class GenesisGeomRetriever(BuildableMixin):
             dtype=torch.int32,
             device=gs.device,
         )
+        self._nowhere = torch.tensor(gu.nowhere(), dtype=gs.tc_float, device=gs.device)
 
         self._is_built = True
 
@@ -222,7 +223,13 @@ class GenesisGeomRetriever(BuildableMixin):
     @gs.assert_built
     def retrieve_rigid_state_torch(self):
         batches = self.rigid_solver.render_context.get_shapes()
-        geom_pos = torch.cat([batch.pos for batch in batches], dim=1)
+        batches_pos = []
+        for batch in batches:
+            pos = batch.pos
+            if batch.is_active is not None:
+                pos = torch.where(batch.is_active[..., None], pos, self._nowhere)
+            batches_pos.append(pos)
+        geom_pos = torch.cat(batches_pos, dim=1)
         geom_rot = torch.cat([batch.quat for batch in batches], dim=1)
         return geom_pos, geom_rot
 

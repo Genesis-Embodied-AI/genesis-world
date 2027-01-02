@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.base_solver import Solver
     from genesis.options.sensors.options import SensorOptions
+    from genesis.typing import IndexType
 
 
 @dataclass
@@ -143,6 +144,37 @@ class Entity(BuildableMixin, RBC):
 
     def _destroy(self) -> None:
         self._is_built = False
+
+    @gs.assert_built
+    def set_visible(self, visible: "bool | np.ndarray | torch.Tensor", envs_idx: "IndexType | None" = None) -> None:
+        """Show or hide this entity's visual shapes and markers in some environments.
+
+        Visibility resets to visible in every environment reached by a scene reset.
+
+        Parameters
+        ----------
+        visible : bool | array_like
+            Whether each selected environment shows the entity, broadcast against the selected environments.
+        envs_idx : None | int | array_like, optional
+            The environments to update. If None, every environment is updated. Defaults to None.
+        """
+        self._solver.render_context.set_visible(self, visible, envs_idx)
+
+    @gs.assert_built
+    def get_visible(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
+        """Return whether this entity is visible in some environments (see 'set_visible').
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, optional
+            The environments to read. If None, every environment is read. Defaults to None.
+
+        Returns
+        -------
+        torch.Tensor
+            Boolean tensor of shape (n_envs,) or (len(envs_idx),), or a 0-D boolean tensor for a non-parallelized scene.
+        """
+        return self._solver.render_context.get_visible(self, envs_idx)
 
     def _repr_brief(self):
         return f"{self.__repr_name__()}, idx: {self.idx}, morph: {self._repr_morph()}, material: {self.material}"
