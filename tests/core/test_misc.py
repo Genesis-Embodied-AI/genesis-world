@@ -1,5 +1,6 @@
 """Tests for the entity naming system."""
 
+import dataclasses
 import functools
 import gc
 import itertools
@@ -1307,6 +1308,27 @@ def test_changelog_trackable_release():
     del owner
     gc.collect()
     assert owner_data_ref() is None
+
+    # A transient struct argument past position 0 evicts its cached launch effect when collected
+    @dataclasses.dataclass(frozen=True)
+    class _TransientWrapper:
+        data: _DummyData
+
+    @qd.kernel
+    def kernel_write_wrapped(data: _DummyData, wrapper: _TransientWrapper):
+        for i_b in range(data.warm_start.shape[0]):
+            wrapper.data.warm_start[i_b] = 1.0
+
+    persistent_data = _DummyData(sizes={ENVS: N_ENVS})
+    persistent_log = ChangeLog(N_ENVS)
+    persistent_log.register_arrays(iter_data(SimpleNamespace(data=persistent_data), "data"))
+    kernel_write_wrapped(persistent_data, _TransientWrapper(persistent_data))
+    gc.collect()
+    baseline_weakrefs = weakref.getweakrefcount(persistent_data)
+    for _ in range(10):
+        kernel_write_wrapped(persistent_data, _TransientWrapper(persistent_data))
+    gc.collect()
+    assert weakref.getweakrefcount(persistent_data) == baseline_weakrefs
 
 
 def test_per_solver_gravity():
