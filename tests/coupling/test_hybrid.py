@@ -181,6 +181,96 @@ def test_rigid_mpm_legacy_coupling(substeps, show_viewer):
 
 
 @pytest.mark.required
+def test_rigid_mpm_implicit_coupling(show_viewer):
+    BOX_SIZE = 0.08
+    N_STEPS = 50
+    # The bodies at rest keep the speed to which the solve resolves the velocities
+    # (see 'MPMOptions.newton_velocity_tol')
+    REST_SPEED = 0.1
+
+    scene = gs.Scene(
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.5, -0.5, -0.05),
+            upper_bound=(0.5, 0.5, 0.6),
+            use_implicit_solver=True,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.7, -0.9, 0.45),
+            camera_lookat=(0.0, 0.0, 0.08),
+            camera_fov=35,
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    # A free box dropped on an elastic block resting on the plane
+    block = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.2, 0.0, 0.05),
+            size=(0.24, 0.24, 0.1),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=1e5,
+            sampler="regular",
+        ),
+    )
+    box_dropped = scene.add_entity(
+        gs.morphs.Box(
+            pos=(-0.2, 0.0, 0.25),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+    )
+    # An elastic cube dropped on a free box resting on the plane
+    box_resting = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.2, 0.0, 0.5 * BOX_SIZE),
+            size=(2 * BOX_SIZE, 2 * BOX_SIZE, BOX_SIZE),
+        ),
+    )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.2, 0.0, 0.2),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        ),
+        material=gs.materials.MPM.Elastic(
+            sampler="regular",
+        ),
+    )
+    scene.build(n_envs=2)
+
+    box_dropped.set_dofs_velocity(((0.0,) * 6, (0.0, 0.0, -1.0, 0.0, 0.0, 0.0)))
+    cube.set_velocity(((0.0, 0.0, 0.0), (0.0, 0.0, -1.0)))
+    for _ in range(N_STEPS):
+        scene.step()
+    softness = box_dropped.material.coup_softness
+
+    # The dropped box comes to rest supported on the block, upright and centered, the particles beneath it kept out of
+    # it at the softness of its contact
+    block_pos = block.get_particles_pos()
+    box_pos = box_dropped.get_pos()
+    offset = block_pos - box_pos[:, None]
+    assert not (offset.abs() < 0.5 * BOX_SIZE).all(dim=-1).any()
+    assert (box_pos[:, 2] > 0.5 * BOX_SIZE + 0.05).all()
+    assert_allclose(box_pos[:, :2], (-0.2, 0.0), atol=5e-3)
+    assert (box_dropped.get_quat()[:, 0].abs() > 0.99).all()
+    is_beneath = (offset[..., :2].abs() < 0.5 * BOX_SIZE - scene.mpm_solver.dx).all(dim=-1)
+    top_beneath = torch.where(is_beneath, block_pos[..., 2], -torch.inf).amax(dim=-1)
+    assert_allclose(box_pos[:, 2] - 0.5 * BOX_SIZE - top_beneath, softness, atol=1e-3)
+    assert_allclose(box_dropped.get_vel(), 0.0, atol=REST_SPEED)
+
+    # The cube comes to rest on the box, which stays on the plane under its weight
+    assert_allclose(box_resting.get_pos()[..., 2], 0.5 * BOX_SIZE, atol=5e-4)
+    cube_pos = cube.get_particles_pos()
+    assert_allclose(cube_pos[..., 2].amin(dim=-1) - BOX_SIZE, softness, atol=1e-3)
+    assert_allclose(cube.get_particles_vel(), 0.0, atol=REST_SPEED)
+    assert_allclose(box_resting.get_vel(), 0.0, atol=REST_SPEED)
+
+
+@pytest.mark.required
 def test_mesh_mpm_build(show_viewer):
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(

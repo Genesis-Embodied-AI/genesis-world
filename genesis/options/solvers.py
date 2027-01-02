@@ -723,6 +723,54 @@ class MPMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
         Lower bound of the simulation domain. Defaults to (-1.0, -1.0, 0.0).
     upper_bound : tuple, shape (3,), optional
         Upper bound of the simulation domain. Defaults to (1.0, 1.0, 1.0).
+    use_implicit_solver : bool, optional
+        Whether to use the implicit solver, which stays stable at a time step far larger than the explicit solver
+        allows, and resolves contact of particles with rigid entities within the same solve as their motion. Each
+        substep costs several Newton iterations, which the larger time step pays back. Differentiable simulation,
+        CPIC, custom materials and coupling with finite element method (FEM), position-based dynamics (PBD) and
+        smoothed particle hydrodynamics (SPH) entities require the explicit solver. Contact with moving rigid entities
+        requires the pyramidal friction cone and Newton constraint solver on `RigidOptions`, with hibernation and
+        noslip iterations off. A muscle only contracts under the implicit solver: a negative actuation acts as zero.
+        Defaults to False.
+    n_newton_iterations : int, optional
+        Maximum Newton iterations per substep. A larger cap lets stiff or strongly contacting substeps converge to
+        `newton_velocity_tol` at the cost of longer worst-case substeps, while a smaller cap bounds step time at the
+        risk of stopping short of tolerance and logging a warning. Defaults to 1024. Only used when
+        `use_implicit_solver` is True.
+    newton_velocity_tol : float, optional
+        Convergence tolerance of the implicit solve, in m/s: a substep stops once an iteration changes the velocity of
+        every MPM particle and every coupled rigid entity by less than this value. A smaller value gives more accurate
+        motion at the cost of more iterations per substep, and a larger one is faster but less accurate. Defaults to
+        5e-2. Only used when `use_implicit_solver` is True.
+    n_pcg_iterations : int, optional
+        Maximum preconditioned conjugate gradient (PCG) iterations per Newton iteration. A larger cap lets a stiff
+        scene converge at the cost of a longer worst-case substep. Defaults to 1024. Only used when
+        `use_implicit_solver` is True.
+    pcg_threshold : float, optional
+        Relative residual tolerance of the inner linear solve of each Newton iteration. A looser value makes each
+        linear solve cheaper at the cost of more outer Newton iterations. Defaults to 1e-4. Only used when
+        `use_implicit_solver` is True.
+    n_linesearch_iterations : int, optional
+        Maximum backtracking line-search trials per Newton iteration, keeping the last trial if none decreases the
+        energy. More trials help stiff or contacting motion progress at the cost of extra energy evaluations. Defaults
+        to 12. Only used when `use_implicit_solver` is True.
+    linesearch_tau : float, optional
+        Step-size reduction factor between consecutive line-search trials, strictly between 0 and 1. A smaller factor
+        exits in fewer trials, while a larger one keeps longer steps at the cost of more trials. Defaults to 0.5. Only
+        used when `use_implicit_solver` is True.
+    newton_failure_check_interval : int, optional
+        Substeps between checks for solves that hit `n_newton_iterations`, logging a warning when set. A smaller
+        interval reports non-convergence sooner at the cost of more host synchronization. Defaults to 32. Only used
+        when `use_implicit_solver` is True.
+    wall_timeconst : float, optional
+        Time constant in seconds over which domain walls push back penetrating particles, clamped to at least twice the
+        substep. A smaller value gives stiffer walls with less penetration, at the cost of more iterations near the
+        walls. Defaults to 0.01. Only used when `use_implicit_solver` is True.
+    liquid_smoothing_velocity : float, optional
+        Velocity in m/s below which a liquid's resistance to compression fades in smoothly from zero to its bulk
+        modulus over the compression undergone at that velocity in one substep. A larger value takes fewer iterations
+        near rest but softens the liquid more. If None, resolved to `newton_velocity_tol`. Defaults to None. Only used
+        when `use_implicit_solver` is True.
     use_sparse_grid : bool, optional
         This option is deprecated.
     leaf_block_size : int, optional
@@ -738,6 +786,18 @@ class MPMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     # These will later be converted to discrete grid bound. The actual grid boundary could be slightly tighter.
     lower_bound: Vec3FType = (-1.0, -1.0, 0.0)
     upper_bound: Vec3FType = (1.0, 1.0, 1.0)
+
+    use_implicit_solver: StrictBool = False
+    n_newton_iterations: PositiveInt = 1024
+    newton_velocity_tol: PositiveFloat = 5e-2
+    n_pcg_iterations: PositiveInt = 1024
+    pcg_threshold: PositiveFloat = 1e-4
+    n_linesearch_iterations: PositiveInt = 12
+    linesearch_tau: PositiveFloat = 0.5
+    newton_failure_check_interval: PositiveInt = 32
+    wall_timeconst: PositiveFloat = 1e-2
+    liquid_smoothing_velocity: NonNegativeFloat | None = None
+
     vis: MPMVisOptions = Field(default_factory=MPMVisOptions)
 
     def __init__(self, *, use_sparse_grid: bool = False, leaf_block_size: int = 8, **data):
@@ -757,6 +817,10 @@ class MPMOptions(GravityMixin, TimeBasedMixin, SolverOptions):
     def model_post_init(self, context: Any) -> None:
         if not np.all(np.array(self.upper_bound) > np.array(self.lower_bound)):
             gs.raise_exception("Invalid pair of upper_bound and lower_bound.")
+        if self.use_implicit_solver and self.enable_CPIC:
+            gs.raise_exception("'enable_CPIC' requires the explicit solver, got 'use_implicit_solver=True'.")
+        if self.linesearch_tau >= 1.0:
+            gs.raise_exception(f"'linesearch_tau' must be below 1, got {self.linesearch_tau}.")
 
 
 class SPHOptions(GravityMixin, TimeBasedMixin, SolverOptions):
