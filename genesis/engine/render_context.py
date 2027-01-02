@@ -1425,7 +1425,7 @@ class RenderContext:
         recorded = self._shapes_record.get(shape)
         visibility_version = record.scoped_context._visibility_version
         if recorded is not None and recorded.returned is shape:
-            if not is_marker and recorded.visibility_version != visibility_version:
+            if not is_marker and shape.roles is not None and recorded.visibility_version != visibility_version:
                 is_active = self._get_active(
                     record, recorded.resolved, recorded.base_is_active, recorded.resolved.envs_idx
                 )
@@ -1698,7 +1698,9 @@ class RenderContext:
                 is_any_updated = False
                 for resolved in view_shapes:
                     recorded = self._shapes_record[resolved]
-                    if recorded.base_is_active is not None:
+                    # StaticMeshBatch base activity is build-time constant (heterogeneous variants), so only dynamic
+                    # shapes whose base active tensor changes per step need re-masking here
+                    if recorded.base_is_active is not None and not isinstance(resolved, StaticMeshBatch):
                         is_active = self._get_active(
                             record, recorded.resolved, recorded.base_is_active, recorded.resolved.envs_idx
                         )

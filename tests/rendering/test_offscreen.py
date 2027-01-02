@@ -12,6 +12,7 @@ from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSu
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.render_context import Frames
 from genesis.engine.solvers.fem_solver import FEMScopedRenderContext
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import RasterizerCameraOptions
@@ -4196,6 +4197,11 @@ def test_fisheye_camera(renderer, show_viewer):
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 def test_entity_visibility(n_envs, renderer, show_viewer):
     scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            vis=gs.options.RigidVisOptions(
+                link_frames=True,
+            ),
+        ),
         vis_options=gs.options.VisOptions(
             segmentation_level="entity",
         ),
@@ -4233,6 +4239,8 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         lookat=(0.0, 0.0, 0.5),
         fov=45,
     )
+    # Debug cameras draw all environments side by side, so env_spacing=(3, 3) and far=2.8 keep each camera's frustum
+    # confined to its own environment without clipping into neighboring ones
     debug_cameras = [
         scene.add_camera(
             res=(64, 64),
@@ -4274,28 +4282,35 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         _, _, seg, _ = camera.render(rgb=False, segmentation=True)
         return seg if n_envs > 0 else seg[None]
 
+    def get_link_frames_active():
+        frames = next(shape for shape in scene.sim.render_context.get_markers() if isinstance(shape, Frames))
+        return frames.is_active
+
     seg_normal_init = render_segs(is_debug=False)
     seg_debug_init = render_segs(is_debug=True)
     sensor_rgb_init = None if cam_sensor is None else cam_sensor.read().rgb.clone()
+    assert get_link_frames_active() is None
     for seg_id in seg_ids:
         assert (seg_normal_init == seg_id).any(axis=(1, 2)).all()
         assert (seg_debug_init == seg_id).any(axis=(1, 2)).all()
 
     if n_envs == 0:
-        # Hiding each entity removes it from normal view, debug view, and camera sensor cache
+        # Hiding each entity removes it from normal view, debug view, link-frame markers, and camera sensor cache
         with torch.inference_mode():
             for entity in entities:
                 entity.set_visible(False)
         for entity in entities:
             assert_equal(entity.get_visible(), False)
+        assert_equal(get_link_frames_active(), [[False]])
         assert_equal(render_segs(is_debug=False), 0)
         assert_equal(render_segs(is_debug=True), 0)
         assert not torch.equal(cam_sensor.read().rgb, sensor_rgb_init)
 
-        # Showing entities again outside inference_mode restores visibility
+        # Showing entities again outside inference_mode restores visibility and link-frame markers
         for entity in entities:
             entity.set_visible(True)
             assert_equal(entity.get_visible(), True)
+        assert get_link_frames_active() is None
         assert_equal(render_segs(is_debug=False), seg_normal_init)
         assert_equal(render_segs(is_debug=True), seg_debug_init)
         assert_equal(cam_sensor.read().rgb, sensor_rgb_init)
@@ -4308,14 +4323,22 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         expected = ([True, False, True], [True, False, False], [False, True, False])
         for entity, exp in zip(entities, expected):
             assert_equal(entity.get_visible(), exp)
+        assert_equal(get_link_frames_active(), [[True], [False], [True]])
         for is_debug in (False, True):
             seg = render_segs(is_debug=is_debug)
             for seg_id, exp in zip(seg_ids, expected):
                 assert_equal((seg == seg_id).any(axis=(1, 2)), exp)
 
+        # Stepping keeps masked rigid and deformable entities hidden across pose refreshes
+        scene.step()
+        seg_stepped = render_segs(is_debug=False)
+        for seg_id, exp in zip(seg_ids, expected):
+            assert_equal((seg_stepped == seg_id).any(axis=(1, 2)), exp)
+
         # Updating visibility outside inference_mode works cleanly
         rigid_box.set_visible(True, envs_idx=[1])
         assert_equal(rigid_box.get_visible(), [True, True, True])
+        assert get_link_frames_active() is None
         assert (render_segs(is_debug=False)[1] == seg_ids[0]).any()
 
         # Partial reset restores visibility only in the reset environment
@@ -4330,5 +4353,6 @@ def test_entity_visibility(n_envs, renderer, show_viewer):
         scene.reset()
         for entity in entities:
             assert_equal(entity.get_visible(), [True, True, True])
+        assert get_link_frames_active() is None
         assert_equal(render_segs(is_debug=False), seg_normal_init)
         assert_equal(render_segs(is_debug=True), seg_debug_init)

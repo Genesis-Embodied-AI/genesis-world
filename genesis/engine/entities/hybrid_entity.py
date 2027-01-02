@@ -230,7 +230,7 @@ class HybridEntity(Entity):
 
     @gs.assert_built
     def get_visible(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
-        return self._part_soft.get_visible(envs_idx)
+        return self._part_rigid.get_visible(envs_idx) & self._part_soft.get_visible(envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- basic ops --------------------------------------

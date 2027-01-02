@@ -234,7 +234,12 @@ class Raytracer(Renderer[RayTracerOptions]):
     @gs.assert_unbuilt
     def build(self):
         # Note that surfaces and entities added after building may not be included in LuisaRender
-        self._trackers = [solver.changelog.track(*StateChange) for solver in self.sim.active_solvers]
+        self._trackers = [
+            trackable.changelog.track(*StateChange)
+            for solver in self.sim.active_solvers
+            for trackable in (solver, solver.render_context)
+            if trackable is not None and trackable.changelog is not None
+        ]
         if self.rendered_envs_idx is None:
             self.rendered_envs_idx = list(range(max(self.scene.n_envs, 1)))
 
@@ -604,6 +609,9 @@ class Raytracer(Renderer[RayTracerOptions]):
                 poses_T = gu.trans_quat_to_T(
                     miscu.tensor_to_array(shape.pos[rows]), miscu.tensor_to_array(shape.quat[rows])
                 )
+                if shape.is_active is not None:
+                    is_active = miscu.tensor_to_array(shape.is_active[rows], dtype=np.bool_)
+                    poses_T[..., :3, 3] = np.where(is_active[..., None], poses_T[..., :3, 3], gu.nowhere())
                 for i_m, geometry in enumerate(shape.geometries):
                     self.update_rigid_batch(str(geometry.seg_keys.geom), poses_T[:, i_m])
                 continue
@@ -624,6 +632,8 @@ class Raytracer(Renderer[RayTracerOptions]):
             particles = shape.particles
             for (_, i_b), vverts, is_shown in zip(rows_env, verts, rows_shown):
                 if not is_shown:
+                    if f"{name}_{i_b}" in self._shapes:
+                        self.update_deformable(name, vverts + gu.nowhere(), faces, np.zeros_like(vverts), uvs, i_b)
                     continue
                 if f"{name}_{i_b}" not in self._shapes:
                     self.add_deformable(name, i_b)
