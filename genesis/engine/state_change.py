@@ -2405,6 +2405,18 @@ def has_tracked_tensor(values: Iterable[Any]) -> bool:
     return False
 
 
+def _is_empty_selection(selection: Any) -> bool:
+    if isinstance(selection, (tuple, list, range)):
+        return not selection
+    if isinstance(selection, (np.ndarray, torch.Tensor)):
+        return 0 in selection.shape
+    if isinstance(selection, slice) and selection.stop is not None and selection.step != 0:
+        step = 1 if selection.step is None else selection.step
+        start = 0 if selection.start is None and step > 0 else selection.start
+        return start is not None and (start >= 0) == (selection.stop >= 0) and (selection.stop - start) * step <= 0
+    return False
+
+
 def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = True) -> Callable[..., Any]:
     """Tag a method of a solver or of one of its entities writing its state.
 
@@ -2493,35 +2505,14 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             n_args = len(args)
             for name, i_arg in method_writes.selection_params:
                 selection = args[i_arg] if 0 <= i_arg < n_args else kwargs.get(name)
-                if selection is not None and not isinstance(selection, int):
-                    is_empty = (
-                        (isinstance(selection, (tuple, list, range)) and not selection)
-                        or (isinstance(selection, (np.ndarray, torch.Tensor)) and 0 in selection.shape)
-                        or (
-                            isinstance(selection, slice)
-                            and selection.stop is not None
-                            and (
-                                (selection.start is None and selection.stop == 0 and (selection.step or 1) > 0)
-                                or (
-                                    selection.start is not None
-                                    and (selection.start >= 0) == (selection.stop >= 0)
-                                    and (
-                                        selection.start <= selection.stop
-                                        if (selection.step or 1) < 0
-                                        else selection.start >= selection.stop
-                                    )
-                                )
-                            )
-                        )
-                    )
-                    if is_empty:
-                        global _noop_depth
-                        _noop_depth += 1
-                        try:
-                            with untracked_launches():
-                                return method(self, *args, **kwargs)
-                        finally:
-                            _noop_depth -= 1
+                if selection is not None and not isinstance(selection, int) and _is_empty_selection(selection):
+                    global _noop_depth
+                    _noop_depth += 1
+                    try:
+                        with untracked_launches():
+                            return method(self, *args, **kwargs)
+                    finally:
+                        _noop_depth -= 1
             if method_writes.is_model:
                 if solver.is_recording:
                     if has_tracked_tensor((*args, *kwargs.values())):
