@@ -258,8 +258,8 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
         if isinstance(marker, Points) and marker.color == (1.0, 0.5, 1.0, 1.0)
     )
     pink_pixel_counts = []
-    for hidden in (True, False):
-        contact_sensor.render_context.set_hidden(contact_sphere, hidden)
+    for visible in (False, True):
+        contact_sensor.render_context.set_visible(contact_sphere, visible)
         rgb_shown, *_ = viewer_window.render_offscreen(
             viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
         )

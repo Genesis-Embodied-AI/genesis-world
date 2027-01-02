@@ -628,7 +628,7 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         # The kinds of appearance set at runtime of each entity, which a file exporting the scene leaves out
         self.entities_written: dict["Entity", set[RuntimeAppearance]] = {}
         self._context = context
-        # The markers the user hides (see 'set_hidden')
+        # The markers the user hides (see 'set_visible')
         self._hidden_markers: set[Shape] = set()
         # The representation the debug views show the entities asking for one in, by entity index (see 'set_debug')
         self._entities_debug: dict[int, bool] = {}
@@ -703,7 +703,7 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         or not, keeping the object and its arrays meanwhile.
 
         A marker showing what the owner computed draws what its getters deliver, and nothing where they return None.
-        The render context skips the refreshes while the user hides every marker (see 'set_hidden').
+        The render context skips the refreshes while the user hides every marker (see 'set_visible').
 
         Parameters
         ----------
@@ -711,10 +711,6 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
             The environments the read needs, which the scoped context may exceed (see 'update_shapes').
         """
         return ()
-
-    def is_hidden(self, marker: Shape) -> bool:
-        """Whether the user hides a marker of the scoped context (see 'set_hidden')."""
-        return marker in self._hidden_markers
 
     def set_texture(
         self,
@@ -753,17 +749,6 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         """
         return self._context._resize_marker(marker, n_items)
 
-    def set_hidden(self, marker: Shape, hidden: bool) -> None:
-        """Hide a marker the scoped context shows, or show it again, whatever its staleness.
-
-        The read following showing a marker again refreshes it in every environment.
-        """
-        if hidden:
-            self._hidden_markers.add(marker)
-        else:
-            self._hidden_markers.discard(marker)
-        self._context.invalidate((self,))
-
     def get_debug(self, entity: "Entity") -> bool | None:
         """Whether the debug views show an entity in its debug representation, None for an entity following the render
         context (see 'RenderContext.debug')."""
@@ -792,24 +777,29 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         """Mark this scoped context stale and notify the eager subscribers of the render context."""
         self._context.invalidate((self,), change=change)
 
-    def get_visible(self, entity: "Entity", envs_idx: "IndexType | None" = None) -> torch.Tensor:
-        """Return whether an entity is visible in some environments (see 'set_visible').
+    def get_visible(self, target: "Entity | Shape", envs_idx: "IndexType | None" = None) -> "bool | torch.Tensor":
+        """Return whether an entity or marker is visible (see 'set_visible').
 
         Parameters
         ----------
-        entity : Entity
-            An entity owned by this scoped context's owner.
+        target : Entity | Shape
+            An entity owned by this scoped context's owner, or a marker shape of this scoped context.
         envs_idx : None | int | array_like, optional
-            The environments to read. If None, every environment is read. Defaults to None.
+            The environments to read (entities only). If None, every environment is read. Defaults to None.
 
         Returns
         -------
-        torch.Tensor
-            Boolean tensor of shape (n_envs,) or (len(envs_idx),), or a 0-D boolean tensor for a non-parallelized scene.
+        bool | torch.Tensor
+            Python bool for a marker shape; boolean tensor of shape (n_envs,) or (len(envs_idx),), or a 0-D boolean
+            tensor for a non-parallelized scene, for an entity.
         """
-        if entity.solver is not self.owner:
-            gs.raise_exception(f"Entity '{entity.name}' does not belong to {type(self.owner).__name__}.")
-        mask = self._entities_visible.get(entity.idx)
+        if isinstance(target, Shape):
+            if envs_idx is not None:
+                gs.raise_exception("`envs_idx` is not supported for marker visibility.")
+            return target not in self._hidden_markers
+        if target.solver is not self.owner:
+            gs.raise_exception(f"Entity '{target.name}' does not belong to {type(self.owner).__name__}.")
+        mask = self._entities_visible.get(target.idx)
         if self._context._n_envs == 0:
             if envs_idx is not None:
                 gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
@@ -823,26 +813,35 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
 
     def set_visible(
         self,
-        entity: "Entity",
+        target: "Entity | Shape",
         visible: "bool | np.ndarray | torch.Tensor",
         envs_idx: "IndexType | None" = None,
     ) -> None:
-        """Show or hide an entity's shapes and markers in some environments.
+        """Show or hide an entity (per environment) or a marker shape (globally).
 
-        Visibility is appearance alone and resets to visible in every environment reached by a scene reset (see
-        'reset').
+        Entity visibility is appearance alone and resets to visible in every environment reached by a scene reset (see
+        'reset'). Marker visibility applies across every environment and skips refreshes while every marker is hidden.
 
         Parameters
         ----------
-        entity : Entity
-            An entity owned by this scoped context's owner.
+        target : Entity | Shape
+            An entity owned by this scoped context's owner, or a marker shape of this scoped context.
         visible : bool | array_like
-            Whether each selected environment shows the entity, broadcast against the selected environments.
+            Whether the target is shown. Broadcast against the selected environments for an entity; bool for a marker.
         envs_idx : None | int | array_like, optional
-            The environments to update. If None, every environment is updated. Defaults to None.
+            The environments to update (entities only). If None, every environment is updated. Defaults to None.
         """
-        if entity.solver is not self.owner:
-            gs.raise_exception(f"Entity '{entity.name}' does not belong to {type(self.owner).__name__}.")
+        if isinstance(target, Shape):
+            if envs_idx is not None:
+                gs.raise_exception("`envs_idx` is not supported for marker visibility.")
+            if visible:
+                self._hidden_markers.discard(target)
+            else:
+                self._hidden_markers.add(target)
+            self._context.invalidate((self,))
+            return
+        if target.solver is not self.owner:
+            gs.raise_exception(f"Entity '{target.name}' does not belong to {type(self.owner).__name__}.")
         n_envs = self._context._n_envs
         if n_envs == 0 and envs_idx is not None:
             gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
@@ -853,16 +852,16 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
             visible_t = broadcast_tensor(visible, torch.bool, envs_idx_sanitized.shape, ("envs_idx",))
             if visible_t.is_inference():
                 visible_t = visible_t.clone()
-            mask = self._entities_visible.get(entity.idx)
+            mask = self._entities_visible.get(target.idx)
             if mask is None:
                 if visible_t.all():
                     return
                 mask = torch.ones((max(n_envs, 1),), dtype=torch.bool, device=gs.device)
-                self._entities_visible[entity.idx] = mask
+                self._entities_visible[target.idx] = mask
             idx = envs_idx_sanitized.clone() if envs_idx_sanitized.is_inference() else envs_idx_sanitized
             mask[idx] = visible_t
             if mask.all():
-                self._entities_visible.pop(entity.idx)
+                self._entities_visible.pop(target.idx)
         self._context._resolve_roles(self, is_active=True)
 
     def reconstruct(self, points: Points) -> tuple[DynamicMesh, ...]:
@@ -1622,7 +1621,7 @@ class RenderContext:
                 # Every read asks the scoped context for its markers, which refreshes them as it sees fit. They changed
                 # if one was added or removed, if a change one of them states occurred since the latest refresh, if a
                 # control made them stale, or if other environments are read (see 'Shape.invalidated_by').
-                if record.is_markers_hidden and all(map(scoped_context.is_hidden, record.markers)):
+                if record.is_markers_hidden and not any(map(scoped_context.get_visible, record.markers)):
                     continue
                 markers_before = record.markers
                 is_current = (
@@ -1712,7 +1711,7 @@ class RenderContext:
                 target_shapes = record.markers_drawn if is_markers else record.views_shapes[view]
                 updated_shapes = []
                 is_any_updated = False
-                for resolved in target_shapes:
+                for i_s, resolved in enumerate(target_shapes):
                     recorded = self._shapes_record.get(resolved)
                     # StaticMeshBatch base activity is build-time constant (heterogeneous variants), so only dynamic
                     # shapes or markers whose base active tensor changes per step need re-masking here
@@ -1720,7 +1719,7 @@ class RenderContext:
                         recorded is not None
                         and recorded.base_is_active is not None
                         and not isinstance(resolved, StaticMeshBatch)
-                        and not (is_markers and scoped_context.is_hidden(recorded.returned))
+                        and (not is_markers or scoped_context.get_visible(record.markers[i_s]))
                     ):
                         is_active = self._get_active(
                             record, recorded.resolved, recorded.base_is_active, recorded.resolved.envs_idx
@@ -1756,7 +1755,7 @@ class RenderContext:
         markers_drawn = []
         for marker in markers:
             marker_drawn = self._record_shape(record, marker, is_marker=True)
-            is_hidden = scoped_context.is_hidden(marker)
+            is_hidden = not scoped_context.get_visible(marker)
             storage = self._markers_storage.get(marker)
             if storage is not None:
                 static = self._record_shape(record, storage.static, is_marker=True)
@@ -1780,7 +1779,7 @@ class RenderContext:
             markers_drawn.append(marker_drawn)
         record.markers = markers
         record.markers_drawn = tuple(markers_drawn)
-        record.is_markers_hidden = bool(markers) and all(map(scoped_context.is_hidden, markers))
+        record.is_markers_hidden = bool(markers) and not any(map(scoped_context.get_visible, markers))
 
     def _resize_marker(self, marker: Shape, n_items: int) -> Shape:
         # The capacity doubles once exceeded and halves once above four times the number of items, so that a number of

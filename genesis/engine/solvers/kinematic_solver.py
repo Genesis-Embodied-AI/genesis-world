@@ -1629,7 +1629,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
         if not self._is_link_frames_shown:
             return ()
         # The frames of the links view their poses, up to date once forward kinematics ran, which hidden frames skip
-        if not self.is_hidden(self._link_frames):
+        if self.get_visible(self._link_frames):
             self.owner.changelog.refresh(self.owner.dyn_state.links.pos)
         return (self._link_frames,)
 
