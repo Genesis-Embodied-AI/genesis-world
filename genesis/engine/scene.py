@@ -57,6 +57,7 @@ from genesis.options import (
     RigidOptions,
     SceneOptions,
     SimOptions,
+    SolverOptions,
     SPHOptions,
     ThinLens,
     ViewerOptions,
@@ -95,6 +96,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.simulator import Simulator
+    from genesis.engine.solvers.base_solver import Solver
     from genesis.options.sensors.options import SensorOptions
     from genesis.recorders import Recorder
 
@@ -216,6 +218,9 @@ class Scene(BuildableMixin, RBC):
     options : SceneOptions
         Every option above as one object, which is how a scene holds them. It is given alone, and passing another
         scene's ``options`` here creates a scene from what that scene was created with.
+    solvers : Sequence[gs.options.SolverOptions]
+        Options configuring any solver of the scene, built-in or custom. Combined with any of the per-solver
+        convenience arguments (``rigid_options``, ``fem_options``, etc.) into ``SceneOptions.solvers``.
     """
 
     def __init__(
@@ -235,6 +240,8 @@ class Scene(BuildableMixin, RBC):
         show_viewer: bool | None = None,
         show_FPS: bool | None = None,  # deprecated, use Scene.options.profiling.show_FPS instead
         options: SceneOptions | None = None,
+        *,
+        solvers: Sequence[SolverOptions] | None = None,
     ):
         # Delay simulator import to allow specifying Quadrants array type at init
         from genesis.engine.simulator import Simulator
@@ -252,6 +259,7 @@ class Scene(BuildableMixin, RBC):
             viewer_options,
             profiling_options,
             renderer,
+            solvers,
         )
         if options is not None:
             if any(option is not None for option in individual_options):
@@ -260,6 +268,7 @@ class Scene(BuildableMixin, RBC):
         else:
             self.options = SceneOptions(
                 sim=sim_options,
+                solvers=solvers,
                 rigid=rigid_options,
                 kinematic=kinematic_options,
                 mpm=mpm_options,
@@ -1966,9 +1975,9 @@ class Scene(BuildableMixin, RBC):
         """
         # A scene holding what alters the simulation is rejected, since a file leaving it out would restore other
         # physics. Everything else is left out with a warning: what draws the simulation outside sensors, and every
-        # callback. Every solver holds the same force fields, so one solver names them all.
+        # callback.
         rejected_kinds = Counter(type(emitter).__name__ for emitter in self._emitters)
-        rejected_kinds.update(type(force_field).__name__ for force_field in self._sim.solvers[0]._added_force_fields)
+        rejected_kinds.update(type(force_field).__name__ for force_field in self._sim._force_fields)
         omitted_kinds: Counter[str] = Counter()
         if self._visualizer is not None:
             omitted_kinds.update(type(camera).__name__ for camera in self._visualizer.cameras)
@@ -2364,6 +2373,10 @@ class Scene(BuildableMixin, RBC):
     def solvers(self):
         """All the solvers managed by the scene's simulator."""
         return self._sim.solvers
+
+    def get_solver(self, spec_cls: type[gs.entities.Spec]) -> "Solver | None":
+        """Return the solver simulating entities of ``spec_cls``, or None if absent."""
+        return self._sim.get_solver(spec_cls)
 
     @property
     def entities(self) -> list["Entity"]:

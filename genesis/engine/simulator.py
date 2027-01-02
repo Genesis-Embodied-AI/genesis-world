@@ -126,28 +126,35 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         )
         self._is_forward_ready = True
 
-        # solvers, listed in the order they are stepped in
-        self.rigid_solver: "RigidSolver" = SOLVERS_MAP.create(options.rigid, self)
-        self.kinematic_solver: "KinematicSolver" = SOLVERS_MAP.create(options.kinematic, self)
-        self.mpm_solver: "MPMSolver" = SOLVERS_MAP.create(options.mpm, self)
-        self.sph_solver: "SPHSolver" = SOLVERS_MAP.create(options.sph, self)
-        self.pbd_solver: "PBDSolver" = SOLVERS_MAP.create(options.pbd, self)
-        self.fem_solver: "FEMSolver" = SOLVERS_MAP.create(options.fem, self)
-        self._solvers: list["Solver"] = gs.List(
-            [
-                self.rigid_solver,
-                self.kinematic_solver,
-                self.mpm_solver,
-                self.sph_solver,
-                self.pbd_solver,
-                self.fem_solver,
-            ]
+        # Coupler and force fields (wired to every solver as it is registered)
+        self._coupler = None
+        self._force_fields: list = []
+
+        # Built-in entity specs whose solvers are created eagerly in stepping order unless replaced by a custom solver
+        BUILTIN_SPECS = (
+            gs.entities.Rigid,
+            gs.entities.Kinematic,
+            gs.entities.MPM,
+            gs.entities.SPH,
+            gs.entities.PBD,
+            gs.entities.FEM,
         )
-        # The solver simulating the entities of each entity spec class, a subclass going where its base goes
-        self._solvers_by_spec_cls: dict[type[gs.entities.Spec], "Solver"] = {
-            solver.entity_spec_cls: solver for solver in self._solvers
-        }
-        assert len(self._solvers_by_spec_cls) == len(self._solvers)
+        # Create solvers eagerly for every option in `options.solvers`, plus every built-in spec not already claimed by
+        # one of them. Built-in solvers stay ordered first so rigid data is ready before other solvers read it.
+        self._solvers_by_spec_cls: dict[type[gs.entities.Spec], "Solver"] = {}
+        explicit_solvers: list["Solver"] = []
+        for solver_options in options.solvers:
+            solver = SOLVERS_MAP.create(solver_options, self)
+            self._register_solver(solver)
+            explicit_solvers.append(solver)
+        for spec_cls in BUILTIN_SPECS:
+            if spec_cls not in self._solvers_by_spec_cls:
+                solver_options = options._resolve_member(spec_cls.solver_options_cls())
+                solver = SOLVERS_MAP.create(solver_options, self)
+                self._register_solver(solver)
+        ordered_solvers = [self._solvers_by_spec_cls[spec_cls] for spec_cls in BUILTIN_SPECS]
+        ordered_solvers.extend(solver for solver in explicit_solvers if solver.entity_spec_cls not in BUILTIN_SPECS)
+        self._solvers: list["Solver"] = gs.List(ordered_solvers)
 
         self._active_solvers: list["Solver"] = gs.List()
         # What runs in the scene in its own right: the active solvers, then the coupler when one is active
@@ -169,6 +176,19 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The visual data of the scene, to which the components of the scene add their scoped context as they build
         self._render_context = RenderContext(options.vis.debug)
 
+    def _register_solver(self, solver: "Solver") -> None:
+        spec_cls = solver.entity_spec_cls
+        existing = self._solvers_by_spec_cls.get(spec_cls)
+        if existing is not None:
+            gs.raise_exception(
+                f"{type(existing).__name__} and {type(solver).__name__} both claim entity spec '{spec_cls.__name__}'."
+            )
+        self._solvers_by_spec_cls[spec_cls] = solver
+        if self._coupler is not None:
+            solver.check_entity = self._coupler.check_entity
+        for force_field in self._force_fields:
+            solver._add_force_field(force_field)
+
     def add_entity(
         self,
         surface: "Surface | None" = None,
@@ -184,16 +204,26 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 desc = HybridEntityDescription.resolve(spec, surface, self.scene.add_entity)
             entity = HybridEntity(self.n_entities, self.scene, desc, self.get_entity)
         else:
-            solver = next(
-                (
-                    self._solvers_by_spec_cls[spec_cls]
-                    for spec_cls in type(spec).__mro__
-                    if spec_cls in self._solvers_by_spec_cls
-                ),
-                None,
-            )
-            assert solver is not None
+            solver = None
+            for spec_cls in type(spec).__mro__:
+                if spec_cls in self._solvers_by_spec_cls:
+                    solver = self._solvers_by_spec_cls[spec_cls]
+                    break
+                if "solver_options_cls" in spec_cls.__dict__ and spec_cls.solver_options_cls is not None:
+                    solver_options = self.scene.options._resolve_member(spec_cls.solver_options_cls())
+                    solver = SOLVERS_MAP.create(solver_options, self)
+                    if not issubclass(spec_cls, solver.entity_spec_cls):
+                        gs.raise_exception(
+                            f"{type(solver).__name__} (registered for {spec_cls.solver_options_cls.__name__}) "
+                            f"does not claim entity spec '{spec_cls.__name__}'."
+                        )
+                    self._register_solver(solver)
+                    self._solvers.append(solver)
+                    break
+            if solver is None:
+                gs.raise_exception(f"No solver of the scene simulates {type(spec).__name__}.")
             entity = solver.add_entity(self.n_entities, surface, spec, desc)
+            self.scene.options._add_solver(solver.options)
         self._entities.append(entity)
         self.scene._desc.entities.append(entity.desc)
         return entity
@@ -223,6 +253,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         )
 
     def add_force_field(self, force_field):
+        self._force_fields.append(force_field)
         for solver in self._solvers:
             solver._add_force_field(force_field)
 
@@ -846,6 +877,39 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def solvers(self):
         """The list of solvers in the simulator."""
         return self._solvers
+
+    def get_solver(self, spec_cls: type[gs.entities.Spec]) -> "Solver | None":
+        """Return the solver simulating entities of ``spec_cls``, or None if absent."""
+        for cls in spec_cls.__mro__:
+            if cls in self._solvers_by_spec_cls:
+                return self._solvers_by_spec_cls[cls]
+            if "solver_options_cls" in cls.__dict__ and cls.solver_options_cls is not None:
+                return None
+        return None
+
+    @property
+    def rigid_solver(self) -> "RigidSolver":
+        return self._solvers_by_spec_cls[gs.entities.Rigid]
+
+    @property
+    def kinematic_solver(self) -> "KinematicSolver":
+        return self._solvers_by_spec_cls[gs.entities.Kinematic]
+
+    @property
+    def mpm_solver(self) -> "MPMSolver":
+        return self._solvers_by_spec_cls[gs.entities.MPM]
+
+    @property
+    def sph_solver(self) -> "SPHSolver":
+        return self._solvers_by_spec_cls[gs.entities.SPH]
+
+    @property
+    def pbd_solver(self) -> "PBDSolver":
+        return self._solvers_by_spec_cls[gs.entities.PBD]
+
+    @property
+    def fem_solver(self) -> "FEMSolver":
+        return self._solvers_by_spec_cls[gs.entities.FEM]
 
     @property
     def active_solvers(self):

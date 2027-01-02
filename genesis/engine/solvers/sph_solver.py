@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from enum import auto
 import math
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 import weakref
 
 import numpy as np
@@ -297,9 +297,7 @@ class SPHConfig(Config):
     log2_n_neighbor_lanes: int
 
 
-class SPHSolver(ParticleSolver, Solver[SPHOptions]):
-    entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.SPH
-
+class SPHSolver(ParticleSolver, Solver[SPHOptions, gs.entities.SPH]):
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
 

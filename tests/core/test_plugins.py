@@ -485,10 +485,11 @@ def test_custom_coupler_constraint_solve(
 
 
 @pytest.mark.required
-def test_custom_solver(plugin_registries, show_viewer, tol):
+def test_custom_solver(plugin_registries, tmp_path, show_viewer, tol):
     DT = 0.01
     N_STEPS = 10
     GRAVITY_SCALE = 0.25
+    FEM_GRAVITY_SCALE = 0.5
 
     class LightMaterial(gs.materials.Rigid):
         pass
@@ -504,6 +505,39 @@ def test_custom_solver(plugin_registries, show_viewer, tol):
             super().build(n_envs)
             self.set_gravity((0.0, 0.0, -9.81 * self._options.gravity_scale))
 
+    class CustomFEMMaterial(gs.materials.FEM.Elastic):
+        pass
+
+    class CustomFEMOptions(gs.options.FEMOptions):
+        gravity_scale: float = 1.0
+
+    class CustomFEM(gs.entities.FEM):
+        solver_options_cls = CustomFEMOptions
+        material: CustomFEMMaterial = CustomFEMMaterial()
+
+    class CustomFEMSolver(FEMSolver, Solver[CustomFEMOptions, CustomFEM]):
+        def build(self, n_envs):
+            super().build(n_envs)
+            self.set_gravity((0.0, 0.0, -9.81 * self._options.gravity_scale))
+
+    class UnregisteredOptions(gs.options.SolverOptions):
+        pass
+
+    class OrphanMaterial(gs.materials.base.Material):
+        pass
+
+    class OrphanSpec(gs.entities.Spec):
+        material: OrphanMaterial = OrphanMaterial()
+
+    # Invalid solver configurations are refused up front
+    with pytest.raises(gs.GenesisException, match="sequence of SolverOptions"):
+        gs.Scene(solvers=LightRigidOptions(), show_viewer=False)
+    with pytest.raises(gs.GenesisException, match="both claim entity spec 'Rigid'"):
+        gs.Scene(solvers=[LightRigidOptions(), gs.options.RigidOptions()], show_viewer=False)
+    with pytest.raises(gs.GenesisException, match="No class is registered for UnregisteredOptions"):
+        gs.Scene(solvers=[UnregisteredOptions()], show_viewer=False)
+
+    # Combine a stock-slot replacement via convenience argument with an independent custom solver via `solvers`
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=DT,
@@ -517,7 +551,17 @@ def test_custom_solver(plugin_registries, show_viewer, tol):
             camera_lookat=(0.0, 0.0, 0.5),
         ),
         show_viewer=show_viewer,
+        solvers=[
+            CustomFEMOptions(
+                gravity_scale=FEM_GRAVITY_SCALE,
+            ),
+        ],
     )
+    assert scene.get_solver(gs.entities.Rigid) is scene.rigid_solver
+    assert scene.get_solver(LightRigid) is scene.rigid_solver
+    assert isinstance(scene.get_solver(CustomFEM), CustomFEMSolver)
+    assert scene.get_solver(CustomFEM) is not scene.fem_solver
+
     box = scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
@@ -525,16 +569,60 @@ def test_custom_solver(plugin_registries, show_viewer, tol):
         ),
         material=LightMaterial(),
     )
+    custom_fem = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.5, 0.0, 0.5),
+        ),
+        material=CustomFEMMaterial(
+            E=1e2,
+        ),
+    )
+    stock_fem = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-0.5, 0.0, 0.5),
+        ),
+        material=gs.materials.FEM.Elastic(
+            E=1e2,
+        ),
+    )
     assert isinstance(box.spec, LightRigid)
+    assert isinstance(custom_fem.spec, CustomFEM)
+    with pytest.raises(gs.GenesisException, match="No solver of the scene simulates OrphanSpec"):
+        scene.add_entity(spec=OrphanSpec(morph=gs.morphs.Box(size=(0.1, 0.1, 0.1))))
+
+    # Export and load round-trip preserves custom solvers and their options in SceneOptions.solvers
+    exported = tmp_path / "custom_solvers.gscene"
+    scene.export(exported)
+    restored = gs.Scene.load(exported, show_viewer=False)
+    assert isinstance(restored.rigid_solver, LightRigidSolver)
+    assert isinstance(restored.get_solver(CustomFEM), CustomFEMSolver)
+    assert_equal(restored.get_solver(CustomFEM).options.gravity_scale, FEM_GRAVITY_SCALE)
+
     scene.build(n_envs=2)
+    custom_fem_init = custom_fem.get_verts_pos()
+    stock_fem_init = stock_fem.get_verts_pos()
     for _ in range(N_STEPS):
         scene.step()
-    # Semi-implicit Euler integration of the free fall
-    fall = 0.5 * GRAVITY_SCALE * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)
-    assert_allclose(box.get_pos(), (0.0, 0.0, 0.5 - fall), tol=tol)
+    # Semi-implicit Euler free fall under each solver's own scaled gravity
+    base_fall = 0.5 * 9.81 * DT**2 * N_STEPS * (N_STEPS + 1)
+    assert_allclose(box.get_pos(), (0.0, 0.0, 0.5 - GRAVITY_SCALE * base_fall), tol=tol)
+    assert_allclose(custom_fem.get_verts_pos() - custom_fem_init, (0.0, 0.0, -FEM_GRAVITY_SCALE * base_fall), tol=tol)
+    assert_allclose(stock_fem.get_verts_pos() - stock_fem_init, (0.0, 0.0, -base_fall), tol=tol)
 
-    # Declaring the solver leaves the scenes that do not ask for it to the built-in one
-    assert not isinstance(gs.Scene(show_viewer=False).rigid_solver, LightRigidSolver)
+    # Declaring the solvers leaves built-in slots untouched, while adding a custom entity instantiates its solver
+    default_scene = gs.Scene(show_viewer=False)
+    assert not isinstance(default_scene.rigid_solver, LightRigidSolver)
+    assert default_scene.get_solver(CustomFEM) is None
+    default_scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.5),
+        ),
+        material=CustomFEMMaterial(),
+    )
+    assert isinstance(default_scene.get_solver(CustomFEM), CustomFEMSolver)
 
 
 @pytest.mark.required

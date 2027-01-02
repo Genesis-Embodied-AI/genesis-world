@@ -279,9 +279,8 @@ class RIGID_STAGE(IntEnum):
     """
 
 
-class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOptions]):
+class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver, Solver[RigidOptions, gs.entities.Rigid]):
     stage_cls = RIGID_STAGE
-    entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Rigid
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.RigidEntity
 
     _entity_classes = ((Drone, DroneEntity), (Terrain, TerrainEntity), (Morph, RigidEntity))
